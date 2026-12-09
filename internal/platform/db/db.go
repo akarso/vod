@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivermigrate"
 
 	"github.com/akarso/vod/migrations"
 )
@@ -34,7 +36,26 @@ func Migrate(ctx context.Context, url string) error {
 	}
 	sqlDB := stdlib.OpenDB(*cfg)
 	defer sqlDB.Close()
-	return migrateSQL(ctx, sqlDB)
+	if err := migrateSQL(ctx, sqlDB); err != nil {
+		return err
+	}
+	return migrateRiver(ctx, url)
+}
+
+func migrateRiver(ctx context.Context, url string) error {
+	pool, err := Open(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	m, err := rivermigrate.New(riverpgxv5.New(pool), nil)
+	if err != nil {
+		return fmt.Errorf("db: river migrator: %w", err)
+	}
+	if _, err := m.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
+		return fmt.Errorf("db: river migrate: %w", err)
+	}
+	return nil
 }
 
 func migrateSQL(ctx context.Context, sqlDB *sql.DB) error {

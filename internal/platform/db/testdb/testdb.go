@@ -4,6 +4,7 @@ package testdb
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -58,16 +59,16 @@ func New(t *testing.T) *pgxpool.Pool {
 	if _, err := admin.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s`, name)); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := pgx.ParseConfig(baseURL)
+	u, err := url.Parse(baseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Database = name
-	url := cfg.ConnString()
-	if err := db.Migrate(ctx, url); err != nil {
+	u.Path = "/" + name
+	dbURL := u.String()
+	if err := db.Migrate(ctx, dbURL); err != nil {
 		t.Fatal(err)
 	}
-	pool, err := db.Open(ctx, url)
+	pool, err := db.Open(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)
 	}

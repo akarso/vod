@@ -5,19 +5,20 @@
 package gen
 
 import (
+	"time"
+
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type DomainEvent struct {
 	ID         uuid.UUID
 	Type       string
 	Payload    []byte
-	OccurredAt pgtype.Timestamptz
+	OccurredAt time.Time
 }
 
 type ProcessedEvent struct {
 	EventID     uuid.UUID
 	Handler     string
-	ProcessedAt pgtype.Timestamptz
+	ProcessedAt time.Time
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/akarso/vod/internal/platform/db/testdb"
 )
@@ -51,5 +52,28 @@ func TestRun_MigrateAppliesMigrations(t *testing.T) {
 	}
 	if code := run(context.Background(), []string{"migrate"}, &bytes.Buffer{}, &errOut, getenv); code != 0 {
 		t.Fatalf("code=%d err=%q", code, errOut.String())
+	}
+}
+
+func TestRun_WorkerStopsOnContextCancel(t *testing.T) {
+	pool := testdb.New(t)
+	getenv := func(k string) string {
+		if k == "VOD_DATABASE_URL" {
+			return pool.Config().ConnString()
+		}
+		return ""
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, []string{"worker"}, &bytes.Buffer{}, &bytes.Buffer{}, getenv) }()
+	time.Sleep(500 * time.Millisecond)
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("code=%d", code)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("worker did not stop")
 	}
 }

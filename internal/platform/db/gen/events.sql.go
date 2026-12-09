@@ -7,9 +7,9 @@ package gen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const getDomainEvent = `-- name: GetDomainEvent :one
@@ -37,7 +37,7 @@ type InsertDomainEventParams struct {
 	ID         uuid.UUID
 	Type       string
 	Payload    []byte
-	OccurredAt pgtype.Timestamptz
+	OccurredAt time.Time
 }
 
 func (q *Queries) InsertDomainEvent(ctx context.Context, arg InsertDomainEventParams) error {
