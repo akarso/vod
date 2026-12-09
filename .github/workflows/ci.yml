@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: vendor is up to date
+        run: |
+          go mod vendor
+          git diff --exit-code -- go.mod go.sum vendor
+
+      - name: lint
+        uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.5.0
+
+      - name: vet
+        run: go vet ./...
+
+      - name: test (needs Docker for Postgres)
+        run: go test ./...
+
+      - name: build
+        run: go build -mod=vendor -o bin/vod ./cmd/vod
+
+      - name: theme:check
+        run: ./bin/vod theme:check
+
+      - name: vendored JS checksums
+        run: |
+          scripts/verify-vendor.test.sh
+          scripts/verify-vendor.sh

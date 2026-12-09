@@ -1,0 +1,23 @@
+version: "2"
+run:
+  modules-download-mode: vendor
+linters:
+  default: standard
+  settings:
+    errcheck:
+      exclude-functions:
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (io.Closer).Close
+        - (*database/sql.DB).Close
+        - (*net/http.Response).Body.Close
+        - (*github.com/jackc/pgx/v5.Conn).Close
+  exclusions:
+    paths:
+      - internal/platform/db/gen
+formatters:
+  enable:
+    - gofmt
+  exclusions:
+    paths:
+      - internal/platform/db/gen
