@@ -5,6 +5,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/akarso/vod/internal/platform/db/testdb"
 )
 
 func TestRun_Version(t *testing.T) {
@@ -34,6 +36,20 @@ func TestRun_MissingDatabaseURLIsReadableError(t *testing.T) {
 	var errOut bytes.Buffer
 	code := run(context.Background(), []string{"serve"}, &bytes.Buffer{}, &errOut, func(string) string { return "" })
 	if code != 1 || !strings.Contains(errOut.String(), "DATABASE_URL") {
+		t.Fatalf("code=%d err=%q", code, errOut.String())
+	}
+}
+
+func TestRun_MigrateAppliesMigrations(t *testing.T) {
+	pool := testdb.New(t)
+	var errOut bytes.Buffer
+	getenv := func(k string) string {
+		if k == "VOD_DATABASE_URL" {
+			return pool.Config().ConnString()
+		}
+		return ""
+	}
+	if code := run(context.Background(), []string{"migrate"}, &bytes.Buffer{}, &errOut, getenv); code != 0 {
 		t.Fatalf("code=%d err=%q", code, errOut.String())
 	}
 }

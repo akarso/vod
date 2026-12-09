@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/akarso/vod/internal/platform/config"
+	"github.com/akarso/vod/internal/platform/db"
 	"github.com/akarso/vod/internal/platform/version"
 )
 
@@ -36,7 +37,7 @@ func commands() map[string]command {
 		"version":        {run: func(e env) error { _, err := fmt.Fprintln(e.stdout, version.String()); return err }},
 		"serve":          {needsDB: true, run: notImpl},
 		"worker":         {needsDB: true, run: notImpl},
-		"migrate":        {needsDB: true, run: notImpl},
+		"migrate":        {needsDB: true, run: runMigrate},
 		"doctor":         {needsDB: true, run: notImpl},
 		"theme:check":    {run: notImpl},
 		"theme:fixtures": {run: notImpl},
@@ -89,3 +90,5 @@ func main() {
 	defer stop()
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
 }
+
+func runMigrate(e env) error { return db.Migrate(e.ctx, e.cfg.DatabaseURL) }
