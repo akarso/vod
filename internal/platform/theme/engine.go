@@ -16,16 +16,20 @@ import (
 // Engine renders theme pages. Templates are parsed once; each Render clones the
 // parsed set to bind the locale-specific template functions.
 type Engine struct {
-	manifest     Manifest
-	bundle       *i18n.Bundle
-	assetVersion string
-	defaultLoc   string
-	pages        map[string]*template.Template
+	manifest   Manifest
+	bundle     *i18n.Bundle
+	static     fs.FS
+	defaultLoc string
+	pages      map[string]*template.Template
 }
 
-// NewEngine parses the theme. It fails (and the app must not start) when the
+// NewEngine parses the theme. The default locale comes from the bundle; static is the /static/ file tree
+// (used to version asset URLs by content hash).
+//
+//	It fails (and the app must not start) when the
+//
 // contract version is incompatible, required files are missing, or a template does not parse.
-func NewEngine(themeFS fs.FS, bundle *i18n.Bundle, assetVersion string) (*Engine, error) {
+func NewEngine(themeFS fs.FS, bundle *i18n.Bundle, static fs.FS) (*Engine, error) {
 	m, err := LoadManifest(themeFS)
 	if err != nil {
 		return nil, err
@@ -33,17 +37,20 @@ func NewEngine(themeFS fs.FS, bundle *i18n.Bundle, assetVersion string) (*Engine
 	if m.Contract != ContractVersion {
 		return nil, fmt.Errorf("theme %q: contract %d is not supported (this binary implements contract %d)", m.Name, m.Contract, ContractVersion)
 	}
+	if !slices.Contains(m.Locales, bundle.Default()) {
+		return nil, fmt.Errorf("theme %q: default locale %q is not in theme locales %v", m.Name, bundle.Default(), m.Locales)
+	}
 	for _, f := range requiredFiles {
 		if _, err := fs.Stat(themeFS, f); err != nil {
 			return nil, fmt.Errorf("theme %q: required file %s: %w", m.Name, f, err)
 		}
 	}
 	e := &Engine{
-		manifest:     m,
-		bundle:       bundle,
-		assetVersion: assetVersion,
-		defaultLoc:   m.Locales[0],
-		pages:        map[string]*template.Template{},
+		manifest:   m,
+		bundle:     bundle,
+		static:     static,
+		defaultLoc: bundle.Default(),
+		pages:      map[string]*template.Template{},
 	}
 
 	shared, err := globAll(themeFS, "layouts/*.html", "partials/*.html")

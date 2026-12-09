@@ -6,12 +6,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/akarso/vod/internal/platform/i18n"
 	"github.com/akarso/vod/internal/platform/theme"
 	defaulttheme "github.com/akarso/vod/web/themes/default"
+	"github.com/akarso/vod/web/vendor"
 )
 
 var update = flag.Bool("update", false, "update golden files")
@@ -30,7 +32,7 @@ func custom(m map[string]string) fs.FS { return theme.Overlay(files(m), defaultt
 
 func engineFor(t *testing.T, themeFS fs.FS) *theme.Engine {
 	t.Helper()
-	e, err := theme.NewEngine(themeFS, bundleFor(t, defaulttheme.FS, themeFS), "test")
+	e, err := theme.NewEngine(themeFS, bundleFor(t, defaulttheme.FS, themeFS), theme.NewStatic(themeFS, vendor.FS))
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -65,7 +67,7 @@ func TestLoadManifest_RejectsBadYAML(t *testing.T) {
 
 func TestNewEngine_RejectsContract2(t *testing.T) {
 	tf := custom(map[string]string{"theme.yaml": "name: x\nversion: 1.0.0\ncontract: 2\nlocales: [pl, en]\n"})
-	_, err := theme.NewEngine(tf, bundleFor(t, defaulttheme.FS), "v")
+	_, err := theme.NewEngine(tf, bundleFor(t, defaulttheme.FS), theme.NewStatic(tf, vendor.FS))
 	if err == nil || !strings.Contains(err.Error(), "contract") {
 		t.Fatalf("err = %v, want contract error", err)
 	}
@@ -73,7 +75,7 @@ func TestNewEngine_RejectsContract2(t *testing.T) {
 
 func TestNewEngine_MissingRequiredFile(t *testing.T) {
 	tf := files(map[string]string{"theme.yaml": "name: x\nversion: 1.0.0\ncontract: 1\nlocales: [pl]\n"})
-	_, err := theme.NewEngine(tf, bundleFor(t), "v")
+	_, err := theme.NewEngine(tf, bundleFor(t), theme.NewStatic(tf, vendor.FS))
 	if err == nil || !strings.Contains(err.Error(), "layouts/base.html") {
 		t.Fatalf("err = %v", err)
 	}
@@ -81,14 +83,17 @@ func TestNewEngine_MissingRequiredFile(t *testing.T) {
 
 func TestNewEngine_ParseErrorNamesFile(t *testing.T) {
 	tf := custom(map[string]string{"pages/home.html": `{{ define "content" }}{{ end`})
-	_, err := theme.NewEngine(tf, bundleFor(t, defaulttheme.FS), "v")
+	_, err := theme.NewEngine(tf, bundleFor(t, defaulttheme.FS), theme.NewStatic(tf, vendor.FS))
 	if err == nil || !strings.Contains(err.Error(), "pages/home.html") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
+var assetHash = regexp.MustCompile(`\?v=[0-9a-f]{10}`)
+
 func golden(t *testing.T, name, got string) {
 	t.Helper()
+	got = assetHash.ReplaceAllString(got, "?v=HASH") // asset hashes change with file contents
 	path := filepath.Join("testdata", "golden", name)
 	if *update {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -168,14 +173,72 @@ func TestRender_FailureWritesNothing(t *testing.T) {
 	}
 }
 
-func TestAssetFunc_AddsVersionAndRejectsTraversal(t *testing.T) {
-	ok := engineFor(t, custom(map[string]string{"pages/home.html": `{{ define "content" }}{{ asset "css/x.css" }}{{ end }}`}))
-	if out := render(t, ok, "pl", ok.HomeVM("pl", "x")); !strings.Contains(out, "/static/css/x.css?v=test") {
-		t.Fatalf("asset URL missing:\n%s", out)
+func TestAssetFunc_VersionIsContentHash(t *testing.T) {
+	page := map[string]string{"pages/home.html": `{{ define "content" }}{{ asset "css/theme.css" }}{{ end }}`}
+	first := engineFor(t, custom(page))
+	out1 := render(t, first, "pl", first.HomeVM("pl", "x"))
+	if !assetHash.MatchString(out1) || !strings.Contains(out1, "/static/css/theme.css?v=") {
+		t.Fatalf("asset URL lacks content hash:\n%s", out1)
 	}
-	bad := engineFor(t, custom(map[string]string{"pages/home.html": `{{ define "content" }}{{ asset "../secret" }}{{ end }}`}))
-	if err := bad.Render(&bytes.Buffer{}, "home", "pl", bad.HomeVM("pl", "x")); err == nil {
-		t.Fatal("asset with .. must fail")
+	page["static/css/theme.css"] = "/* changed */"
+	changed := engineFor(t, custom(page))
+	out2 := render(t, changed, "pl", changed.HomeVM("pl", "x"))
+	if out1 == out2 {
+		t.Fatal("asset hash did not change when file content changed")
+	}
+	// Same engine, file edited on disk: URL must change without restart.
+	dir := t.TempDir()
+	writeTheme(t, dir, map[string]string{"static/css/theme.css": "v1", "pages/home.html": page["pages/home.html"]})
+	live := engineFor(t, theme.Overlay(os.DirFS(dir), defaulttheme.FS))
+	a := render(t, live, "pl", live.HomeVM("pl", "x"))
+	writeTheme(t, dir, map[string]string{"static/css/theme.css": "v2"})
+	b := render(t, live, "pl", live.HomeVM("pl", "x"))
+	if a == b {
+		t.Fatal("asset hash is stale after the file changed on disk")
+	}
+}
+
+func writeTheme(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAssetFunc_RejectsTraversalAndMissingFile(t *testing.T) {
+	for _, name := range []string{"../secret", "css/does-not-exist.css"} {
+		e := engineFor(t, custom(map[string]string{"pages/home.html": `{{ define "content" }}{{ asset "` + name + `" }}{{ end }}`}))
+		if err := e.Render(&bytes.Buffer{}, "home", "pl", e.HomeVM("pl", "x")); err == nil {
+			t.Errorf("asset %q must fail", name)
+		}
+	}
+}
+
+func TestNewEngine_DefaultLocaleFollowsBundle(t *testing.T) {
+	b, err := i18n.Load("en", []fs.FS{defaulttheme.FS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := theme.NewEngine(defaulttheme.FS, b, theme.NewStatic(defaulttheme.FS, vendor.FS))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.HomePath("en") != "/" || e.HomePath("pl") != "/pl/" {
+		t.Fatalf("HomePath en=%q pl=%q, want / and /pl/", e.HomePath("en"), e.HomePath("pl"))
+	}
+}
+
+func TestNewEngine_DefaultLocaleMustBeInManifest(t *testing.T) {
+	b, _ := i18n.Load("de", []fs.FS{defaulttheme.FS})
+	_, err := theme.NewEngine(defaulttheme.FS, b, theme.NewStatic(defaulttheme.FS, vendor.FS))
+	if err == nil || !strings.Contains(err.Error(), "de") {
+		t.Fatalf("err = %v, want error naming locale de", err)
 	}
 }
 

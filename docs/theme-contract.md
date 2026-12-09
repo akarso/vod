@@ -21,7 +21,7 @@ Wszystkie strony dostają `Base`: `SiteName`, `Locale`, `Title`, `AltLocales[]{L
 ## Funkcje szablonów
 
 - `t "klucz"` — tekst w bieżącym języku (fallback: język domyślny, potem sam klucz).
-- `asset "css/x.css"` — `/static/css/x.css?v=<wersja>`; ścieżka z `..` lub `/` → błąd.
+- `asset "css/x.css"` — `/static/css/x.css?v=<hash zawartości pliku>`; brak pliku → błąd; ścieżka z `..` lub `/` → błąd.
 - `url "home"` — adres strony w bieżącym języku.
 
 ## Narzędzia

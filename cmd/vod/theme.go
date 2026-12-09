@@ -14,30 +14,39 @@ import (
 	"github.com/akarso/vod/internal/platform/i18n"
 	"github.com/akarso/vod/internal/platform/logx"
 	"github.com/akarso/vod/internal/platform/theme"
-	"github.com/akarso/vod/internal/platform/version"
 	defaulttheme "github.com/akarso/vod/web/themes/default"
 	"github.com/akarso/vod/web/vendor"
 )
 
 // themeFS is the installation theme (VOD_THEME_DIR) overlaid on the embedded default.
-func themeFS(cfg config.Config) fs.FS {
+// The directory is opened as an os.Root, so symlinks cannot lead outside it.
+func themeFS(cfg config.Config) (fs.FS, error) {
 	if cfg.ThemeDir == "" {
-		return defaulttheme.FS
+		return defaulttheme.FS, nil
 	}
-	return theme.Overlay(os.DirFS(cfg.ThemeDir), defaulttheme.FS)
+	root, err := os.OpenRoot(cfg.ThemeDir)
+	if err != nil {
+		return nil, fmt.Errorf("theme dir: %w", err)
+	}
+	return theme.Overlay(root.FS(), defaulttheme.FS), nil
 }
 
+// loadEngine builds the engine and the /static/ tree for the configured theme.
 func loadEngine(cfg config.Config) (*theme.Engine, fs.FS, error) {
-	tfs := themeFS(cfg)
+	tfs, err := themeFS(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
 	bundle, err := i18n.Load(cfg.DefaultLocale, []fs.FS{defaulttheme.FS, tfs})
 	if err != nil {
 		return nil, nil, err
 	}
-	e, err := theme.NewEngine(tfs, bundle, version.Version)
+	static := theme.NewStatic(tfs, vendor.FS)
+	e, err := theme.NewEngine(tfs, bundle, static)
 	if err != nil {
 		return nil, nil, err
 	}
-	return e, tfs, nil
+	return e, static, nil
 }
 
 func runThemeCheck(e env) error {
@@ -81,14 +90,15 @@ func runThemePreview(e env) error {
 	if err := fl.Parse(e.args); err != nil {
 		return err
 	}
-	if _, _, err := loadEngine(e.cfg); err != nil {
+	_, static, err := loadEngine(e.cfg)
+	if err != nil {
 		return err
 	}
 	get := func() (*theme.Engine, error) {
 		engine, _, err := loadEngine(e.cfg)
 		return engine, err
 	}
-	h := theme.Handler(get, theme.NewStatic(themeFS(e.cfg), vendor.FS), e.cfg.SiteName)
 	log := logx.New(e.cfg.LogLevel)
+	h := theme.Handler(get, static, e.cfg.SiteName, log, true)
 	return httpx.Serve(e.ctx, *addr, http.Handler(h), log)
 }

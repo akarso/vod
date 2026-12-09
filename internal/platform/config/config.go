@@ -5,20 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
 
 // Config is the runtime configuration. Env variables override file values.
 type Config struct {
-	HTTPAddr      string   `yaml:"http_addr"`
-	DatabaseURL   string   `yaml:"database_url"`
-	ThemeDir      string   `yaml:"theme_dir"`
-	SiteName      string   `yaml:"site_name"`
-	DefaultLocale string   `yaml:"default_locale"`
-	Locales       []string `yaml:"locales"`
-	LogLevel      string   `yaml:"log_level"`
+	HTTPAddr      string `yaml:"http_addr"`
+	DatabaseURL   string `yaml:"database_url"`
+	ThemeDir      string `yaml:"theme_dir"`
+	SiteName      string `yaml:"site_name"`
+	DefaultLocale string `yaml:"default_locale"`
+	LogLevel      string `yaml:"log_level"`
 }
 
 // LoadBase loads configuration without requiring a database (theme tools, version).
@@ -27,7 +25,6 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		HTTPAddr:      ":8080",
 		SiteName:      "VOD",
 		DefaultLocale: "pl",
-		Locales:       []string{"pl", "en"},
 		LogLevel:      "info",
 	}
 	if path != "" {
@@ -50,14 +47,6 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	set(&cfg.SiteName, "VOD_SITE_NAME")
 	set(&cfg.DefaultLocale, "VOD_DEFAULT_LOCALE")
 	set(&cfg.LogLevel, "VOD_LOG_LEVEL")
-	if v := getenv("VOD_LOCALES"); v != "" {
-		cfg.Locales = nil
-		for _, l := range strings.Split(v, ",") {
-			if l = strings.TrimSpace(l); l != "" {
-				cfg.Locales = append(cfg.Locales, l)
-			}
-		}
-	}
 	return cfg, nil
 }
 

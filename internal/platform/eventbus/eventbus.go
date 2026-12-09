@@ -58,11 +58,17 @@ func New(pool *pgxpool.Pool, clock func() time.Time) (*Bus, error) {
 }
 
 // Subscribe registers a named handler for an event type. Call before Run.
+// Names must be unique (jobs find their handler by name); a duplicate panics.
 // Register the same subscriptions in every process (serve and worker), because
 // Publish enqueues one job per registered subscriber.
 func (b *Bus) Subscribe(name, eventType string, h Handler) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	for _, s := range b.subs {
+		if s.name == name {
+			panic("eventbus: duplicate subscriber name " + name)
+		}
+	}
 	b.subs = append(b.subs, subscription{name: name, eventType: eventType, handler: h})
 }
 

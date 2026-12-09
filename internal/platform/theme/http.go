@@ -1,9 +1,13 @@
 package theme
 
 import (
+	"bytes"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"strings"
+
+	"github.com/go-chi/chi/v5/middleware"
 )
 
 // NewStatic builds the /static/ file tree: <theme>/static overlaid on the default
@@ -41,23 +45,34 @@ func (m mount) Open(name string) (fs.File, error) {
 
 // Handler serves the storefront pages and /static/. get is called per request so
 // `theme:preview` can reload templates; `serve` passes a constant engine.
-func Handler(get func() (*Engine, error), static fs.FS, siteName string) http.Handler {
+func Handler(get func() (*Engine, error), static fs.FS, siteName string, log *slog.Logger, debug bool) http.Handler {
 	mux := http.NewServeMux()
 	e, err := get()
 	if err != nil {
-		return errorHandler(err)
+		return errorHandler(log, err, debug)
 	}
 	page := func(locale string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			fail := func(msg string, err error) {
+				log.Error(msg, "request_id", middleware.GetReqID(r.Context()), "path", r.URL.Path, "error", err)
+				if debug {
+					http.Error(w, msg+": "+err.Error(), http.StatusInternalServerError)
+					return
+				}
+				http.Error(w, msg, http.StatusInternalServerError)
+			}
 			eng, err := get()
 			if err != nil {
-				http.Error(w, "theme error", http.StatusInternalServerError)
+				fail("theme error", err)
+				return
+			}
+			var buf bytes.Buffer
+			if err := eng.Render(&buf, "home", locale, eng.HomeVM(locale, siteName)); err != nil {
+				fail("render error", err)
 				return
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			if err := eng.Render(w, "home", locale, eng.HomeVM(locale, siteName)); err != nil {
-				http.Error(w, "render error", http.StatusInternalServerError)
-			}
+			_, _ = w.Write(buf.Bytes())
 		}
 	}
 	for _, loc := range e.Locales() {
@@ -72,9 +87,14 @@ func Handler(get func() (*Engine, error), static fs.FS, siteName string) http.Ha
 	return mux
 }
 
-func errorHandler(err error) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "theme error: "+err.Error(), http.StatusInternalServerError)
+func errorHandler(log *slog.Logger, err error, debug bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Error("theme error", "path", r.URL.Path, "error", err)
+		msg := "theme error"
+		if debug {
+			msg += ": " + err.Error()
+		}
+		http.Error(w, msg, http.StatusInternalServerError)
 	})
 }
 

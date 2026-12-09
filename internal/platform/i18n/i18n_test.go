@@ -74,3 +74,10 @@ func TestLoad_LayerWithoutLocalesDirIsFine(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBundle_DefaultLocale(t *testing.T) {
+	b, _ := i18n.Load("en", nil)
+	if b.Default() != "en" {
+		t.Fatalf("Default() = %q", b.Default())
+	}
+}

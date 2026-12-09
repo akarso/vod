@@ -4,5 +4,5 @@ database_url: postgres://vod:CHANGE_ME@localhost:5432/vod?sslmode=disable
 theme_dir: /srv/vod/theme
 site_name: VOD
 default_locale: pl
-locales: [pl, en]
+# Lista języków i kolejność: theme.yaml motywu; default_locale musi na niej być.
 log_level: info

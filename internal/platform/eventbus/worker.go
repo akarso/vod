@@ -61,7 +61,10 @@ func (w *deliverWorker) Work(ctx context.Context, job *river.Job[DeliverArgs]) e
 	})
 }
 
-// Run starts the River workers and blocks until ctx is cancelled and jobs drain.
+const shutdownTimeout = 30 * time.Second
+
+// Run starts the River workers. When ctx is cancelled it stops fetching and waits
+// up to shutdownTimeout for running jobs to finish before cancelling them.
 func (b *Bus) Run(ctx context.Context) error {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &deliverWorker{bus: b})
@@ -73,9 +76,21 @@ func (b *Bus) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("eventbus: river client: %w", err)
 	}
-	if err := client.Start(ctx); err != nil {
+	// River treats cancelling the Start context as a hard stop, so run it on a
+	// context that outlives ctx and stop it gracefully when ctx is done.
+	if err := client.Start(context.WithoutCancel(ctx)); err != nil {
 		return fmt.Errorf("eventbus: start: %w", err)
 	}
-	<-client.Stopped()
+	select {
+	case <-client.Stopped():
+		return nil
+	case <-ctx.Done():
+	}
+	stopCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := client.Stop(stopCtx); err != nil {
+		// Drain timed out: cancel running jobs; River retries them later.
+		_ = client.StopAndCancel(context.Background())
+	}
 	return nil
 }

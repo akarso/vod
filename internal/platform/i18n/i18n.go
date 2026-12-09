@@ -55,6 +55,9 @@ func flatten(dst map[string]string, prefix string, tree map[string]any) {
 	}
 }
 
+// Default returns the default locale.
+func (b *Bundle) Default() string { return b.def }
+
 // T returns the text for key: requested locale, then default locale, then the key itself.
 func (b *Bundle) T(locale, key string) string {
 	if s, ok := b.msgs[locale][key]; ok {

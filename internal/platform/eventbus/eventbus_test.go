@@ -176,3 +176,48 @@ func TestPublish_NoSubscribersStillStoresEvent(t *testing.T) {
 		t.Fatalf("domain_events = %d, want 1", n)
 	}
 }
+
+func TestSubscribe_DuplicateNamePanics(t *testing.T) {
+	bus, _ := newBus(t)
+	h := func(context.Context, pgx.Tx, Event) error { return nil }
+	bus.Subscribe("same", "a", h)
+	defer func() {
+		if recover() == nil {
+			t.Fatal("duplicate subscriber name must panic")
+		}
+	}()
+	bus.Subscribe("same", "b", h)
+}
+
+func TestRun_GracefulShutdownLetsRunningJobFinish(t *testing.T) {
+	bus, pool := newBus(t)
+	started := make(chan struct{})
+	bus.Subscribe("slow", "test.happened", func(context.Context, pgx.Tx, Event) error {
+		close(started)
+		time.Sleep(700 * time.Millisecond)
+		return nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- bus.Run(ctx) }()
+	if err := db.WithTx(context.Background(), pool, func(tx pgx.Tx) error { return bus.Publish(ctx, tx, evt()) }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(15 * time.Second):
+		t.Fatal("handler never started")
+	}
+	cancel() // SIGTERM equivalent while the job is running
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("Run did not return")
+	}
+	if n := count(t, pool, "processed_events"); n != 1 {
+		t.Fatalf("processed_events = %d, want 1 (running job must finish on shutdown)", n)
+	}
+	if n := count(t, pool, "river_job WHERE state = 'completed'"); n != 1 {
+		t.Fatalf("completed jobs = %d, want 1", n)
+	}
+}

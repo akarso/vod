@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/db/testdb"
 )
 
@@ -135,5 +137,26 @@ func TestRun_DoctorReportsIncompatibleTheme(t *testing.T) {
 	code, out, _ := runCmd(t, map[string]string{"VOD_DATABASE_URL": "postgres://x@127.0.0.1:1/none?connect_timeout=1", "VOD_THEME_DIR": dir}, "doctor")
 	if code != 1 || !strings.Contains(out, "FAIL theme") {
 		t.Fatalf("code=%d out=%q", code, out)
+	}
+}
+
+func TestThemeFS_SymlinkOutsideThemeDirIsNotReadable(t *testing.T) {
+	secretDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(secretDir, "secret.txt"), []byte("TOP SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := themeDir(t, map[string]string{"static/css/ok.css": "ok"})
+	if err := os.Symlink(filepath.Join(secretDir, "secret.txt"), filepath.Join(dir, "static/css/x.css")); err != nil {
+		t.Fatal(err)
+	}
+	fsys, err := themeFS(config.Config{ThemeDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := fs.ReadFile(fsys, "static/css/x.css"); err == nil {
+		t.Fatalf("symlink escaped theme dir, read %q", b)
+	}
+	if _, err := fs.ReadFile(fsys, "static/css/ok.css"); err != nil {
+		t.Fatalf("regular file must stay readable: %v", err)
 	}
 }

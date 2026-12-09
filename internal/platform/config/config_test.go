@@ -3,7 +3,6 @@ package config_test
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -52,9 +51,6 @@ func TestLoad_Defaults(t *testing.T) {
 	if cfg.DefaultLocale != "pl" || cfg.HTTPAddr != ":8080" || cfg.LogLevel != "info" {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
-	if !reflect.DeepEqual(cfg.Locales, []string{"pl", "en"}) {
-		t.Fatalf("Locales = %v", cfg.Locales)
-	}
 }
 
 func TestLoad_BadYAMLNamesFile(t *testing.T) {
@@ -68,16 +64,6 @@ func TestLoad_BadYAMLNamesFile(t *testing.T) {
 func TestLoadBase_DoesNotRequireDatabase(t *testing.T) {
 	if _, err := config.LoadBase("", env(nil)); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestLoad_LocalesFromEnv(t *testing.T) {
-	cfg, err := config.Load("", env(map[string]string{"VOD_DATABASE_URL": "x", "VOD_LOCALES": "pl, en,de"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(cfg.Locales, []string{"pl", "en", "de"}) {
-		t.Fatalf("Locales = %v", cfg.Locales)
 	}
 }
 

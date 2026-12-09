@@ -1,6 +1,8 @@
 package theme_test
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,7 +16,7 @@ func newHandler(t *testing.T, m map[string]string) http.Handler {
 	t.Helper()
 	tf := custom(m)
 	e := engineFor(t, tf)
-	return theme.Handler(func() (*theme.Engine, error) { return e, nil }, theme.NewStatic(tf, vendor.FS), "VOD")
+	return theme.Handler(func() (*theme.Engine, error) { return e, nil }, theme.NewStatic(tf, vendor.FS), "VOD", slog.New(slog.DiscardHandler), false)
 }
 
 func do(h http.Handler, path string) *httptest.ResponseRecorder {
@@ -73,5 +75,33 @@ func TestStatic_NoTraversalAndNoDirListing(t *testing.T) {
 	}
 	if rec := do(h, "/static/css/"); rec.Code == 200 && strings.Contains(rec.Body.String(), "theme.css") {
 		t.Error("directory listing exposed")
+	}
+}
+
+func brokenPageHandler(t *testing.T, log *slog.Logger, debug bool) http.Handler {
+	t.Helper()
+	tf := custom(map[string]string{"pages/home.html": `{{ define "content" }}{{ .Nope }}{{ end }}`})
+	e := engineFor(t, tf)
+	return theme.Handler(func() (*theme.Engine, error) { return e, nil }, theme.NewStatic(tf, vendor.FS), "VOD", log, debug)
+}
+
+func TestHandler_RenderErrorIsLoggedWithoutLeakingToClient(t *testing.T) {
+	var buf bytes.Buffer
+	rec := do(brokenPageHandler(t, slog.New(slog.NewJSONHandler(&buf, nil)), false), "/")
+	if rec.Code != 500 {
+		t.Fatalf("code=%d", rec.Code)
+	}
+	if !strings.Contains(buf.String(), "Nope") || !strings.Contains(buf.String(), "pages/home.html") {
+		t.Fatalf("render error not logged: %q", buf.String())
+	}
+	if strings.Contains(rec.Body.String(), "Nope") {
+		t.Fatalf("error detail leaked to client: %q", rec.Body.String())
+	}
+}
+
+func TestHandler_DebugShowsRenderErrorInResponse(t *testing.T) {
+	rec := do(brokenPageHandler(t, slog.New(slog.DiscardHandler), true), "/")
+	if rec.Code != 500 || !strings.Contains(rec.Body.String(), "Nope") {
+		t.Fatalf("code=%d body=%q", rec.Code, rec.Body.String())
 	}
 }

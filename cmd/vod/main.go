@@ -20,7 +20,6 @@ import (
 	"github.com/akarso/vod/internal/platform/logx"
 	"github.com/akarso/vod/internal/platform/theme"
 	"github.com/akarso/vod/internal/platform/version"
-	"github.com/akarso/vod/web/vendor"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -115,7 +114,7 @@ func runWorker(e env) error {
 func runServe(e env) error {
 	log := logx.New(e.cfg.LogLevel)
 	// A theme with an incompatible contract must stop the app before anything is served.
-	engine, tfs, err := loadEngine(e.cfg)
+	engine, static, err := loadEngine(e.cfg)
 	if err != nil {
 		return err
 	}
@@ -124,8 +123,7 @@ func runServe(e env) error {
 		return err
 	}
 	defer pool.Close()
-	storefront := theme.Handler(func() (*theme.Engine, error) { return engine, nil },
-		theme.NewStatic(tfs, vendor.FS), e.cfg.SiteName)
+	storefront := theme.Handler(func() (*theme.Engine, error) { return engine, nil }, static, e.cfg.SiteName, log, false)
 	router := httpx.NewRouter(httpx.Deps{Log: log, Pinger: pool, Mount: func(r chi.Router) {
 		r.Handle("/*", storefront)
 	}})
