@@ -1,0 +1,39 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"strings"
+	"testing"
+)
+
+func TestRun_Version(t *testing.T) {
+	var out bytes.Buffer
+	code := run(context.Background(), []string{"version"}, &out, &bytes.Buffer{}, func(string) string { return "" })
+	if code != 0 || !strings.Contains(out.String(), "vod ") {
+		t.Fatalf("code=%d out=%q", code, out.String())
+	}
+}
+
+func TestRun_UnknownCommandIsUsageError(t *testing.T) {
+	var errOut bytes.Buffer
+	code := run(context.Background(), []string{"nope"}, &bytes.Buffer{}, &errOut, func(string) string { return "" })
+	if code != 2 || !strings.Contains(errOut.String(), "usage") {
+		t.Fatalf("code=%d err=%q", code, errOut.String())
+	}
+}
+
+func TestRun_NoArgsIsUsageError(t *testing.T) {
+	code := run(context.Background(), nil, &bytes.Buffer{}, &bytes.Buffer{}, func(string) string { return "" })
+	if code != 2 {
+		t.Fatalf("code=%d", code)
+	}
+}
+
+func TestRun_MissingDatabaseURLIsReadableError(t *testing.T) {
+	var errOut bytes.Buffer
+	code := run(context.Background(), []string{"serve"}, &bytes.Buffer{}, &errOut, func(string) string { return "" })
+	if code != 1 || !strings.Contains(errOut.String(), "DATABASE_URL") {
+		t.Fatalf("code=%d err=%q", code, errOut.String())
+	}
+}
