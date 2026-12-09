@@ -14,7 +14,10 @@ import (
 
 	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/db"
+	"github.com/akarso/vod/internal/platform/doctor"
 	"github.com/akarso/vod/internal/platform/eventbus"
+	"github.com/akarso/vod/internal/platform/httpx"
+	"github.com/akarso/vod/internal/platform/logx"
 	"github.com/akarso/vod/internal/platform/version"
 )
 
@@ -37,10 +40,10 @@ func commands() map[string]command {
 	notImpl := func(env) error { return errNotImplemented }
 	return map[string]command{
 		"version":        {run: func(e env) error { _, err := fmt.Fprintln(e.stdout, version.String()); return err }},
-		"serve":          {needsDB: true, run: notImpl},
+		"serve":          {needsDB: true, run: runServe},
 		"worker":         {needsDB: true, run: runWorker},
 		"migrate":        {needsDB: true, run: runMigrate},
-		"doctor":         {needsDB: true, run: notImpl},
+		"doctor":         {needsDB: true, run: runDoctor},
 		"theme:check":    {run: notImpl},
 		"theme:fixtures": {run: notImpl},
 		"theme:preview":  {run: notImpl},
@@ -108,3 +111,40 @@ func runWorker(e env) error {
 	// Module subscriptions are registered here as modules appear.
 	return bus.Run(e.ctx)
 }
+
+func runServe(e env) error {
+	log := logx.New(e.cfg.LogLevel)
+	pool, err := db.Open(e.ctx, e.cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	router := httpx.NewRouter(httpx.Deps{Log: log, Pinger: pool})
+	return httpx.Serve(e.ctx, e.cfg.HTTPAddr, router, log)
+}
+
+func runDoctor(e env) error {
+	pool, err := db.Open(e.ctx, e.cfg.DatabaseURL)
+	// A connection failure is reported as a failed check, not an abort.
+	var p doctor.Pinger = failPinger{err}
+	if err == nil {
+		defer pool.Close()
+		p = pool
+	}
+	checks := doctor.Run(e.ctx, e.cfg, p)
+	for _, c := range checks {
+		status := "OK  "
+		if !c.OK {
+			status = "FAIL"
+		}
+		fmt.Fprintf(e.stdout, "%s %s: %s\n", status, c.Name, c.Detail)
+	}
+	if !doctor.AllOK(checks) {
+		return errors.New("doctor: some checks failed")
+	}
+	return nil
+}
+
+type failPinger struct{ err error }
+
+func (f failPinger) Ping(context.Context) error { return f.err }
