@@ -107,6 +107,8 @@ func runWorker(e env) error {
 	if err != nil {
 		return err
 	}
+	bus.SetShutdownTimeout(e.cfg.ShutdownTimeout)
+	bus.SetLogger(logx.New(e.cfg.LogLevel))
 	// Module subscriptions are registered here as modules appear.
 	return bus.Run(e.ctx)
 }
@@ -117,6 +119,11 @@ func runServe(e env) error {
 	engine, static, err := loadEngine(e.cfg)
 	if err != nil {
 		return err
+	}
+	// Render every page in every locale now: a missing asset or a broken template must
+	// stop the app at startup instead of returning 500 on live requests.
+	if errs := theme.Check(engine); len(errs) > 0 {
+		return errors.Join(errs...)
 	}
 	pool, err := db.Open(e.ctx, e.cfg.DatabaseURL)
 	if err != nil {

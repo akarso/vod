@@ -189,7 +189,7 @@ func TestAssetFunc_VersionIsContentHash(t *testing.T) {
 	// Same engine, file edited on disk: URL must change without restart.
 	dir := t.TempDir()
 	writeTheme(t, dir, map[string]string{"static/css/theme.css": "v1", "pages/home.html": page["pages/home.html"]})
-	live := engineFor(t, theme.Overlay(os.DirFS(dir), defaulttheme.FS))
+	live := engineFor(t, theme.Overlay(os.DirFS(dir), defaulttheme.FS)).WithLiveAssets()
 	a := render(t, live, "pl", live.HomeVM("pl", "x"))
 	writeTheme(t, dir, map[string]string{"static/css/theme.css": "v2"})
 	b := render(t, live, "pl", live.HomeVM("pl", "x"))
@@ -211,12 +211,39 @@ func writeTheme(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
+func TestAssetFunc_HashIsCachedUnlessLive(t *testing.T) {
+	dir := t.TempDir()
+	writeTheme(t, dir, map[string]string{"static/css/theme.css": "v1", "pages/home.html": `{{ define "content" }}{{ asset "css/theme.css" }} {{ asset "vendor/alpine.min.js" }}{{ end }}`})
+	e := engineFor(t, theme.Overlay(os.DirFS(dir), defaulttheme.FS))
+	a := render(t, e, "pl", e.HomeVM("pl", "x"))
+	if a != render(t, e, "pl", e.HomeVM("pl", "x")) {
+		t.Fatal("hash not stable across renders")
+	}
+	if !strings.Contains(a, "/static/vendor/alpine.min.js?v=") {
+		t.Fatalf("vendor asset not hashed: %s", a)
+	}
+	writeTheme(t, dir, map[string]string{"static/css/theme.css": "v2"})
+	if a != render(t, e, "pl", e.HomeVM("pl", "x")) {
+		t.Fatal("production engine must cache asset hashes (no per-request file reads)")
+	}
+}
+
 func TestAssetFunc_RejectsTraversalAndMissingFile(t *testing.T) {
-	for _, name := range []string{"../secret", "css/does-not-exist.css"} {
+	for _, name := range []string{"../secret", "css/does-not-exist.css", "//css/theme.css", "./css/theme.css", "css//theme.css", "/css/theme.css"} {
 		e := engineFor(t, custom(map[string]string{"pages/home.html": `{{ define "content" }}{{ asset "` + name + `" }}{{ end }}`}))
 		if err := e.Render(&bytes.Buffer{}, "home", "pl", e.HomeVM("pl", "x")); err == nil {
 			t.Errorf("asset %q must fail", name)
 		}
+	}
+}
+
+func TestAssetFunc_AllowsDoubleDotInsideName(t *testing.T) {
+	e := engineFor(t, custom(map[string]string{
+		"static/css/a..b.css": "x",
+		"pages/home.html":     `{{ define "content" }}{{ asset "css/a..b.css" }}{{ end }}`,
+	}))
+	if out := render(t, e, "pl", e.HomeVM("pl", "x")); !strings.Contains(out, "/static/css/a..b.css?v=") {
+		t.Fatalf("legit name rejected:\n%s", out)
 	}
 }
 

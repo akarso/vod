@@ -8,6 +8,8 @@ User=vod
 Group=vod
 EnvironmentFile=/etc/vod/vod.env
 ExecStart=/usr/local/bin/vod worker
+# Must exceed VOD_SHUTDOWN_TIMEOUT (default 30s).
+TimeoutStopSec=40
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true

@@ -2,37 +2,46 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
+	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
 
 // Config is the runtime configuration. Env variables override file values.
 type Config struct {
-	HTTPAddr      string `yaml:"http_addr"`
-	DatabaseURL   string `yaml:"database_url"`
-	ThemeDir      string `yaml:"theme_dir"`
-	SiteName      string `yaml:"site_name"`
-	DefaultLocale string `yaml:"default_locale"`
-	LogLevel      string `yaml:"log_level"`
+	HTTPAddr        string        `yaml:"http_addr"`
+	DatabaseURL     string        `yaml:"database_url"`
+	ThemeDir        string        `yaml:"theme_dir"`
+	SiteName        string        `yaml:"site_name"`
+	DefaultLocale   string        `yaml:"default_locale"`
+	LogLevel        string        `yaml:"log_level"`
+	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"` // worker drain time on SIGTERM
 }
 
 // LoadBase loads configuration without requiring a database (theme tools, version).
 func LoadBase(path string, getenv func(string) string) (Config, error) {
 	cfg := Config{
-		HTTPAddr:      ":8080",
-		SiteName:      "VOD",
-		DefaultLocale: "pl",
-		LogLevel:      "info",
+		HTTPAddr:        ":8080",
+		SiteName:        "VOD",
+		DefaultLocale:   "pl",
+		LogLevel:        "info",
+		ShutdownTimeout: 30 * time.Second,
 	}
 	if path != "" {
 		b, err := os.ReadFile(path)
 		if err != nil {
 			return Config{}, fmt.Errorf("config: read %s: %w", path, err)
 		}
-		if err := yaml.Unmarshal(b, &cfg); err != nil {
+		dec := yaml.NewDecoder(bytes.NewReader(b))
+		dec.KnownFields(true) // a typo or a removed key must not be ignored silently
+		if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 			return Config{}, fmt.Errorf("config: parse %s: %w", path, err)
 		}
 	}
@@ -47,6 +56,20 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	set(&cfg.SiteName, "VOD_SITE_NAME")
 	set(&cfg.DefaultLocale, "VOD_DEFAULT_LOCALE")
 	set(&cfg.LogLevel, "VOD_LOG_LEVEL")
+	if getenv("VOD_LOCALES") != "" {
+		return Config{}, errors.New("config: VOD_LOCALES is no longer supported; the locale list lives in the theme's theme.yaml, the default in VOD_DEFAULT_LOCALE")
+	}
+	if v := getenv("VOD_SHUTDOWN_TIMEOUT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: VOD_SHUTDOWN_TIMEOUT: %w", err)
+		}
+		cfg.ShutdownTimeout = d
+	}
+	var lvl slog.Level
+	if err := lvl.UnmarshalText([]byte(strings.ToLower(cfg.LogLevel))); err != nil {
+		return Config{}, fmt.Errorf("config: invalid log_level %q (want debug, info, warn or error)", cfg.LogLevel)
+	}
 	return cfg, nil
 }
 

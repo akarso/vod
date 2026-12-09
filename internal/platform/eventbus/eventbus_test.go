@@ -3,6 +3,8 @@ package eventbus
 import (
 	"context"
 	"encoding/json"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -192,8 +194,9 @@ func TestSubscribe_DuplicateNamePanics(t *testing.T) {
 func TestRun_GracefulShutdownLetsRunningJobFinish(t *testing.T) {
 	bus, pool := newBus(t)
 	started := make(chan struct{})
+	var once sync.Once
 	bus.Subscribe("slow", "test.happened", func(context.Context, pgx.Tx, Event) error {
-		close(started)
+		once.Do(func() { close(started) })
 		time.Sleep(700 * time.Millisecond)
 		return nil
 	})
@@ -219,5 +222,59 @@ func TestRun_GracefulShutdownLetsRunningJobFinish(t *testing.T) {
 	}
 	if n := count(t, pool, "river_job WHERE state = 'completed'"); n != 1 {
 		t.Fatalf("completed jobs = %d, want 1", n)
+	}
+}
+
+func TestSubscribe_EmptyNamePanics(t *testing.T) {
+	bus, _ := newBus(t)
+	defer func() {
+		if recover() == nil {
+			t.Fatal("empty subscriber name must panic")
+		}
+	}()
+	bus.Subscribe("", "a", func(context.Context, pgx.Tx, Event) error { return nil })
+}
+
+func TestRun_DrainTimeoutReturnsErrorAndDoesNotHang(t *testing.T) {
+	bus, pool := newBus(t)
+	bus.SetShutdownTimeout(300 * time.Millisecond)
+	started := make(chan struct{})
+	var once sync.Once
+	bus.Subscribe("stuck", "test.happened", func(context.Context, pgx.Tx, Event) error {
+		once.Do(func() { close(started) })
+		time.Sleep(3 * time.Second) // ignores its context
+		return nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- bus.Run(ctx) }()
+	if err := db.WithTx(context.Background(), pool, func(tx pgx.Tx) error { return bus.Publish(ctx, tx, evt()) }); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "drain") {
+			t.Fatalf("err = %v, want drain-timeout error", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Run hung after drain timeout")
+	}
+}
+
+func TestRun_AlreadyCancelledContextReturnsCleanly(t *testing.T) {
+	bus, _ := newBus(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan error, 1)
+	go func() { done <- bus.Run(ctx) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Run hung")
 	}
 }

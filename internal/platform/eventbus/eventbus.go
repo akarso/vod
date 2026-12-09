@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -42,6 +43,8 @@ type subscription struct {
 type Bus struct {
 	pool   *pgxpool.Pool
 	clock  func() time.Time
+	log    *slog.Logger
+	drain  time.Duration         // max wait for running jobs on shutdown
 	insert *river.Client[pgx.Tx] // insert-only client used by Publish
 
 	mu   sync.RWMutex
@@ -54,14 +57,24 @@ func New(pool *pgxpool.Pool, clock func() time.Time) (*Bus, error) {
 	if err != nil {
 		return nil, fmt.Errorf("eventbus: river insert client: %w", err)
 	}
-	return &Bus{pool: pool, clock: clock, insert: insert}, nil
+	return &Bus{pool: pool, clock: clock, insert: insert, log: slog.Default(), drain: defaultShutdownTimeout}, nil
 }
 
 // Subscribe registers a named handler for an event type. Call before Run.
 // Names must be unique (jobs find their handler by name); a duplicate panics.
 // Register the same subscriptions in every process (serve and worker), because
 // Publish enqueues one job per registered subscriber.
+// SetShutdownTimeout sets how long Run waits for running jobs after its context is cancelled.
+// Keep the process manager's stop timeout (docker stop_grace_period, systemd TimeoutStopSec) above it.
+func (b *Bus) SetShutdownTimeout(d time.Duration) { b.drain = d }
+
+// SetLogger sets the logger used by Run.
+func (b *Bus) SetLogger(l *slog.Logger) { b.log = l }
+
 func (b *Bus) Subscribe(name, eventType string, h Handler) {
+	if name == "" {
+		panic("eventbus: subscriber name must not be empty")
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, s := range b.subs {

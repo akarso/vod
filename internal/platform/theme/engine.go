@@ -9,6 +9,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/akarso/vod/internal/platform/i18n"
 )
@@ -19,16 +20,17 @@ type Engine struct {
 	manifest   Manifest
 	bundle     *i18n.Bundle
 	static     fs.FS
+	live       bool     // re-hash assets on every call (theme:preview)
+	hashes     sync.Map // asset path -> hash
 	defaultLoc string
 	pages      map[string]*template.Template
 }
 
-// NewEngine parses the theme. The default locale comes from the bundle; static is the /static/ file tree
-// (used to version asset URLs by content hash).
-//
-//	It fails (and the app must not start) when the
-//
-// contract version is incompatible, required files are missing, or a template does not parse.
+// NewEngine parses the theme. The default locale comes from the bundle; static is the
+// /static/ file tree, used to version asset URLs by content hash.
+// It fails (and the app must not start) when the contract version is incompatible,
+// required files are missing, the default locale is not in the theme's locales, or a
+// template does not parse.
 func NewEngine(themeFS fs.FS, bundle *i18n.Bundle, static fs.FS) (*Engine, error) {
 	m, err := LoadManifest(themeFS)
 	if err != nil {
@@ -88,6 +90,13 @@ func globAll(fsys fs.FS, patterns ...string) ([]string, error) {
 		out = append(out, m...)
 	}
 	return out, nil
+}
+
+// WithLiveAssets makes asset hashes follow file changes on every render (for theme:preview).
+// Without it hashes are computed once per asset and cached.
+func (e *Engine) WithLiveAssets() *Engine {
+	e.live = true
+	return e
 }
 
 func (e *Engine) Manifest() Manifest { return e.manifest }

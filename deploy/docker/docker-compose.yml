@@ -49,6 +49,8 @@ services:
     <<: *app
     command: ["worker"]
     restart: unless-stopped
+    # Must exceed VOD_SHUTDOWN_TIMEOUT (default 30s), otherwise Docker SIGKILLs the worker mid-job.
+    stop_grace_period: 35s
     depends_on:
       postgres:
         condition: service_healthy

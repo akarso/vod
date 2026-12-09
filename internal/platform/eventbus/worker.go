@@ -2,6 +2,7 @@ package eventbus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -61,10 +62,14 @@ func (w *deliverWorker) Work(ctx context.Context, job *river.Job[DeliverArgs]) e
 	})
 }
 
-const shutdownTimeout = 30 * time.Second
+const (
+	defaultShutdownTimeout = 30 * time.Second
+	cancelGrace            = 5 * time.Second // bound for StopAndCancel after the drain timed out
+)
 
-// Run starts the River workers. When ctx is cancelled it stops fetching and waits
-// up to shutdownTimeout for running jobs to finish before cancelling them.
+// Run starts the River workers. When ctx is cancelled it stops fetching and waits up to
+// the shutdown timeout for running jobs to finish; after that it cancels them (bounded)
+// and returns an error, so the failure is visible in the exit code.
 func (b *Bus) Run(ctx context.Context) error {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &deliverWorker{bus: b})
@@ -83,14 +88,21 @@ func (b *Bus) Run(ctx context.Context) error {
 	}
 	select {
 	case <-client.Stopped():
-		return nil
+		return errors.New("eventbus: river stopped unexpectedly")
 	case <-ctx.Done():
 	}
-	stopCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	b.log.Info("eventbus: shutting down, waiting for running jobs", "timeout", b.drain)
+	stopCtx, cancel := context.WithTimeout(context.Background(), b.drain)
 	defer cancel()
 	if err := client.Stop(stopCtx); err != nil {
-		// Drain timed out: cancel running jobs; River retries them later.
-		_ = client.StopAndCancel(context.Background())
+		b.log.Warn("eventbus: drain timed out, cancelling running jobs", "timeout", b.drain, "error", err)
+		cancelCtx, cancel2 := context.WithTimeout(context.Background(), cancelGrace)
+		defer cancel2()
+		if cerr := client.StopAndCancel(cancelCtx); cerr != nil {
+			b.log.Error("eventbus: running jobs did not stop after cancel", "error", cerr)
+		}
+		return fmt.Errorf("eventbus: drain timed out after %s, running jobs were cancelled", b.drain)
 	}
+	b.log.Info("eventbus: stopped cleanly")
 	return nil
 }

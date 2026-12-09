@@ -24,6 +24,13 @@ Wszystkie strony dostają `Base`: `SiteName`, `Locale`, `Title`, `AltLocales[]{L
 - `asset "css/x.css"` — `/static/css/x.css?v=<hash zawartości pliku>`; brak pliku → błąd; ścieżka z `..` lub `/` → błąd.
 - `url "home"` — adres strony w bieżącym języku.
 
+## Zasady plików
+
+- Symlinki w katalogu motywu: aplikacja przyjmuje tylko te, które wskazują wewnątrz katalogu; nginx (serwuje `static/`) odrzuca wszystkie symlinki pod katalogiem motywu, więc w `static/` ich nie używaj. Sam katalog motywu może być symlinkiem (np. `/srv/vod/theme -> releases/x`).
+- Wersja `?v=` obejmuje tylko pliki wskazane przez `asset`; fonty i obrazy z CSS nie są wersjonowane.
+- `serve` renderuje wszystkie strony kontraktu przy starcie; brakujący asset lub błąd szablonu zatrzymuje start.
+- Dotychczasowa lista języków w configu (`locales`, `VOD_LOCALES`) nie istnieje: listę definiuje `theme.yaml`, domyślny język `default_locale`. Stare klucze powodują błąd startu.
+
 ## Narzędzia
 
 - `vod theme:check` — parsuje szablony, sprawdza pliki i kontrakt, renderuje strony na fixture'ach (kod ≠ 0 przy błędach).

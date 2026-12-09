@@ -89,7 +89,7 @@ func Handler(get func() (*Engine, error), static fs.FS, siteName string, log *sl
 
 func errorHandler(log *slog.Logger, err error, debug bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		log.Error("theme error", "path", r.URL.Path, "error", err)
+		log.Error("theme error", "request_id", middleware.GetReqID(r.Context()), "path", r.URL.Path, "error", err)
 		msg := "theme error"
 		if debug {
 			msg += ": " + err.Error()

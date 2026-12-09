@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/akarso/vod/internal/platform/config"
 )
@@ -75,5 +76,45 @@ func TestLoad_SiteNameDefaultAndEnv(t *testing.T) {
 	cfg, _ = config.LoadBase("", env(map[string]string{"VOD_SITE_NAME": "Teatr"}))
 	if cfg.SiteName != "Teatr" {
 		t.Fatalf("SiteName = %q", cfg.SiteName)
+	}
+}
+
+func TestLoad_UnknownYAMLKeyIsError(t *testing.T) {
+	p := writeFile(t, "databse_url: postgres://x\n")
+	_, err := config.LoadBase(p, env(nil))
+	if err == nil || !strings.Contains(err.Error(), "databse_url") {
+		t.Fatalf("err = %v, want error naming databse_url", err)
+	}
+}
+
+func TestLoad_RemovedLocalesKeyIsError(t *testing.T) {
+	p := writeFile(t, "locales: [pl, en]\ndatabase_url: x\n")
+	if _, err := config.Load(p, env(nil)); err == nil || !strings.Contains(err.Error(), "locales") {
+		t.Fatalf("file: err = %v", err)
+	}
+	_, err := config.Load("", env(map[string]string{"VOD_DATABASE_URL": "x", "VOD_LOCALES": "pl,en"}))
+	if err == nil || !strings.Contains(err.Error(), "VOD_LOCALES") {
+		t.Fatalf("env: err = %v", err)
+	}
+}
+
+func TestLoad_InvalidLogLevelIsError(t *testing.T) {
+	_, err := config.LoadBase("", env(map[string]string{"VOD_LOG_LEVEL": "chatty"}))
+	if err == nil || !strings.Contains(err.Error(), "log_level") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLoad_ShutdownTimeout(t *testing.T) {
+	cfg, _ := config.LoadBase("", env(nil))
+	if cfg.ShutdownTimeout != 30*time.Second {
+		t.Fatalf("default = %v", cfg.ShutdownTimeout)
+	}
+	cfg, err := config.LoadBase("", env(map[string]string{"VOD_SHUTDOWN_TIMEOUT": "45s"}))
+	if err != nil || cfg.ShutdownTimeout != 45*time.Second {
+		t.Fatalf("cfg=%v err=%v", cfg.ShutdownTimeout, err)
+	}
+	if _, err := config.LoadBase("", env(map[string]string{"VOD_SHUTDOWN_TIMEOUT": "soon"})); err == nil {
+		t.Fatal("want error for bad duration")
 	}
 }

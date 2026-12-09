@@ -5,8 +5,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/go-chi/chi/v5/middleware"
 	"io/fs"
-	"net/http"
 	"os"
 
 	"github.com/akarso/vod/internal/platform/config"
@@ -37,6 +37,10 @@ func loadEngine(cfg config.Config) (*theme.Engine, fs.FS, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	return buildEngine(cfg, tfs)
+}
+
+func buildEngine(cfg config.Config, tfs fs.FS) (*theme.Engine, fs.FS, error) {
 	bundle, err := i18n.Load(cfg.DefaultLocale, []fs.FS{defaulttheme.FS, tfs})
 	if err != nil {
 		return nil, nil, err
@@ -48,6 +52,9 @@ func loadEngine(cfg config.Config) (*theme.Engine, fs.FS, error) {
 	}
 	return e, static, nil
 }
+
+// defaultPreviewAddr is loopback only: preview shows full error details to clients.
+const defaultPreviewAddr = "127.0.0.1:8081"
 
 func runThemeCheck(e env) error {
 	engine, _, err := loadEngine(e.cfg)
@@ -86,19 +93,27 @@ func runThemeFixtures(e env) error {
 // runThemePreview serves the theme on fixtures without a database; templates reload on every request.
 func runThemePreview(e env) error {
 	fl := flag.NewFlagSet("theme:preview", flag.ContinueOnError)
-	addr := fl.String("addr", ":8081", "listen address")
+	addr := fl.String("addr", defaultPreviewAddr, "listen address")
 	if err := fl.Parse(e.args); err != nil {
 		return err
 	}
-	_, static, err := loadEngine(e.cfg)
+	// Open the theme directory once; templates and assets are re-read from it on every request.
+	tfs, err := themeFS(e.cfg)
+	if err != nil {
+		return err
+	}
+	_, static, err := buildEngine(e.cfg, tfs)
 	if err != nil {
 		return err
 	}
 	get := func() (*theme.Engine, error) {
-		engine, _, err := loadEngine(e.cfg)
-		return engine, err
+		engine, _, err := buildEngine(e.cfg, tfs)
+		if err != nil {
+			return nil, err
+		}
+		return engine.WithLiveAssets(), nil
 	}
 	log := logx.New(e.cfg.LogLevel)
 	h := theme.Handler(get, static, e.cfg.SiteName, log, true)
-	return httpx.Serve(e.ctx, *addr, http.Handler(h), log)
+	return httpx.Serve(e.ctx, *addr, middleware.RequestID(h), log)
 }

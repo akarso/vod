@@ -160,3 +160,63 @@ func TestThemeFS_SymlinkOutsideThemeDirIsNotReadable(t *testing.T) {
 		t.Fatalf("regular file must stay readable: %v", err)
 	}
 }
+
+func TestThemeFS_SymlinkInsideThemeDirStillWorks(t *testing.T) {
+	dir := themeDir(t, map[string]string{"static/shared/real.css": "real"})
+	if err := os.Symlink("shared", filepath.Join(dir, "static/alias")); err != nil {
+		t.Fatal(err)
+	}
+	fsys, err := themeFS(config.Config{ThemeDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := fs.ReadFile(fsys, "static/alias/real.css"); err != nil || string(b) != "real" {
+		t.Fatalf("b=%q err=%v", b, err)
+	}
+}
+
+func TestThemeFS_SymlinkedDirectoryOutsideThemeDirIsNotReadable(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.css"), []byte("TOP SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := themeDir(t, map[string]string{"static/ok.css": "ok"})
+	if err := os.Symlink(outside, filepath.Join(dir, "static/shared")); err != nil {
+		t.Fatal(err)
+	}
+	fsys, _ := themeFS(config.Config{ThemeDir: dir})
+	if b, err := fs.ReadFile(fsys, "static/shared/secret.css"); err == nil {
+		t.Fatalf("directory symlink escaped theme dir: %q", b)
+	}
+}
+
+func TestRun_ServeRefusesThemeReferencingMissingAsset(t *testing.T) {
+	dir := themeDir(t, map[string]string{"pages/home.html": `{{ define "content" }}{{ asset "css/nope.css" }}{{ end }}`})
+	code, _, errOut := runCmd(t, map[string]string{"VOD_DATABASE_URL": "postgres://x@127.0.0.1:1/none", "VOD_THEME_DIR": dir}, "serve")
+	if code != 1 || !strings.Contains(errOut, "nope.css") {
+		t.Fatalf("code=%d err=%q (must fail at startup, before opening the DB)", code, errOut)
+	}
+}
+
+func TestLoadEngine_DefaultLocaleComesFromConfig(t *testing.T) {
+	dir := themeDir(t, map[string]string{"theme.yaml": "name: x\nversion: 1.0.0\ncontract: 1\nlocales: [en, pl]\n"})
+	for def, want := range map[string]string{"pl": "/", "en": "/"} {
+		e, _, err := loadEngine(config.Config{ThemeDir: dir, DefaultLocale: def})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := e.HomePath(def); got != want {
+			t.Errorf("default %s: HomePath(%s) = %q", def, def, got)
+		}
+		other := map[string]string{"pl": "en", "en": "pl"}[def]
+		if got := e.HomePath(other); got != "/"+other+"/" {
+			t.Errorf("default %s: HomePath(%s) = %q", def, other, got)
+		}
+	}
+}
+
+func TestRun_ThemePreviewBindsLoopbackByDefault(t *testing.T) {
+	if defaultPreviewAddr != "127.0.0.1:8081" {
+		t.Fatalf("defaultPreviewAddr = %q", defaultPreviewAddr)
+	}
+}

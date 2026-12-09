@@ -16,6 +16,8 @@ curl localhost:8080/readyz
 - Katalog `themes/` jest nałożony na motyw `default`. Zmiany w `themes/static/` działają od razu; zmiany szablonów po `docker compose restart vod`.
 - Diagnostyka: `docker compose exec vod vod doctor`.
 
+- Worker: po SIGTERM czeka do `VOD_SHUTDOWN_TIMEOUT` (domyślnie 30 s) na trwające joby. `stop_grace_period` (compose) i `TimeoutStopSec` (systemd) muszą być większe; przy zmianie timeoutu zmień oba.
+
 ## systemd
 
 1. Zainstaluj binarkę w `/usr/local/bin/vod`, utwórz użytkownika `vod`.
