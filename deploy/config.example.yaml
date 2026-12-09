@@ -1,0 +1,8 @@
+# Przykładowa konfiguracja (VOD_CONFIG=/etc/vod/vod.yaml). Zmienne VOD_* mają pierwszeństwo.
+http_addr: ":8080"
+database_url: postgres://vod:CHANGE_ME@localhost:5432/vod?sslmode=disable
+theme_dir: /srv/vod/theme
+site_name: VOD
+default_locale: pl
+locales: [pl, en]
+log_level: info

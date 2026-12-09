@@ -1,0 +1,19 @@
+[Unit]
+Description=VOD worker (jobs, outbox)
+After=network-online.target postgresql.service vod.service
+Wants=network-online.target
+
+[Service]
+User=vod
+Group=vod
+EnvironmentFile=/etc/vod/vod.env
+ExecStart=/usr/local/bin/vod worker
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
