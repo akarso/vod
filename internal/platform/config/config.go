@@ -15,6 +15,7 @@ type Config struct {
 	HTTPAddr      string   `yaml:"http_addr"`
 	DatabaseURL   string   `yaml:"database_url"`
 	ThemeDir      string   `yaml:"theme_dir"`
+	SiteName      string   `yaml:"site_name"`
 	DefaultLocale string   `yaml:"default_locale"`
 	Locales       []string `yaml:"locales"`
 	LogLevel      string   `yaml:"log_level"`
@@ -24,6 +25,7 @@ type Config struct {
 func LoadBase(path string, getenv func(string) string) (Config, error) {
 	cfg := Config{
 		HTTPAddr:      ":8080",
+		SiteName:      "VOD",
 		DefaultLocale: "pl",
 		Locales:       []string{"pl", "en"},
 		LogLevel:      "info",
@@ -45,6 +47,7 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	set(&cfg.HTTPAddr, "VOD_HTTP_ADDR")
 	set(&cfg.DatabaseURL, "VOD_DATABASE_URL")
 	set(&cfg.ThemeDir, "VOD_THEME_DIR")
+	set(&cfg.SiteName, "VOD_SITE_NAME")
 	set(&cfg.DefaultLocale, "VOD_DEFAULT_LOCALE")
 	set(&cfg.LogLevel, "VOD_LOG_LEVEL")
 	if v := getenv("VOD_LOCALES"); v != "" {

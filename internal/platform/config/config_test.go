@@ -80,3 +80,14 @@ func TestLoad_LocalesFromEnv(t *testing.T) {
 		t.Fatalf("Locales = %v", cfg.Locales)
 	}
 }
+
+func TestLoad_SiteNameDefaultAndEnv(t *testing.T) {
+	cfg, _ := config.LoadBase("", env(nil))
+	if cfg.SiteName != "VOD" {
+		t.Fatalf("default SiteName = %q", cfg.SiteName)
+	}
+	cfg, _ = config.LoadBase("", env(map[string]string{"VOD_SITE_NAME": "Teatr"}))
+	if cfg.SiteName != "Teatr" {
+		t.Fatalf("SiteName = %q", cfg.SiteName)
+	}
+}

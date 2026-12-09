@@ -1,0 +1,139 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/akarso/vod/internal/platform/db/testdb"
+)
+
+func envOf(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+func themeDir(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func runCmd(t *testing.T, env map[string]string, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	code := run(context.Background(), args, &out, &errOut, envOf(env))
+	return code, out.String(), errOut.String()
+}
+
+func TestRun_ThemeCheckPassesForDefault(t *testing.T) {
+	if code, _, errOut := runCmd(t, nil, "theme:check"); code != 0 {
+		t.Fatalf("code=%d err=%q", code, errOut)
+	}
+}
+
+func TestRun_ThemeCheckFailsForBrokenTemplate(t *testing.T) {
+	dir := themeDir(t, map[string]string{"pages/home.html": `{{ define "content" }}{{ .Nope }}{{ end }}`})
+	code, _, errOut := runCmd(t, map[string]string{"VOD_THEME_DIR": dir}, "theme:check")
+	if code != 1 || !strings.Contains(errOut, "pages/home.html") {
+		t.Fatalf("code=%d err=%q", code, errOut)
+	}
+}
+
+func TestRun_ThemeCheckFailsOnContractMismatch(t *testing.T) {
+	dir := themeDir(t, map[string]string{"theme.yaml": "name: x\nversion: 1.0.0\ncontract: 2\nlocales: [pl, en]\n"})
+	code, _, errOut := runCmd(t, map[string]string{"VOD_THEME_DIR": dir}, "theme:check")
+	if code != 1 || !strings.Contains(errOut, "contract") {
+		t.Fatalf("code=%d err=%q", code, errOut)
+	}
+}
+
+func TestRun_ThemeFixturesPrintsJSON(t *testing.T) {
+	code, out, errOut := runCmd(t, nil, "theme:fixtures")
+	if code != 0 {
+		t.Fatalf("code=%d err=%q", code, errOut)
+	}
+	var v map[string]map[string]any
+	if err := json.Unmarshal([]byte(out), &v); err != nil || v["home"]["pl"] == nil || v["home"]["en"] == nil {
+		t.Fatalf("err=%v out=%s", err, out)
+	}
+}
+
+func TestRun_ServeRefusesIncompatibleTheme(t *testing.T) {
+	dir := themeDir(t, map[string]string{"theme.yaml": "name: x\nversion: 1.0.0\ncontract: 2\nlocales: [pl]\n"})
+	code, _, errOut := runCmd(t, map[string]string{"VOD_DATABASE_URL": "postgres://x@127.0.0.1:1/none", "VOD_THEME_DIR": dir}, "serve")
+	if code != 1 || !strings.Contains(errOut, "contract") {
+		t.Fatalf("code=%d err=%q", code, errOut)
+	}
+}
+
+func httpGet(t *testing.T, url string) (int, string) {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func TestRun_ServeRendersHomeAndPicksUpThemeFileChanges(t *testing.T) {
+	pool := testdb.New(t)
+	dir := themeDir(t, map[string]string{"static/css/theme.css": "/* v1 */"})
+	env := map[string]string{
+		"VOD_DATABASE_URL": pool.Config().ConnString(),
+		"VOD_HTTP_ADDR":    "127.0.0.1:18090",
+		"VOD_THEME_DIR":    dir,
+		"VOD_SITE_NAME":    "Teatr",
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, []string{"serve"}, &bytes.Buffer{}, &bytes.Buffer{}, envOf(env)) }()
+	defer func() { cancel(); <-done }()
+
+	base := "http://127.0.0.1:18090"
+	for i := 0; i < 50; i++ {
+		if resp, err := http.Get(base + "/healthz"); err == nil {
+			resp.Body.Close()
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if code, body := httpGet(t, base+"/"); code != 200 || !strings.Contains(body, "Teatr") || !strings.Contains(body, `lang="pl"`) {
+		t.Fatalf("home: code=%d body=%s", code, body)
+	}
+	if code, body := httpGet(t, base+"/en/"); code != 200 || !strings.Contains(body, `lang="en"`) {
+		t.Fatalf("en: code=%d", code)
+	}
+	if _, body := httpGet(t, base+"/static/css/theme.css"); !strings.Contains(body, "v1") {
+		t.Fatalf("css = %q", body)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "static/css/theme.css"), []byte("/* v2 */"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := httpGet(t, base+"/static/css/theme.css"); !strings.Contains(body, "v2") {
+		t.Fatalf("css after change = %q, want v2 without restart", body)
+	}
+}
+
+func TestRun_DoctorReportsIncompatibleTheme(t *testing.T) {
+	dir := themeDir(t, map[string]string{"theme.yaml": "name: x\nversion: 1.0.0\ncontract: 2\nlocales: [pl]\n"})
+	code, out, _ := runCmd(t, map[string]string{"VOD_DATABASE_URL": "postgres://x@127.0.0.1:1/none?connect_timeout=1", "VOD_THEME_DIR": dir}, "doctor")
+	if code != 1 || !strings.Contains(out, "FAIL theme") {
+		t.Fatalf("code=%d out=%q", code, out)
+	}
+}

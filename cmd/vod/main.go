@@ -18,10 +18,11 @@ import (
 	"github.com/akarso/vod/internal/platform/eventbus"
 	"github.com/akarso/vod/internal/platform/httpx"
 	"github.com/akarso/vod/internal/platform/logx"
+	"github.com/akarso/vod/internal/platform/theme"
 	"github.com/akarso/vod/internal/platform/version"
+	"github.com/akarso/vod/web/vendor"
+	"github.com/go-chi/chi/v5"
 )
-
-var errNotImplemented = errors.New("not implemented yet")
 
 type env struct {
 	ctx    context.Context
@@ -37,16 +38,15 @@ type command struct {
 }
 
 func commands() map[string]command {
-	notImpl := func(env) error { return errNotImplemented }
 	return map[string]command{
 		"version":        {run: func(e env) error { _, err := fmt.Fprintln(e.stdout, version.String()); return err }},
 		"serve":          {needsDB: true, run: runServe},
 		"worker":         {needsDB: true, run: runWorker},
 		"migrate":        {needsDB: true, run: runMigrate},
 		"doctor":         {needsDB: true, run: runDoctor},
-		"theme:check":    {run: notImpl},
-		"theme:fixtures": {run: notImpl},
-		"theme:preview":  {run: notImpl},
+		"theme:check":    {run: runThemeCheck},
+		"theme:fixtures": {run: runThemeFixtures},
+		"theme:preview":  {run: runThemePreview},
 	}
 }
 
@@ -114,12 +114,21 @@ func runWorker(e env) error {
 
 func runServe(e env) error {
 	log := logx.New(e.cfg.LogLevel)
+	// A theme with an incompatible contract must stop the app before anything is served.
+	engine, tfs, err := loadEngine(e.cfg)
+	if err != nil {
+		return err
+	}
 	pool, err := db.Open(e.ctx, e.cfg.DatabaseURL)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
-	router := httpx.NewRouter(httpx.Deps{Log: log, Pinger: pool})
+	storefront := theme.Handler(func() (*theme.Engine, error) { return engine, nil },
+		theme.NewStatic(tfs, vendor.FS), e.cfg.SiteName)
+	router := httpx.NewRouter(httpx.Deps{Log: log, Pinger: pool, Mount: func(r chi.Router) {
+		r.Handle("/*", storefront)
+	}})
 	return httpx.Serve(e.ctx, e.cfg.HTTPAddr, router, log)
 }
 
@@ -132,6 +141,7 @@ func runDoctor(e env) error {
 		p = pool
 	}
 	checks := doctor.Run(e.ctx, e.cfg, p)
+	checks = append(checks, themeCheck(e.cfg))
 	for _, c := range checks {
 		status := "OK  "
 		if !c.OK {
@@ -148,3 +158,14 @@ func runDoctor(e env) error {
 type failPinger struct{ err error }
 
 func (f failPinger) Ping(context.Context) error { return f.err }
+
+func themeCheck(cfg config.Config) doctor.Check {
+	engine, _, err := loadEngine(cfg)
+	if err != nil {
+		return doctor.Check{Name: "theme", Detail: err.Error()}
+	}
+	if errs := theme.Check(engine); len(errs) > 0 {
+		return doctor.Check{Name: "theme", Detail: errors.Join(errs...).Error()}
+	}
+	return doctor.Check{Name: "theme", OK: true, Detail: fmt.Sprintf("%s (contract %d)", engine.Manifest().Name, theme.ContractVersion)}
+}

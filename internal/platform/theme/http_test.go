@@ -1,0 +1,77 @@
+package theme_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/akarso/vod/internal/platform/theme"
+	"github.com/akarso/vod/web/vendor"
+)
+
+func newHandler(t *testing.T, m map[string]string) http.Handler {
+	t.Helper()
+	tf := custom(m)
+	e := engineFor(t, tf)
+	return theme.Handler(func() (*theme.Engine, error) { return e, nil }, theme.NewStatic(tf, vendor.FS), "VOD")
+}
+
+func do(h http.Handler, path string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	return rec
+}
+
+func TestHandler_ServesHomePerLocale(t *testing.T) {
+	h := newHandler(t, nil)
+	for path, lang := range map[string]string{"/": `lang="pl"`, "/en/": `lang="en"`} {
+		rec := do(h, path)
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), lang) {
+			t.Errorf("%s: code=%d body lacks %s", path, rec.Code, lang)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+			t.Errorf("%s: content-type %q", path, ct)
+		}
+	}
+}
+
+func TestHandler_EnWithoutSlashRedirects(t *testing.T) {
+	if rec := do(newHandler(t, nil), "/en"); rec.Code != http.StatusMovedPermanently || rec.Header().Get("Location") != "/en/" {
+		t.Fatalf("code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestHandler_UnknownPathIs404(t *testing.T) {
+	if rec := do(newHandler(t, nil), "/nope"); rec.Code != 404 {
+		t.Fatalf("code=%d", rec.Code)
+	}
+}
+
+func TestStatic_ServesThemeAndVendor(t *testing.T) {
+	h := newHandler(t, nil)
+	for _, p := range []string{"/static/css/theme.css", "/static/vendor/alpine.min.js"} {
+		if rec := do(h, p); rec.Code != 200 || rec.Body.Len() == 0 {
+			t.Errorf("%s: code=%d", p, rec.Code)
+		}
+	}
+}
+
+func TestStatic_InstallationThemeOverridesDefault(t *testing.T) {
+	h := newHandler(t, map[string]string{"static/css/theme.css": "/* custom */"})
+	if rec := do(h, "/static/css/theme.css"); !strings.Contains(rec.Body.String(), "custom") {
+		t.Fatalf("body=%q", rec.Body.String())
+	}
+}
+
+func TestStatic_NoTraversalAndNoDirListing(t *testing.T) {
+	h := newHandler(t, nil)
+	for _, p := range []string{"/static/../theme.yaml", "/static/%2e%2e/theme.yaml", "/static/vendor/../../theme.yaml"} {
+		if rec := do(h, p); rec.Code == 200 && strings.Contains(rec.Body.String(), "contract") {
+			t.Errorf("%s leaked theme.yaml", p)
+		}
+	}
+	if rec := do(h, "/static/css/"); rec.Code == 200 && strings.Contains(rec.Body.String(), "theme.css") {
+		t.Error("directory listing exposed")
+	}
+}
