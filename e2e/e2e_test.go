@@ -25,6 +25,7 @@ import (
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 
+	"github.com/akarso/vod/internal/notification/adapters/smtp/smtptest"
 	"github.com/akarso/vod/internal/platform/db/testdb"
 )
 
@@ -33,6 +34,9 @@ var axeJS string
 
 type app struct {
 	base string
+	bin  string
+	env  []string
+	smtp *smtptest.Server
 }
 
 func freeAddr(t *testing.T) string {
@@ -62,8 +66,12 @@ func writePNG(t *testing.T, path string, c color.Color) {
 	}
 }
 
-func start(t *testing.T) app {
+func start(t *testing.T) app { return startWith(t, nil) }
+
+// startWith starts the app with extra environment; the app always gets a test SMTP relay.
+func startWith(t *testing.T, extra []string) app {
 	t.Helper()
+	smtpSrv := smtptest.Start(t)
 	pool := testdb.New(t)
 	dbURL := pool.Config().ConnString()
 	bin := filepath.Join(t.TempDir(), "vod")
@@ -77,7 +85,9 @@ func start(t *testing.T) app {
 		writePNG(t, filepath.Join(media, n+".png"), color.RGBA{uint8(90 + i*50), 60, 80, 255})
 	}
 	addr := freeAddr(t)
-	env := append(os.Environ(), "VOD_DATABASE_URL="+dbURL, "VOD_MEDIA_DIR="+media, "VOD_HTTP_ADDR="+addr, "VOD_BASE_URL=http://"+addr)
+	env := append(os.Environ(), "VOD_DATABASE_URL="+dbURL, "VOD_MEDIA_DIR="+media, "VOD_HTTP_ADDR="+addr, "VOD_BASE_URL=http://"+addr,
+		"VOD_SMTP_ADDR="+smtpSrv.Addr(), "VOD_SMTP_TLS=none", "VOD_SMTP_FROM=VOD <no-reply@vod.test>")
+	env = append(env, extra...)
 	imp := exec.Command(bin, "media:import", "testdata/seed.yaml")
 	imp.Env = env
 	if out, err := imp.CombinedOutput(); err != nil {
@@ -95,7 +105,7 @@ func start(t *testing.T) app {
 		if resp, err := http.Get("http://" + addr + "/readyz"); err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == 200 {
-				return app{base: "http://" + addr}
+				return app{base: "http://" + addr, bin: bin, env: env, smtp: smtpSrv}
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
