@@ -7,8 +7,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"regexp"
 	"slices"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -60,6 +62,11 @@ type Options struct {
 	MediaDir      string   // image files must exist below it; required when any title has images
 }
 
+var imageExts = map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".gif": true, ".avif": true}
+
+// ImageExt reports whether name has an extension of a servable image type.
+func ImageExt(name string) bool { return imageExts[strings.ToLower(path.Ext(name))] }
+
 var slugRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // Parse reads and validates a seed document. It rejects unknown keys.
@@ -91,6 +98,9 @@ func (d Doc) validate(o Options) error {
 		}
 		if c.Name == "" {
 			bad("contributor %q: empty name", c.Slug)
+		}
+		if contributors[c.Slug] {
+			bad("duplicate contributor %q", c.Slug)
 		}
 		contributors[c.Slug] = true
 	}
@@ -132,7 +142,18 @@ func (d Doc) validate(o Options) error {
 				bad("title %q: empty name for %q", t.Slug, loc)
 			}
 		}
+		if t.Year < 0 || t.Year > 9999 {
+			bad("title %q: year %d out of range 0..9999", t.Slug, t.Year)
+		}
+		if t.DurationMin < 0 || t.DurationMin > 100000 {
+			bad("title %q: duration_min %d out of range 0..100000", t.Slug, t.DurationMin)
+		}
+		seenCredit := map[Credit]bool{}
 		for _, c := range t.Credits {
+			if seenCredit[c] {
+				bad("title %q: duplicate credit %s/%s", t.Slug, c.Contributor, c.Role)
+			}
+			seenCredit[c] = true
 			if !contributors[c.Contributor] {
 				bad("title %q: unknown contributor %q", t.Slug, c.Contributor)
 			}
@@ -140,7 +161,12 @@ func (d Doc) validate(o Options) error {
 				bad("title %q: credit of %q has no role", t.Slug, c.Contributor)
 			}
 		}
+		seenCol := map[string]bool{}
 		for _, c := range t.Collections {
+			if seenCol[c] {
+				bad("title %q: collection %q listed twice", t.Slug, c)
+			}
+			seenCol[c] = true
 			if !collections[c] {
 				bad("title %q: unknown collection %q", t.Slug, c)
 			}
@@ -148,6 +174,10 @@ func (d Doc) validate(o Options) error {
 		for _, img := range t.Images {
 			if !fs.ValidPath(img) || img == "." {
 				bad("title %q: invalid image path %q", t.Slug, img)
+				continue
+			}
+			if !ImageExt(img) {
+				bad("title %q: image %q is not a servable image type (jpg, jpeg, png, webp, gif, avif)", t.Slug, img)
 				continue
 			}
 			if o.MediaDir == "" {
@@ -163,11 +193,28 @@ func (d Doc) validate(o Options) error {
 				defer func() { _ = r.Close() }()
 				root = r
 			}
-			// Root refuses to follow a symlink out of media_dir.
-			if _, err := root.Stat(img); err != nil {
+			// Symlinks are refused outright: nginx serves media with disable_symlinks on,
+			// so a symlinked file that imports fine would be a 403 in production.
+			if err := noSymlinks(root, img); err != nil {
 				bad("title %q: image %q: %v", t.Slug, img, err)
 			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// noSymlinks checks that name exists below root and that no path component is a symlink.
+func noSymlinks(root *os.Root, name string) error {
+	parts := strings.Split(name, "/")
+	for i := range parts {
+		p := strings.Join(parts[:i+1], "/")
+		st, err := root.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if st.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a symlink (not allowed)", p)
+		}
+	}
+	return nil
 }

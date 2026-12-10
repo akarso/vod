@@ -75,7 +75,19 @@ func TestParse_Rejects(t *testing.T) {
 		"image escapes":      {func(s string) string { return strings.Replace(s, "posters/wesele.jpg]", "../x.jpg]", 1) }, "image"},
 		"unknown credit":     {func(s string) string { return strings.Replace(s, "contributor: jan-kowalski", "contributor: ktos", 1) }, "ktos"},
 		"unknown collection": {func(s string) string { return strings.Replace(s, "collections: [dramat]", "collections: [inne]", 1) }, "inne"},
-		"duplicate slug":     {func(s string) string { return s + "\n  - {slug: wesele, translations: {pl: {name: X}}}\n" }, "duplicate"},
+		"duplicate credit": {func(s string) string {
+			return strings.Replace(s, "credits:\n      - {contributor: jan-kowalski, role: director}", "credits:\n      - {contributor: jan-kowalski, role: director}\n      - {contributor: jan-kowalski, role: director}", 1)
+		}, "duplicate credit"},
+		"duplicate collection on title": {func(s string) string {
+			return strings.Replace(s, "collections: [dramat]", "collections: [dramat, dramat]", 1)
+		}, "twice"},
+		"duplicate contributor": {func(s string) string {
+			return strings.Replace(s, "collections:\n  - slug", "  - {slug: jan-kowalski, name: Inny}\ncollections:\n  - slug", 1)
+		}, "duplicate contributor"},
+		"negative year":  {func(s string) string { return strings.Replace(s, "year: 2019", "year: -1", 1) }, "year"},
+		"huge duration":  {func(s string) string { return strings.Replace(s, "duration_min: 120", "duration_min: 99999999999", 1) }, "duration_min"},
+		"not an image":   {func(s string) string { return strings.Replace(s, "posters/wesele.jpg]", "posters/wesele.html]", 1) }, "servable"},
+		"duplicate slug": {func(s string) string { return s + "\n  - {slug: wesele, translations: {pl: {name: X}}}\n" }, "duplicate"},
 	}
 	for name, c := range cases {
 		if _, err := seed.Parse(strings.NewReader(c.mut(valid)), opts(m)); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -102,5 +114,16 @@ func TestParse_ImageSymlinkOutsideMediaDirRejected(t *testing.T) {
 func TestParse_ImagesNeedMediaDir(t *testing.T) {
 	if _, err := seed.Parse(strings.NewReader(valid), opts("")); err == nil || !strings.Contains(err.Error(), "media_dir") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestParse_SymlinkInsideMediaDirRejected(t *testing.T) {
+	m := media(t, "real.jpg")
+	if err := os.Symlink("real.jpg", filepath.Join(m, "link.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	src := strings.Replace(valid, "posters/wesele.jpg]", "link.jpg]", 1)
+	if _, err := seed.Parse(strings.NewReader(src), opts(m)); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("err = %v, want symlink error (nginx would refuse it)", err)
 	}
 }

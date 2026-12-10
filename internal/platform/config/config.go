@@ -81,7 +81,7 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		}
 		cfg.LiveAssets = b
 	}
-	if u, err := url.Parse(cfg.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.RawQuery != "" {
+	if u, err := url.Parse(cfg.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.User != nil || u.RawQuery != "" {
 		return Config{}, fmt.Errorf("config: invalid base_url %q (want http(s)://host[:port] without a path or trailing slash)", cfg.BaseURL)
 	}
 	if cfg.ShutdownTimeout > 10*time.Minute {

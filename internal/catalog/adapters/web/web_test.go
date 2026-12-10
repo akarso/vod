@@ -76,10 +76,12 @@ func setup(t *testing.T) (http.Handler, string) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	get := func() (*theme.Engine, error) { return engine, nil }
 	r := chi.NewRouter()
-	web.Mount(r, web.Deps{
+	if err := web.Mount(r, web.Deps{
 		Svc: app.NewService(postgres.NewRepo(pool)), Engine: get, SiteName: "VOD", MediaDir: media, Log: log,
 		NotFound: theme.NotFoundHandler(get, "VOD", log, false),
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	return r, media
 }
 
@@ -223,5 +225,30 @@ func TestMedia(t *testing.T) {
 	}
 	if rec := get(h, "/media/leak.txt"); rec.Code != 404 || strings.Contains(rec.Body.String(), "SECRET") {
 		t.Fatalf("symlink escape: %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMalformedAndDoubleEncodedSlugsAre404(t *testing.T) {
+	h, _ := setup(t)
+	for _, p := range []string{"/collections/%25zz", "/catalog/%2577esele", "/en/catalog/%2577esele", "/collections/%2564ramat", "/catalog/%25zz"} {
+		if rec := get(h, p); rec.Code != 404 {
+			t.Errorf("%s: code=%d, want 404", p, rec.Code)
+		}
+	}
+	if rec := get(h, "/catalog/%77esele"); rec.Code != 200 {
+		t.Errorf("single-encoded slug must still work: %d", rec.Code)
+	}
+}
+
+func TestMediaServesOnlyImagesWithNosniff(t *testing.T) {
+	h, media := setup(t)
+	if err := os.WriteFile(filepath.Join(media, "x.html"), []byte("<script>1</script>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rec := get(h, "/media/x.html"); rec.Code != 404 {
+		t.Errorf("html must not be served: %d", rec.Code)
+	}
+	if rec := get(h, "/media/wesele.jpg"); rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("missing nosniff: %v", rec.Header())
 	}
 }

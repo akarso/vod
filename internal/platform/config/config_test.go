@@ -184,7 +184,7 @@ func TestLoad_MediaDirAndBaseURL(t *testing.T) {
 }
 
 func TestLoad_InvalidBaseURL(t *testing.T) {
-	for _, v := range []string{"vod.example.pl", "ftp://x", "https://x/", "https://x/path", "https://"} {
+	for _, v := range []string{"vod.example.pl", "ftp://x", "https://x/", "https://x/path", "https://", "https://u:p@x"} {
 		if _, err := config.LoadBase("", env(map[string]string{"VOD_BASE_URL": v})); err == nil || !strings.Contains(err.Error(), "base_url") {
 			t.Errorf("base_url %q: err = %v, want base_url error", v, err)
 		}

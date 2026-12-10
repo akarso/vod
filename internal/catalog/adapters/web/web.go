@@ -5,16 +5,19 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/akarso/vod/internal/catalog/adapters/seed"
 	"github.com/akarso/vod/internal/catalog/app"
 	"github.com/akarso/vod/internal/catalog/domain"
 	"github.com/akarso/vod/internal/platform/theme"
@@ -34,26 +37,27 @@ type Deps struct {
 type handler struct{ Deps }
 
 // Mount registers the catalog routes for every locale of the theme.
-func Mount(r chi.Router, d Deps) {
+func Mount(r chi.Router, d Deps) error {
 	h := handler{d}
 	e, err := d.Engine()
 	if err != nil {
-		return // the theme handler reports the error on every page
+		return fmt.Errorf("catalog routes: %w", err)
 	}
 	for _, loc := range e.Locales() {
 		catalog, _ := e.Path(loc, "catalog")
-		r.Get(catalog, h.list(loc, false))
+		r.Get(catalog, h.list(loc, false, ""))
 		r.Get(strings.TrimSuffix(catalog, "/"), func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, catalog, http.StatusMovedPermanently)
 		})
 		title, _ := e.Path(loc, "title", "{slug}")
-		r.Get(strings.NewReplacer("%7Bslug%7D", "{slug}").Replace(title), h.title(loc))
+		r.Get(strings.NewReplacer("%7Bslug%7D", "{slug}").Replace(title), h.title(loc, strings.TrimSuffix(title, "%7Bslug%7D")))
 		coll, _ := e.Path(loc, "collection", "{slug}")
-		r.Get(strings.NewReplacer("%7Bslug%7D", "{slug}").Replace(coll), h.list(loc, true))
+		r.Get(strings.NewReplacer("%7Bslug%7D", "{slug}").Replace(coll), h.list(loc, true, strings.TrimSuffix(coll, "%7Bslug%7D")))
 	}
 	r.Get("/sitemap.xml", h.sitemap)
 	r.Get("/robots.txt", h.robots)
 	r.Get("/media/*", h.media())
+	return nil
 }
 
 func (h handler) fail(w http.ResponseWriter, r *http.Request, msg string, err error) {
@@ -76,7 +80,7 @@ func (h handler) page(w http.ResponseWriter, r *http.Request, e *theme.Engine, n
 	_, _ = w.Write(buf.Bytes())
 }
 
-func (h handler) list(loc string, byCollection bool) http.HandlerFunc {
+func (h handler) list(loc string, byCollection bool, prefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		e, err := h.Engine()
 		if err != nil {
@@ -86,7 +90,11 @@ func (h handler) list(loc string, byCollection bool) http.HandlerFunc {
 		def := e.DefaultLocale()
 		slug := ""
 		if byCollection {
-			slug, _ = url.PathUnescape(chi.URLParam(r, "slug"))
+			var ok bool
+			if slug, ok = slugAfter(r, prefix); !ok {
+				h.NotFound.ServeHTTP(w, r)
+				return
+			}
 		}
 		titles, active, err := h.Svc.Titles(r.Context(), slug)
 		if errors.Is(err, domain.ErrNotFound) {
@@ -131,7 +139,7 @@ func (h handler) list(loc string, byCollection bool) http.HandlerFunc {
 	}
 }
 
-func (h handler) title(loc string) http.HandlerFunc {
+func (h handler) title(loc, prefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		e, err := h.Engine()
 		if err != nil {
@@ -139,7 +147,11 @@ func (h handler) title(loc string) http.HandlerFunc {
 			return
 		}
 		def := e.DefaultLocale()
-		slug, _ := url.PathUnescape(chi.URLParam(r, "slug"))
+		slug, ok := slugAfter(r, prefix)
+		if !ok {
+			h.NotFound.ServeHTTP(w, r)
+			return
+		}
 		t, err := h.Svc.Title(r.Context(), slug)
 		if errors.Is(err, domain.ErrNotFound) {
 			h.NotFound.ServeHTTP(w, r)
@@ -177,6 +189,16 @@ func (h handler) title(loc string) http.HandlerFunc {
 		}
 		h.page(w, r, e, "title", loc, vm)
 	}
+}
+
+var slugRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// slugAfter extracts the slug that follows prefix in the once-decoded request path.
+// chi's own {slug} value is raw or decoded depending on the request, so it is not used:
+// anything that is not a well-formed slug (%2577esele, %25zz, a%2Fb, empty) is not a page.
+func slugAfter(r *http.Request, prefix string) (string, bool) {
+	slug, ok := strings.CutPrefix(r.URL.Path, prefix)
+	return slug, ok && slugRe.MatchString(slug)
 }
 
 // excerpt collapses whitespace and cuts at max runes (with an ellipsis).
@@ -283,6 +305,10 @@ func (h handler) media() http.HandlerFunc {
 			h.NotFound.ServeHTTP(w, r)
 			return
 		}
+		if !seed.ImageExt(name) {
+			h.NotFound.ServeHTTP(w, r)
+			return
+		}
 		f, err := root.Open(name)
 		if err != nil {
 			h.NotFound.ServeHTTP(w, r)
@@ -295,6 +321,7 @@ func (h handler) media() http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		http.ServeContent(w, r, st.Name(), st.ModTime(), f)
 	}
 }
