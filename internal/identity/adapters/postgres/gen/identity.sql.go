@@ -16,7 +16,7 @@ import (
 const consumeLoginLink = `-- name: ConsumeLoginLink :one
 UPDATE login_links SET used_at = $3
 WHERE token_hash = $1 AND scope = $2 AND used_at IS NULL AND expires_at > $3
-RETURNING user_id
+RETURNING email
 `
 
 type ConsumeLoginLinkParams struct {
@@ -25,15 +25,17 @@ type ConsumeLoginLinkParams struct {
 	UsedAt    pgtype.Timestamptz
 }
 
-func (q *Queries) ConsumeLoginLink(ctx context.Context, arg ConsumeLoginLinkParams) (uuid.UUID, error) {
+func (q *Queries) ConsumeLoginLink(ctx context.Context, arg ConsumeLoginLinkParams) (string, error) {
 	row := q.db.QueryRow(ctx, consumeLoginLink, arg.TokenHash, arg.Scope, arg.UsedAt)
-	var user_id uuid.UUID
-	err := row.Scan(&user_id)
-	return user_id, err
+	var email string
+	err := row.Scan(&email)
+	return email, err
 }
 
 const countLinkRequests = `-- name: CountLinkRequests :one
-SELECT count(*) FILTER (WHERE email = $1) AS by_email, count(*) FILTER (WHERE ip = $2) AS by_ip
+SELECT count(*) FILTER (WHERE email = $1) AS by_email,
+       count(*) FILTER (WHERE ip = $2) AS by_ip,
+       count(*) FILTER (WHERE email = $1 AND ip = $2) AS by_pair
 FROM link_requests WHERE created_at > $3 AND (email = $1 OR ip = $2)
 `
 
@@ -46,12 +48,13 @@ type CountLinkRequestsParams struct {
 type CountLinkRequestsRow struct {
 	ByEmail int64
 	ByIp    int64
+	ByPair  int64
 }
 
 func (q *Queries) CountLinkRequests(ctx context.Context, arg CountLinkRequestsParams) (CountLinkRequestsRow, error) {
 	row := q.db.QueryRow(ctx, countLinkRequests, arg.Email, arg.Ip, arg.CreatedAt)
 	var i CountLinkRequestsRow
-	err := row.Scan(&i.ByEmail, &i.ByIp)
+	err := row.Scan(&i.ByEmail, &i.ByIp, &i.ByPair)
 	return i, err
 }
 
@@ -80,12 +83,12 @@ func (q *Queries) InsertLinkRequest(ctx context.Context, arg InsertLinkRequestPa
 }
 
 const insertLoginLink = `-- name: InsertLoginLink :exec
-INSERT INTO login_links (id, user_id, token_hash, scope, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO login_links (id, email, token_hash, scope, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6)
 `
 
 type InsertLoginLinkParams struct {
 	ID        uuid.UUID
-	UserID    uuid.UUID
+	Email     string
 	TokenHash []byte
 	Scope     string
 	ExpiresAt time.Time
@@ -95,7 +98,7 @@ type InsertLoginLinkParams struct {
 func (q *Queries) InsertLoginLink(ctx context.Context, arg InsertLoginLinkParams) error {
 	_, err := q.db.Exec(ctx, insertLoginLink,
 		arg.ID,
-		arg.UserID,
+		arg.Email,
 		arg.TokenHash,
 		arg.Scope,
 		arg.ExpiresAt,
@@ -158,6 +161,15 @@ func (q *Queries) InsertShellOrGet(ctx context.Context, arg InsertShellOrGetPara
 		&i.Disabled,
 	)
 	return i, err
+}
+
+const promoteToRegistered = `-- name: PromoteToRegistered :exec
+UPDATE users SET kind = 'registered' WHERE id = $1 AND kind = 'shell'
+`
+
+func (q *Queries) PromoteToRegistered(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, promoteToRegistered, id)
+	return err
 }
 
 const sessionUser = `-- name: SessionUser :one

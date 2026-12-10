@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -106,6 +107,9 @@ func runAdminCreate(e env) error {
 // smtpCheck is the doctor's view of the mail setup.
 func smtpCheck(cfg config.Config) doctor.Check {
 	if cfg.SMTPAddr == "" {
+		if strings.HasPrefix(cfg.BaseURL, "https://") {
+			return doctor.Check{Name: "smtp", Detail: "smtp_addr is not set but base_url is https: sign-in links would be written to the log"}
+		}
 		return doctor.Check{Name: "smtp", OK: true, Detail: "info: smtp_addr not set, mails are only logged (development)"}
 	}
 	c, err := net.DialTimeout("tcp", cfg.SMTPAddr, 3*time.Second)

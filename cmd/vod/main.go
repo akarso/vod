@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -148,6 +149,10 @@ func runServe(e env) error {
 	get := func() (*theme.Engine, error) { return engine, nil }
 	storefront := theme.Handler(get, static, e.cfg.SiteName, log, false)
 	catalogSvc := catalogapp.NewService(catalogpg.NewRepo(pool))
+	if e.cfg.SMTPAddr == "" && strings.HasPrefix(e.cfg.BaseURL, "https://") {
+		// Without a relay sign-in links are written to the log: fine for development, a leak in production.
+		return errors.New("smtp_addr is required when base_url is https (sign-in links would end up in the log); set VOD_SMTP_ADDR")
+	}
 	mailer, err := newMailer(e.cfg, log)
 	if err != nil {
 		return err
@@ -161,7 +166,7 @@ func runServe(e env) error {
 	}
 	idMail := loginMailer{engine: get, mail: mailer, ttl: 15 * time.Minute, site: e.cfg.SiteName}
 	idSvc := newIdentity(pool, e.cfg, idMail, log)
-	defer idSvc.Wait() // let in-flight sign-in mails finish before the pool closes
+	defer idSvc.Close() // stop new sign-in mails and let in-flight ones finish
 	idWeb := identityweb.New(identityweb.Deps{Svc: idSvc, Admin: adminR, AdminStatic: theme.NewStatic(adminweb.FS, vendor.FS), Engine: get,
 		SiteName: e.cfg.SiteName, ViewerAccounts: e.cfg.ViewerAccounts, BaseURL: e.cfg.BaseURL, Log: log})
 	var mountErr error

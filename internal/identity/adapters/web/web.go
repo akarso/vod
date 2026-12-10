@@ -53,10 +53,10 @@ func (w *Web) Mount(r chi.Router) error {
 		r.Use(noStore, middleware.NoCache, frameDeny)
 		r.Handle("/static/*", http.StripPrefix("/admin/static/", noListing(http.FileServerFS(w.AdminStatic))))
 		r.Get("/login", w.adminLoginForm)
-		r.With(sameOrigin).Post("/login", w.adminLoginSubmit)
+		r.With(w.sameOrigin).Post("/login", w.adminLoginSubmit)
 		r.With(noReferrer).Get("/login/verify", w.adminVerifyPage)
-		r.With(sameOrigin).Post("/login/verify", w.adminVerifySubmit)
-		r.With(sameOrigin).Post("/logout", w.adminLogout)
+		r.With(w.sameOrigin).Post("/login/verify", w.adminVerifySubmit)
+		r.With(w.sameOrigin).Post("/logout", w.adminLogout)
 		r.With(w.RequireAdmin).Get("/", w.adminDashboard)
 	})
 	if !w.ViewerAccounts {
@@ -77,11 +77,11 @@ func (w *Web) Mount(r chi.Router) error {
 			return err
 		}
 		r.With(noStore).Get(login, w.viewerLoginForm(l))
-		r.With(sameOrigin, noStore).Post(login, w.viewerLoginSubmit(l))
+		r.With(w.sameOrigin, noStore).Post(login, w.viewerLoginSubmit(l))
 		r.With(noReferrer, noStore).Get(login+"/verify", w.viewerVerifyPage(l))
-		r.With(sameOrigin, noStore).Post(login+"/verify", w.viewerVerifySubmit(l))
+		r.With(w.sameOrigin, noStore).Post(login+"/verify", w.viewerVerifySubmit(l))
 		r.With(noStore).Get(acct, w.viewerAccount(l))
-		r.With(sameOrigin, noStore).Post(acct+"/logout", w.viewerLogout(l))
+		r.With(w.sameOrigin, noStore).Post(acct+"/logout", w.viewerLogout(l))
 	}
 	return nil
 }
@@ -111,9 +111,10 @@ func noReferrer(next http.Handler) http.Handler {
 }
 
 // sameOrigin rejects cross-site POSTs (CSRF) on top of SameSite=Lax cookies: the browser's
-// Sec-Fetch-Site, or else the Origin header, must say same origin. A POST without either
-// is not from a browser form and is refused.
-func sameOrigin(next http.Handler) http.Handler {
+// Sec-Fetch-Site, or else the Origin header, must say same origin. Origin matches when it
+// equals the configured public origin (scheme, host and port) or the request's own Host.
+// A POST without either header is not from a browser form and is refused.
+func (w *Web) sameOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		ok := false
 		switch r.Header.Get("Sec-Fetch-Site") {
@@ -121,7 +122,7 @@ func sameOrigin(next http.Handler) http.Handler {
 			ok = true
 		case "":
 			if o := r.Header.Get("Origin"); o != "" {
-				if u, err := url.Parse(o); err == nil && u.Host == r.Host {
+				if u, err := url.Parse(o); err == nil && (o == w.BaseURL || u.Host == r.Host) {
 					ok = true
 				}
 			}
@@ -163,7 +164,7 @@ func (w *Web) RequireAdmin(next http.Handler) http.Handler {
 			http.Redirect(rw, r, "/admin/login", http.StatusSeeOther)
 			return
 		}
-		next.ServeHTTP(rw, r.WithContext(admin.WithPrincipal(r.Context(), admin.Principal{Email: u.Email, Role: string(u.Role)})))
+		next.ServeHTTP(rw, r.WithContext(admin.WithPrincipal(r.Context(), admin.Principal{ID: u.ID, Email: u.Email, Role: string(u.Role)})))
 	})
 }
 
@@ -185,7 +186,23 @@ func (w *Web) clearCookie(rw http.ResponseWriter, name, path string) {
 
 // clientIP is the peer address; when the peer is a private/loopback address (the nginx in
 // front of the app) the X-Real-IP header it set is used instead.
-func clientIP(r *http.Request) string {
+func clientIP(r *http.Request) string { return limitKey(rawClientIP(r)) }
+
+// limitKey collapses an IPv6 address to its /64 so rotating addresses inside one prefix
+// does not multiply the allowance.
+func limitKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil || a.Is4() || a.Is4In6() {
+		return ip
+	}
+	p, err := a.Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return p.String()
+}
+
+func rawClientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
@@ -292,13 +309,13 @@ func (w *Web) adminVerifySubmit(rw http.ResponseWriter, r *http.Request) {
 }
 
 func (w *Web) adminLogout(rw http.ResponseWriter, r *http.Request) {
+	w.clearCookie(rw, adminCookie, "/admin") // gone from the browser even if the database call fails
 	if c, err := r.Cookie(adminCookie); err == nil {
 		if err := w.Svc.Logout(r.Context(), c.Value); err != nil {
 			w.fail(rw, r, "logout", err)
 			return
 		}
 	}
-	w.clearCookie(rw, adminCookie, "/admin")
 	http.Redirect(rw, r, "/admin/login", http.StatusSeeOther)
 }
 

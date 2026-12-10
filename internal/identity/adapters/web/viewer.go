@@ -165,13 +165,13 @@ func (w *Web) viewerAccount(loc string) http.HandlerFunc {
 
 func (w *Web) viewerLogout(loc string) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
+		w.clearCookie(rw, viewerCookie, "/")
 		if c, err := r.Cookie(viewerCookie); err == nil {
 			if err := w.Svc.Logout(r.Context(), c.Value); err != nil {
 				w.fail(rw, r, "logout", err)
 				return
 			}
 		}
-		w.clearCookie(rw, viewerCookie, "/")
 		e, err := w.Engine()
 		if err != nil {
 			w.fail(rw, r, "theme", err)

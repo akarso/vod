@@ -288,3 +288,116 @@ func TestLinkCarriesLocaleAndPrefix(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestAttackerCannotLockOutAdminFromOtherIP(t *testing.T) {
+	ctx := context.Background()
+	s, m, _ := newSvc(t, nil)
+	_, _, _ = s.CreateAdmin(ctx, "boss@x.pl", domain.RoleAdmin)
+	for i := 0; i < 30; i++ { // one attacker IP hammering the admin's address
+		_ = s.RequestLink(ctx, "boss@x.pl", domain.ScopeAdmin, "6.6.6.6", app.Locale{})
+	}
+	s.Wait()
+	before := len(m.all())
+	if before != 5 {
+		t.Fatalf("attacker got %d mails out, want the pair limit 5", before)
+	}
+	_ = s.RequestLink(ctx, "boss@x.pl", domain.ScopeAdmin, "7.7.7.7", app.Locale{}) // the real admin, elsewhere
+	s.Wait()
+	if len(m.all()) != before+1 {
+		t.Fatal("the admin was locked out by someone else's requests")
+	}
+}
+
+func TestOverLimitRequestsAreNotRecorded(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	m := &fakeMailer{}
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
+	for i := 0; i < 50; i++ {
+		_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "1.1.1.1", app.Locale{})
+	}
+	s.Wait()
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM link_requests`).Scan(&n); err != nil || n != 5 {
+		t.Fatalf("recorded %d requests (err %v), want only the 5 served", n, err)
+	}
+}
+
+func TestViewerAccountCreatedOnlyWhenLinkIsUsed(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	m := &fakeMailer{}
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", ViewerAccounts: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	_ = s.RequestLink(ctx, "stranger@x.pl", domain.ScopeViewer, "ip", app.Locale{})
+	s.Wait()
+	var n int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("requesting a link created %d account(s) for an unproven address", n)
+	}
+	_, u, err := s.ConsumeLink(ctx, tokenOf(t, m.all()[0].link), domain.ScopeViewer)
+	if err != nil || u.Kind != domain.KindRegistered {
+		t.Fatalf("%v %+v", err, u)
+	}
+}
+
+func TestShellUserBecomesRegisteredOnFirstSignIn(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	m := &fakeMailer{}
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", ViewerAccounts: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	shell, _ := s.EnsureShellUser(ctx, "guest@x.pl")
+	_ = s.RequestLink(ctx, "guest@x.pl", domain.ScopeViewer, "ip", app.Locale{})
+	s.Wait()
+	_, u, err := s.ConsumeLink(ctx, tokenOf(t, m.all()[0].link), domain.ScopeViewer)
+	if err != nil || u.ID != shell.ID || u.Kind != domain.KindRegistered {
+		t.Fatalf("%v %+v (shell %+v)", err, u, shell)
+	}
+	var kind string
+	_ = pool.QueryRow(ctx, `SELECT kind FROM users WHERE id = $1`, shell.ID).Scan(&kind)
+	if kind != "registered" {
+		t.Fatalf("stored kind = %q", kind)
+	}
+}
+
+func TestConcurrentConsumeGivesExactlyOneSession(t *testing.T) {
+	ctx := context.Background()
+	s, m, _ := newSvc(t, nil)
+	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
+	_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "ip", app.Locale{})
+	s.Wait()
+	tok := tokenOf(t, m.all()[0].link)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	ok := 0
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, _, err := s.ConsumeLink(ctx, tok, domain.ScopeAdmin); err == nil {
+				mu.Lock()
+				ok++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if ok != 1 {
+		t.Fatalf("%d sessions from one link, want exactly 1", ok)
+	}
+}
+
+func TestCloseStopsSendingAndWaits(t *testing.T) {
+	ctx := context.Background()
+	s, m, _ := newSvc(t, nil)
+	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
+	s.Close()
+	if err := s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "ip", app.Locale{}); err != nil {
+		t.Fatal(err)
+	}
+	s.Wait()
+	if len(m.all()) != 0 {
+		t.Fatal("a closed service must not send")
+	}
+}

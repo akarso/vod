@@ -11,7 +11,7 @@ CREATE TABLE users (
 
 CREATE TABLE login_links (
     id         uuid PRIMARY KEY,
-    user_id    uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    email      text        NOT NULL,  -- the account is resolved (or created) when the link is used
     token_hash bytea       NOT NULL UNIQUE,
     scope      text        NOT NULL CHECK (scope IN ('viewer', 'admin')),
     expires_at timestamptz NOT NULL,

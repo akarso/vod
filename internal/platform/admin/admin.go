@@ -136,6 +136,7 @@ type principalKey struct{}
 
 // Principal is the signed-in admin.
 type Principal struct {
+	ID    string
 	Email string
 	Role  string
 }

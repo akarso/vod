@@ -18,13 +18,15 @@ type Repository interface {
 	UserByID(ctx context.Context, id string) (domain.User, error)
 	EnsureUser(ctx context.Context, email string, kind domain.Kind) (domain.User, error)
 	UpsertAdmin(ctx context.Context, email string, role domain.Role) (domain.User, bool, error)
-	InsertLink(ctx context.Context, userID string, hash []byte, scope domain.Scope, now, expires time.Time) error
-	ConsumeLink(ctx context.Context, hash []byte, scope domain.Scope, now time.Time) (userID string, err error)
+	InsertLink(ctx context.Context, email string, hash []byte, scope domain.Scope, now, expires time.Time) error
+	ConsumeLink(ctx context.Context, hash []byte, scope domain.Scope, now time.Time) (email string, err error)
+	PromoteToRegistered(ctx context.Context, userID string) error
 	TouchLastLogin(ctx context.Context, userID string, now time.Time) error
 	InsertSession(ctx context.Context, hash []byte, userID string, scope domain.Scope, now, expires time.Time) error
 	SessionUser(ctx context.Context, hash []byte, scope domain.Scope, now time.Time) (domain.User, error)
 	DeleteSession(ctx context.Context, hash []byte) error
-	RecordRequest(ctx context.Context, email, ip string, now, since time.Time) (byEmail, byIP int, err error)
+	CountRequests(ctx context.Context, email, ip string, since time.Time) (byEmail, byIP, byPair int, err error)
+	RecordRequest(ctx context.Context, email, ip string, now time.Time) error
 }
 
 // Mailer sends the login e-mail. Composition supplies the implementation (theme + SMTP).
@@ -48,8 +50,9 @@ type Options struct {
 	LinkTTL         time.Duration // 15m
 	AdminSessionTTL time.Duration // 8h
 	ViewerSessTTL   time.Duration // 30d
-	MaxPerEmail     int           // 5 per RateWindow
-	MaxPerIP        int           // 20 per RateWindow
+	MaxPerPair      int           // 5 per RateWindow, for one e-mail from one IP
+	MaxPerEmail     int           // 20 per RateWindow, for one e-mail from anywhere
+	MaxPerIP        int           // 20 per RateWindow, for one IP
 	RateWindow      time.Duration // 1h
 	SendTimeout     time.Duration // 15s
 }
@@ -59,6 +62,8 @@ type Service struct {
 	repo   Repository
 	mailer Mailer
 	o      Options
+	mu     sync.Mutex // guards closed and wg.Add against Close
+	closed bool
 	wg     sync.WaitGroup
 }
 
@@ -79,8 +84,11 @@ func NewService(r Repository, m Mailer, o Options) *Service {
 	def(&o.ViewerSessTTL, 30*24*time.Hour)
 	def(&o.RateWindow, time.Hour)
 	def(&o.SendTimeout, 15*time.Second)
+	if o.MaxPerPair == 0 {
+		o.MaxPerPair = 5
+	}
 	if o.MaxPerEmail == 0 {
-		o.MaxPerEmail = 5
+		o.MaxPerEmail = 20
 	}
 	if o.MaxPerIP == 0 {
 		o.MaxPerIP = 20
@@ -88,8 +96,31 @@ func NewService(r Repository, m Mailer, o Options) *Service {
 	return &Service{repo: r, mailer: m, o: o}
 }
 
-// Wait blocks until background mails are sent or timed out (graceful shutdown, tests).
+// Wait blocks until background mails are sent or timed out (tests).
 func (s *Service) Wait() { s.wg.Wait() }
+
+// Close stops sending new mails and waits for the ones in flight (graceful shutdown).
+// Requests that arrive afterwards are answered as usual but send nothing.
+func (s *Service) Close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+// goSend runs fn in the background unless the service is closing.
+func (s *Service) goSend(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		fn()
+	}()
+}
 
 // VerifyPath is the URL path of the page the e-mailed link points to.
 func VerifyPath(scope domain.Scope) string {
@@ -108,71 +139,77 @@ func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain
 		return err
 	}
 	now := s.o.Clock()
-	byEmail, byIP, err := s.repo.RecordRequest(ctx, email, ip, now, now.Add(-s.o.RateWindow))
+	// Requests over a limit are neither served nor recorded: an attacker cannot extend a
+	// lock-out by hammering, and the table does not grow without bound.
+	byEmail, byIP, byPair, err := s.repo.CountRequests(ctx, email, ip, now.Add(-s.o.RateWindow))
 	if err != nil {
 		return err
 	}
-	if byEmail > s.o.MaxPerEmail || byIP > s.o.MaxPerIP {
-		s.o.Log.Warn("login link rate limited", "scope", scope, "by_email", byEmail, "by_ip", byIP)
+	if byPair >= s.o.MaxPerPair || byEmail >= s.o.MaxPerEmail || byIP >= s.o.MaxPerIP {
+		s.o.Log.Warn("login link rate limited", "scope", scope, "by_pair", byPair, "by_email", byEmail, "by_ip", byIP)
 		return nil
 	}
-	user, ok, err := s.eligible(ctx, email, scope)
+	if err := s.repo.RecordRequest(ctx, email, ip, now); err != nil {
+		return err
+	}
+	ok, err := s.eligible(ctx, email, scope)
 	if err != nil || !ok {
 		return err
 	}
 	token, hash := domain.NewToken()
-	if err := s.repo.InsertLink(ctx, user.ID, hash, scope, now, now.Add(s.o.LinkTTL)); err != nil {
+	if err := s.repo.InsertLink(ctx, email, hash, scope, now, now.Add(s.o.LinkTTL)); err != nil {
 		return err
 	}
 	link := s.o.BaseURL + loc.PathPrefix + VerifyPath(scope) + "?token=" + token
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.goSend(func() {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.o.SendTimeout)
 		defer cancel()
 		if err := s.mailer.SendLoginLink(sctx, email, link, scope, loc.Code); err != nil {
 			s.o.Log.Error("send login link", "scope", scope, "error", err)
 		}
-	}()
+	})
 	return nil
 }
 
-// eligible decides whether a link may be issued to email for scope.
-func (s *Service) eligible(ctx context.Context, email string, scope domain.Scope) (domain.User, bool, error) {
+// eligible decides whether a link may be issued to email for scope. It never creates an
+// account: a new viewer account appears only when the link is used (the address is proven).
+func (s *Service) eligible(ctx context.Context, email string, scope domain.Scope) (bool, error) {
 	u, err := s.repo.UserByEmail(ctx, email)
 	switch {
 	case err == nil:
 	case errors.Is(err, domain.ErrNotFound):
-		if scope == domain.ScopeViewer && s.o.ViewerAccounts {
-			u, err = s.repo.EnsureUser(ctx, email, domain.KindRegistered) // first sign-in creates the account
-			return u, err == nil, err
-		}
-		return domain.User{}, false, nil
+		return scope == domain.ScopeViewer && s.o.ViewerAccounts, nil
 	default:
-		return domain.User{}, false, err
+		return false, err
 	}
 	if u.Disabled {
-		return domain.User{}, false, nil
+		return false, nil
 	}
-	switch scope {
-	case domain.ScopeAdmin:
-		return u, u.IsAdmin(), nil
-	default:
-		return u, s.o.ViewerAccounts, nil
+	if scope == domain.ScopeAdmin {
+		return u.IsAdmin(), nil
 	}
+	return s.o.ViewerAccounts, nil
 }
 
 // ConsumeLink exchanges a one-time link token for a session token. A token of the other
 // scope, an unknown, used or expired one all give domain.ErrInvalidLink.
 func (s *Service) ConsumeLink(ctx context.Context, token string, scope domain.Scope) (sessionToken string, user domain.User, err error) {
 	now := s.o.Clock()
-	uid, err := s.repo.ConsumeLink(ctx, domain.HashToken(token), scope, now)
+	email, err := s.repo.ConsumeLink(ctx, domain.HashToken(token), scope, now)
 	if err != nil {
 		return "", domain.User{}, err
 	}
-	user, err = s.repo.UserByID(ctx, uid)
-	if err != nil {
-		return "", domain.User{}, err
+	if scope == domain.ScopeViewer {
+		// Using the link proves the address: create the account or turn a shell into a registered one.
+		if user, err = s.repo.EnsureUser(ctx, email, domain.KindRegistered); err != nil {
+			return "", domain.User{}, err
+		}
+		if err := s.repo.PromoteToRegistered(ctx, user.ID); err != nil {
+			return "", domain.User{}, err
+		}
+		user.Kind = domain.KindRegistered
+	} else if user, err = s.repo.UserByEmail(ctx, email); err != nil {
+		return "", domain.User{}, domain.ErrInvalidLink
 	}
 	if user.Disabled || (scope == domain.ScopeAdmin && !user.IsAdmin()) {
 		return "", domain.User{}, domain.ErrInvalidLink // rights were revoked after the link was issued

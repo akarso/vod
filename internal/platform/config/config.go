@@ -118,6 +118,9 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		if _, _, err := net.SplitHostPort(cfg.SMTPAddr); err != nil {
 			return Config{}, fmt.Errorf("config: invalid smtp_addr %q (want host:port)", cfg.SMTPAddr)
 		}
+		if cfg.SMTPUser != "" && cfg.SMTPTLS == "none" {
+			return Config{}, errors.New("config: smtp_user needs smtp_tls starttls or tls (credentials must not cross the network in clear text)")
+		}
 		if cfg.SMTPFrom == "" {
 			return Config{}, errors.New("config: smtp_from is required when smtp_addr is set")
 		}

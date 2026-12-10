@@ -12,15 +12,18 @@ ON CONFLICT (email) DO UPDATE SET role = EXCLUDED.role, disabled = false
 RETURNING id, email, kind, role, disabled, (xmax = 0) AS created;
 
 -- name: InsertLoginLink :exec
-INSERT INTO login_links (id, user_id, token_hash, scope, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6);
+INSERT INTO login_links (id, email, token_hash, scope, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6);
 
 -- name: ConsumeLoginLink :one
 UPDATE login_links SET used_at = $3
 WHERE token_hash = $1 AND scope = $2 AND used_at IS NULL AND expires_at > $3
-RETURNING user_id;
+RETURNING email;
 
 -- name: UserByID :one
 SELECT id, email, kind, role, disabled FROM users WHERE id = $1;
+
+-- name: PromoteToRegistered :exec
+UPDATE users SET kind = 'registered' WHERE id = $1 AND kind = 'shell';
 
 -- name: TouchLastLogin :exec
 UPDATE users SET last_login_at = $2 WHERE id = $1;
@@ -40,5 +43,7 @@ DELETE FROM sessions WHERE token_hash = $1;
 INSERT INTO link_requests (email, ip, created_at) VALUES ($1, $2, $3);
 
 -- name: CountLinkRequests :one
-SELECT count(*) FILTER (WHERE email = $1) AS by_email, count(*) FILTER (WHERE ip = $2) AS by_ip
+SELECT count(*) FILTER (WHERE email = $1) AS by_email,
+       count(*) FILTER (WHERE ip = $2) AS by_ip,
+       count(*) FILTER (WHERE email = $1 AND ip = $2) AS by_pair
 FROM link_requests WHERE created_at > $3 AND (email = $1 OR ip = $2);

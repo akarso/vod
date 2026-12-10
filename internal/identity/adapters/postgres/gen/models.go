@@ -51,7 +51,7 @@ type LinkRequest struct {
 
 type LoginLink struct {
 	ID        uuid.UUID
-	UserID    uuid.UUID
+	Email     string
 	TokenHash []byte
 	Scope     string
 	ExpiresAt time.Time

@@ -204,12 +204,12 @@ func TestLoad_IdentityDefaults(t *testing.T) {
 func TestLoad_IdentityEnv(t *testing.T) {
 	cfg, err := config.LoadBase("", env(map[string]string{
 		"VOD_VIEWER_ACCOUNTS": "true", "VOD_SMTP_ADDR": "mailpit:1025", "VOD_SMTP_USER": "u", "VOD_SMTP_PASSWORD": "p",
-		"VOD_SMTP_FROM": "VOD <no-reply@example.pl>", "VOD_SMTP_TLS": "none",
+		"VOD_SMTP_FROM": "VOD <no-reply@example.pl>", "VOD_SMTP_TLS": "starttls",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.ViewerAccounts || cfg.SMTPAddr != "mailpit:1025" || cfg.SMTPUser != "u" || cfg.SMTPPassword != "p" || cfg.SMTPTLS != "none" || cfg.SMTPFrom != "VOD <no-reply@example.pl>" {
+	if !cfg.ViewerAccounts || cfg.SMTPAddr != "mailpit:1025" || cfg.SMTPUser != "u" || cfg.SMTPPassword != "p" || cfg.SMTPTLS != "starttls" || cfg.SMTPFrom != "VOD <no-reply@example.pl>" {
 		t.Fatalf("env: %+v", cfg)
 	}
 }
@@ -220,6 +220,7 @@ func TestLoad_IdentityValidation(t *testing.T) {
 		"smtp_tls":            {"VOD_SMTP_TLS": "ssl"},
 		"smtp_from":           {"VOD_SMTP_ADDR": "h:25", "VOD_SMTP_FROM": ""},
 		"smtp_addr":           {"VOD_SMTP_ADDR": "no-port", "VOD_SMTP_FROM": "a@b.pl"},
+		"smtp_user":           {"VOD_SMTP_ADDR": "h:25", "VOD_SMTP_FROM": "a@b.pl", "VOD_SMTP_TLS": "none", "VOD_SMTP_USER": "u"},
 	}
 	for want, m := range cases {
 		if _, err := config.LoadBase("", env(m)); err == nil || !strings.Contains(err.Error(), want) {

@@ -10,9 +10,10 @@ x-app: &app
     VOD_THEME_DIR: /srv/vod/theme
     VOD_SITE_NAME: ${VOD_SITE_NAME:-VOD}
     VOD_MEDIA_DIR: /srv/vod/media
-    # Sign-in e-mails. Dev/staging: Mailpit below (UI on :8025). Production: your relay, with auth and tls.
-    VOD_SMTP_ADDR: ${VOD_SMTP_ADDR:-mailpit:1025}
-    VOD_SMTP_TLS: ${VOD_SMTP_TLS:-none}
+    # Sign-in e-mails. Empty VOD_SMTP_ADDR = links are only logged (local dev; the app refuses it with an https base URL).
+    # Dev/staging with Mailpit: COMPOSE_PROFILES=mailpit VOD_SMTP_ADDR=mailpit:1025 VOD_SMTP_TLS=none
+    VOD_SMTP_ADDR: ${VOD_SMTP_ADDR:-}
+    VOD_SMTP_TLS: ${VOD_SMTP_TLS:-starttls}
     VOD_SMTP_USER: ${VOD_SMTP_USER:-}
     VOD_SMTP_PASSWORD: ${VOD_SMTP_PASSWORD:-}
     VOD_SMTP_FROM: ${VOD_SMTP_FROM:-VOD <no-reply@vod.local>}
@@ -41,11 +42,13 @@ services:
       timeout: 3s
       retries: 20
 
+  # Catches all mail; its UI has no login, so it listens on loopback only (reach it over an SSH tunnel).
   mailpit:
     image: axllent/mailpit:v1.27
+    profiles: ["mailpit"]
     restart: unless-stopped
     ports:
-      - "${MAILPIT_UI_PORT:-8025}:8025"
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
 
   migrate:
     <<: *app

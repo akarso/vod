@@ -285,3 +285,38 @@ func TestAdminStaticAndListing(t *testing.T) {
 		t.Fatalf("listing: %d", rec.Code)
 	}
 }
+
+func TestOriginMatchesPublicOriginOrHost(t *testing.T) {
+	e := setup(t, false)
+	sess := e.adminSession(t)
+	try := func(origin string) int {
+		req := httptest.NewRequest("POST", "/admin/logout", strings.NewReader(""))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", origin)
+		req.Host = "vod.example.pl" // nginx passes Host without the port
+		req.AddCookie(sess)
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := try("https://evil.example"); code != 403 {
+		t.Fatalf("evil origin: %d", code)
+	}
+	if code := try("http://vod.example.pl"); code != 303 { // host matches
+		t.Fatalf("matching host: %d", code)
+	}
+}
+
+func TestOriginMatchesConfiguredBaseURLWithPort(t *testing.T) {
+	e := setup(t, false)
+	sess := e.adminSession(t)
+	req := httptest.NewRequest("POST", "/admin/logout", strings.NewReader(""))
+	req.Header.Set("Origin", "https://vod.example.pl") // equals BaseURL; Host differs (internal name)
+	req.Host = "vod:8080"
+	req.AddCookie(sess)
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	if rec.Code != 303 {
+		t.Fatalf("public origin must be accepted: %d", rec.Code)
+	}
+}
