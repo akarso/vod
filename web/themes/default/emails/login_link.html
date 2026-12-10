@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="{{ .Locale }}">
+<body style="font-family: system-ui, sans-serif; color: #1b1b1b;">
+  <p>{{ t "email.login_link.greeting" }}</p>
+  <p>{{ t "email.login_link.body" }}</p>
+  <p><a href="{{ .Link }}" style="display: inline-block; padding: 10px 18px; background: #7a1f2b; color: #ffffff; text-decoration: none; border-radius: 4px;">{{ t "email.login_link.button" }}</a></p>
+  <p style="color: #595959;">{{ t "email.login_link.expires" }} {{ .ExpiresMinutes }} {{ t "email.login_link.minutes" }}. {{ t "email.login_link.ignore" }}</p>
+  <p style="color: #595959;">{{ .SiteName }}</p>
+</body>
+</html>

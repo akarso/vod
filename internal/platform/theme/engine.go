@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	ttemplate "text/template"
 
 	"github.com/akarso/vod/internal/platform/i18n"
 )
@@ -25,6 +26,9 @@ type Engine struct {
 	hashes     sync.Map // asset path -> hash
 	defaultLoc string
 	baseURL    string
+	accounts   bool
+	emailHTML  map[string]*template.Template
+	emailText  map[string]*ttemplate.Template
 	pages      map[string]*template.Template
 }
 
@@ -55,6 +59,8 @@ func NewEngine(themeFS fs.FS, bundle *i18n.Bundle, static fs.FS) (*Engine, error
 		static:     static,
 		defaultLoc: bundle.Default(),
 		pages:      map[string]*template.Template{},
+		emailHTML:  map[string]*template.Template{},
+		emailText:  map[string]*ttemplate.Template{},
 	}
 
 	shared, err := globAll(themeFS, "layouts/*.html", "partials/*.html")
@@ -79,7 +85,69 @@ func NewEngine(themeFS fs.FS, bundle *i18n.Bundle, static fs.FS) (*Engine, error
 		name := strings.TrimSuffix(path.Base(pf), ".html")
 		e.pages[name] = t
 	}
+	if err := e.parseEmails(themeFS); err != nil {
+		return nil, err
+	}
 	return e, nil
+}
+
+func (e *Engine) parseEmails(themeFS fs.FS) error {
+	for _, name := range ContractEmails {
+		src, err := fs.ReadFile(themeFS, "emails/"+name+".html")
+		if err != nil {
+			return fmt.Errorf("theme %q: %w", e.manifest.Name, err)
+		}
+		h, err := template.New(name + ".html").Funcs(e.funcs(e.defaultLoc)).Parse(string(src))
+		if err != nil {
+			return fmt.Errorf("theme %q: emails/%s.html: %w", e.manifest.Name, name, err)
+		}
+		e.emailHTML[name] = h
+		src, err = fs.ReadFile(themeFS, "emails/"+name+".txt")
+		if err != nil {
+			return fmt.Errorf("theme %q: %w", e.manifest.Name, err)
+		}
+		t, err := ttemplate.New(name + ".txt").Funcs(ttemplate.FuncMap(e.funcs(e.defaultLoc))).Parse(string(src))
+		if err != nil {
+			return fmt.Errorf("theme %q: emails/%s.txt: %w", e.manifest.Name, name, err)
+		}
+		e.emailText[name] = t
+	}
+	return nil
+}
+
+// RenderEmail renders a contract e-mail: subject (from email.<name>.subject), text and HTML.
+func (e *Engine) RenderEmail(name, locale string, vm EmailVM) (subject, text, html string, err error) {
+	if !e.supports(locale) {
+		return "", "", "", fmt.Errorf("theme: unsupported locale %q", locale)
+	}
+	h, ok := e.emailHTML[name]
+	if !ok {
+		return "", "", "", fmt.Errorf("theme: unknown e-mail %q", name)
+	}
+	hc, err := h.Clone()
+	if err != nil {
+		return "", "", "", err
+	}
+	hc.Funcs(e.funcs(locale))
+	tc, err := e.emailText[name].Clone()
+	if err != nil {
+		return "", "", "", err
+	}
+	tc.Funcs(ttemplate.FuncMap(e.funcs(locale)))
+	var hb, tb bytes.Buffer
+	if err := hc.Execute(&hb, vm); err != nil {
+		return "", "", "", fmt.Errorf("theme: render emails/%s.html [%s]: %w", name, locale, err)
+	}
+	if err := tc.Execute(&tb, vm); err != nil {
+		return "", "", "", fmt.Errorf("theme: render emails/%s.txt [%s]: %w", name, locale, err)
+	}
+	return e.bundle.T(locale, "email."+name+".subject"), tb.String(), hb.String(), nil
+}
+
+// WithAccounts says whether viewer accounts are enabled (shows the account link in the header).
+func (e *Engine) WithAccounts(on bool) *Engine {
+	e.accounts = on
+	return e
 }
 
 func globAll(fsys fs.FS, patterns ...string) ([]string, error) {
@@ -121,9 +189,9 @@ func (e *Engine) prefix(locale string) string {
 }
 
 // Path is the URL path of a named route in a locale. Routes: home, catalog,
-// collection <slug>, title <slug>. Unknown route or missing argument is an error.
+// collection <slug>, title <slug>, login, account. Unknown route or missing argument is an error.
 func (e *Engine) Path(locale, route string, args ...string) (string, error) {
-	need := map[string]int{"home": 0, "catalog": 0, "collection": 1, "title": 1}
+	need := map[string]int{"home": 0, "catalog": 0, "collection": 1, "title": 1, "login": 0, "account": 0}
 	n, ok := need[route]
 	if !ok {
 		return "", fmt.Errorf("url: unknown route %q", route)
@@ -137,6 +205,10 @@ func (e *Engine) Path(locale, route string, args ...string) (string, error) {
 		return p + "/", nil
 	case "catalog":
 		return p + "/catalog/", nil
+	case "login":
+		return p + "/account/login", nil
+	case "account":
+		return p + "/account", nil
 	case "collection":
 		return p + "/collections/" + url.PathEscape(args[0]), nil
 	}
@@ -195,7 +267,7 @@ func (e *Engine) Base(locale, siteName string, m PageMeta) (Base, error) {
 		return Base{}, err
 	}
 	def, _ := e.Path(e.defaultLoc, m.Route, m.Args...)
-	b := Base{SiteName: siteName, Locale: locale, Title: m.Title, Description: m.Description,
+	b := Base{SiteName: siteName, Locale: locale, Title: m.Title, Description: m.Description, Accounts: e.accounts,
 		Canonical: e.Abs(canon), OGType: m.OGType, XDefault: e.Abs(def)}
 	if b.OGType == "" {
 		b.OGType = "website"
@@ -248,6 +320,18 @@ func (e *Engine) Fixture(page, locale string) (any, error) {
 		return CatalogVM{Base: b, Heading: e.bundle.T(locale, "catalog.title"), AllURL: cp, AllActive: true,
 			Titles:      []Card{{Name: "Sample title", URL: tp, Year: 2020, DurationMin: 90}, {Name: "Another title", URL: tp}},
 			Collections: []CollectionLink{{Name: "Sample collection", URL: colp}}}, nil
+	case "login":
+		b, err := e.Base(locale, site, PageMeta{Title: e.bundle.T(locale, "login.title"), Route: "login"})
+		if err != nil {
+			return nil, err
+		}
+		return LoginVM{Base: b, Mode: "form", Action: "/account/login"}, nil
+	case "account":
+		b, err := e.Base(locale, site, PageMeta{Title: e.bundle.T(locale, "account.title"), Route: "account"})
+		if err != nil {
+			return nil, err
+		}
+		return AccountVM{Base: b, Email: "jan@example.pl", LogoutURL: "/account/logout"}, nil
 	case "title":
 		b, err := e.Base(locale, site, PageMeta{Title: "Sample title", Description: "Sample synopsis.", OGType: "video.movie", Route: "title", Args: []string{"sample"}})
 		if err != nil {
@@ -260,6 +344,11 @@ func (e *Engine) Fixture(page, locale string) (any, error) {
 			Collections: []CollectionLink{{Name: "Sample collection", URL: colp}}}, nil
 	}
 	return nil, fmt.Errorf("theme: no fixture for page %q", page)
+}
+
+// FixtureEmail returns an example e-mail view-model.
+func (e *Engine) FixtureEmail(locale string) EmailVM {
+	return EmailVM{SiteName: "VOD", Locale: locale, Link: e.Abs("/account/login/verify?token=EXAMPLE"), ExpiresMinutes: 15}
 }
 
 // Render writes the page to w. Nothing is written when rendering fails.

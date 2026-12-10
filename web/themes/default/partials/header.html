@@ -3,6 +3,9 @@
   <nav aria-label="{{ t "nav.main" }}">
     <ul class="menu">
       <li><a href="{{ url "catalog" }}">{{ t "nav.catalog" }}</a></li>
+      {{- if .Accounts }}
+      <li><a href="{{ url "account" }}">{{ t "nav.account" }}</a></li>
+      {{- end }}
     </ul>
   </nav>
   <nav aria-label="{{ t "nav.language" }}">
