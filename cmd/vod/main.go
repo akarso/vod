@@ -43,6 +43,7 @@ func commands() map[string]command {
 		"worker":         {needsDB: true, run: runWorker},
 		"migrate":        {needsDB: true, run: runMigrate},
 		"doctor":         {needsDB: true, run: runDoctor},
+		"media:import":   {needsDB: true, run: runMediaImport},
 		"theme:check":    {run: runThemeCheck},
 		"theme:fixtures": {run: runThemeFixtures},
 		"theme:preview":  {run: runThemePreview},
