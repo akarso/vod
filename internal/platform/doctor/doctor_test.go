@@ -46,3 +46,18 @@ func TestDoctor_ThemeDirMissingIsReported(t *testing.T) {
 		t.Fatalf("theme_dir check = %+v ok=%v", c, ok)
 	}
 }
+
+func TestDoctor_MediaDir(t *testing.T) {
+	cs := doctor.Run(context.Background(), config.Config{MediaDir: "/does/not/exist"}, pinger{})
+	if c, ok := find(cs, "media_dir"); !ok || c.OK {
+		t.Fatalf("missing media_dir must fail: %+v ok=%v", c, ok)
+	}
+	cs = doctor.Run(context.Background(), config.Config{MediaDir: t.TempDir()}, pinger{})
+	if c, ok := find(cs, "media_dir"); !ok || !c.OK {
+		t.Fatalf("existing media_dir must pass: %+v ok=%v", c, ok)
+	}
+	cs = doctor.Run(context.Background(), config.Config{}, pinger{})
+	if _, ok := find(cs, "media_dir"); ok {
+		t.Fatal("unset media_dir is not checked")
+	}
+}
