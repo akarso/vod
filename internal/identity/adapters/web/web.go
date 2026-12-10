@@ -37,6 +37,7 @@ type Deps struct {
 	ViewerAccounts bool
 	BaseURL        string // https => Secure cookies
 	NotFound       http.Handler
+	TrustedProxies []netip.Prefix // peers whose X-Real-IP is believed
 	Log            *slog.Logger
 }
 
@@ -45,7 +46,10 @@ type Web struct{ Deps }
 
 func New(d Deps) *Web { return &Web{d} }
 
-func (w *Web) secure() bool { return strings.HasPrefix(w.BaseURL, "https://") }
+func (w *Web) secure() bool {
+	u, err := url.Parse(w.BaseURL)
+	return err == nil && strings.EqualFold(u.Scheme, "https")
+}
 
 // Mount registers admin routes and, when enabled, viewer routes.
 func (w *Web) Mount(r chi.Router) error {
@@ -122,7 +126,7 @@ func (w *Web) sameOrigin(next http.Handler) http.Handler {
 			ok = true
 		case "":
 			if o := r.Header.Get("Origin"); o != "" {
-				if u, err := url.Parse(o); err == nil && (o == w.BaseURL || u.Host == r.Host) {
+				if w.originOK(o, r.Host) {
 					ok = true
 				}
 			}
@@ -171,6 +175,11 @@ func (w *Web) RequireAdmin(next http.Handler) http.Handler {
 // ---- helpers ------------------------------------------------------------------------
 
 func (w *Web) fail(rw http.ResponseWriter, r *http.Request, msg string, err error) {
+	if errors.Is(err, app.ErrUnavailable) {
+		rw.Header().Set("Retry-After", "30")
+		http.Error(rw, "temporarily unavailable, try again shortly", http.StatusServiceUnavailable)
+		return
+	}
 	w.Log.Error(msg, "request_id", middleware.GetReqID(r.Context()), "path", r.URL.Path, "error", err)
 	http.Error(rw, "internal error", http.StatusInternalServerError)
 }
@@ -184,37 +193,39 @@ func (w *Web) clearCookie(rw http.ResponseWriter, name, path string) {
 	http.SetCookie(rw, &http.Cookie{Name: name, Value: "", Path: path, HttpOnly: true, Secure: w.secure(), SameSite: http.SameSiteLaxMode, MaxAge: -1})
 }
 
-// clientIP is the peer address; when the peer is a private/loopback address (the nginx in
-// front of the app) the X-Real-IP header it set is used instead.
-func clientIP(r *http.Request) string { return limitKey(rawClientIP(r)) }
-
-// limitKey collapses an IPv6 address to its /64 so rotating addresses inside one prefix
-// does not multiply the allowance.
-func limitKey(ip string) string {
-	a, err := netip.ParseAddr(ip)
-	if err != nil || a.Is4() || a.Is4In6() {
-		return ip
-	}
-	p, err := a.Prefix(64)
-	if err != nil {
-		return ip
-	}
-	return p.String()
-}
-
-func rawClientIP(r *http.Request) string {
+// clientIP is the address limits are keyed on: the peer, or, when the peer is a trusted
+// proxy, the X-Real-IP it set. IPv6 is reduced to its /64.
+func (w *Web) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if a, err := netip.ParseAddr(host); err == nil && (a.IsLoopback() || a.IsPrivate()) {
-		if real := strings.TrimSpace(r.Header.Get("X-Real-IP")); real != "" {
-			if _, err := netip.ParseAddr(real); err == nil {
-				return real
-			}
+	peer, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	peer = peer.Unmap().WithZone("")
+	ip := peer
+	if w.trusted(peer) {
+		if real, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("X-Real-IP"))); err == nil {
+			ip = real.Unmap().WithZone("")
 		}
 	}
-	return host
+	if ip.Is6() {
+		if p, err := ip.Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return ip.String()
+}
+
+func (w *Web) trusted(a netip.Addr) bool {
+	for _, p := range w.TrustedProxies {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *Web) render(rw http.ResponseWriter, r *http.Request, status int, page string, vm any) {
@@ -267,7 +278,7 @@ func (w *Web) adminLoginSubmit(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := r.PostFormValue("email")
-	err := w.Svc.RequestLink(r.Context(), email, domain.ScopeAdmin, clientIP(r), app.Locale{})
+	err := w.Svc.RequestLink(r.Context(), email, domain.ScopeAdmin, w.clientIP(r), app.Locale{})
 	switch {
 	case errors.Is(err, domain.ErrInvalidEmail):
 		w.adminLogin(rw, r, http.StatusUnprocessableEntity, "form", email, "login.error_email", "")
@@ -327,4 +338,17 @@ func (w *Web) adminDashboard(rw http.ResponseWriter, r *http.Request) {
 	b.User = p.Email
 	b.Nav = []admin.NavItem{{Label: w.Admin.T("nav.dashboard"), URL: "/admin/", Active: true}}
 	w.render(rw, r, http.StatusOK, "dashboard", dashboardVM{b})
+}
+
+// originOK: an Origin header is same-origin when it is the public origin (scheme and host
+// compared case-insensitively) or names the host the request came to.
+func (w *Web) originOK(origin, host string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Path != "" || u.Host == "" {
+		return false
+	}
+	if base, err := url.Parse(w.BaseURL); err == nil && strings.EqualFold(u.Scheme, base.Scheme) && strings.EqualFold(u.Host, base.Host) {
+		return true
+	}
+	return strings.EqualFold(u.Host, host)
 }

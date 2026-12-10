@@ -10,14 +10,15 @@ import (
 	"os"
 	"os/signal"
 	"sort"
-	"strings"
 	"syscall"
 	"time"
 
 	catalogpg "github.com/akarso/vod/internal/catalog/adapters/postgres"
 	catalogweb "github.com/akarso/vod/internal/catalog/adapters/web"
 	catalogapp "github.com/akarso/vod/internal/catalog/app"
+	identitypg "github.com/akarso/vod/internal/identity/adapters/postgres"
 	identityweb "github.com/akarso/vod/internal/identity/adapters/web"
+	identityapp "github.com/akarso/vod/internal/identity/app"
 	"github.com/akarso/vod/internal/platform/admin"
 	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/db"
@@ -122,6 +123,7 @@ func runWorker(e env) error {
 	bus.SetShutdownTimeout(e.cfg.ShutdownTimeout)
 	bus.SetLogger(logx.New(e.cfg.LogLevel))
 	// Module subscriptions are registered here as modules appear.
+	go purgeIdentity(e.ctx, identityapp.NewService(identitypg.NewRepo(pool), nil, identityapp.Options{}), logx.New(e.cfg.LogLevel))
 	return bus.Run(e.ctx)
 }
 
@@ -149,9 +151,9 @@ func runServe(e env) error {
 	get := func() (*theme.Engine, error) { return engine, nil }
 	storefront := theme.Handler(get, static, e.cfg.SiteName, log, false)
 	catalogSvc := catalogapp.NewService(catalogpg.NewRepo(pool))
-	if e.cfg.SMTPAddr == "" && strings.HasPrefix(e.cfg.BaseURL, "https://") {
-		// Without a relay sign-in links are written to the log: fine for development, a leak in production.
-		return errors.New("smtp_addr is required when base_url is https (sign-in links would end up in the log); set VOD_SMTP_ADDR")
+	if e.cfg.SMTPAddr == "" && !isLocalBaseURL(e.cfg.BaseURL) {
+		// Without a relay sign-in links are written to the log: fine on localhost, a leak anywhere else.
+		return errors.New("smtp_addr is required unless base_url is localhost (sign-in links would end up in the log); set VOD_SMTP_ADDR")
 	}
 	mailer, err := newMailer(e.cfg, log)
 	if err != nil {
@@ -166,9 +168,13 @@ func runServe(e env) error {
 	}
 	idMail := loginMailer{engine: get, mail: mailer, ttl: 15 * time.Minute, site: e.cfg.SiteName}
 	idSvc := newIdentity(pool, e.cfg, idMail, log)
-	defer idSvc.Close() // stop new sign-in mails and let in-flight ones finish
+	defer func() { // stop new sign-in mails; give those in flight a few seconds (below Docker's 10s stop grace)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		idSvc.Close(ctx)
+	}()
 	idWeb := identityweb.New(identityweb.Deps{Svc: idSvc, Admin: adminR, AdminStatic: theme.NewStatic(adminweb.FS, vendor.FS), Engine: get,
-		SiteName: e.cfg.SiteName, ViewerAccounts: e.cfg.ViewerAccounts, BaseURL: e.cfg.BaseURL, Log: log})
+		SiteName: e.cfg.SiteName, ViewerAccounts: e.cfg.ViewerAccounts, BaseURL: e.cfg.BaseURL, TrustedProxies: e.cfg.TrustedProxies, Log: log})
 	var mountErr error
 	router := httpx.NewRouter(httpx.Deps{Log: log, Pinger: pool, Mount: func(r chi.Router) {
 		if err := idWeb.Mount(r); err != nil {

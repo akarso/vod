@@ -82,7 +82,7 @@ func freeLocalAddr(t *testing.T) string {
 	return l.Addr().String()
 }
 
-func TestRun_ServeRefusesHTTPSWithoutSMTP(t *testing.T) {
+func TestRun_ServeRefusesNonLocalWithoutSMTP(t *testing.T) {
 	pool := testdb.New(t)
 	var errOut bytes.Buffer
 	getenv := func(k string) string {
@@ -94,7 +94,7 @@ func TestRun_ServeRefusesHTTPSWithoutSMTP(t *testing.T) {
 		}
 		return ""
 	}
-	if code := run(context.Background(), []string{"serve"}, io.Discard, &errOut, getenv); code != 1 || !strings.Contains(errOut.String(), "smtp_addr is required") {
+	if code := run(context.Background(), []string{"serve"}, io.Discard, &errOut, getenv); code != 1 || !strings.Contains(errOut.String(), "smtp_addr is required unless") {
 		t.Fatalf("code=%d err=%q", code, errOut.String())
 	}
 }

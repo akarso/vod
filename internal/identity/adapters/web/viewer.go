@@ -80,7 +80,7 @@ func (w *Web) viewerLoginSubmit(loc string) http.HandlerFunc {
 			return
 		}
 		email := r.PostFormValue("email")
-		switch err := w.Svc.RequestLink(r.Context(), email, domain.ScopeViewer, clientIP(r), l); {
+		switch err := w.Svc.RequestLink(r.Context(), email, domain.ScopeViewer, w.clientIP(r), l); {
 		case errors.Is(err, domain.ErrInvalidEmail):
 			w.loginPage(rw, r, loc, http.StatusUnprocessableEntity, "form", email, "login.error_email", "")
 		case err != nil:

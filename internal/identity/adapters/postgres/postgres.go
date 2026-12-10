@@ -12,13 +12,33 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/akarso/vod/internal/identity/adapters/postgres/gen"
+	"github.com/akarso/vod/internal/identity/app"
 	"github.com/akarso/vod/internal/identity/domain"
 )
 
 // Repo implements app.Repository.
-type Repo struct{ q *gen.Queries }
+type Repo struct {
+	pool *pgxpool.Pool // nil on a transaction-bound Repo
+	q    *gen.Queries
+}
 
-func NewRepo(pool *pgxpool.Pool) *Repo { return &Repo{q: gen.New(pool)} }
+func NewRepo(pool *pgxpool.Pool) *Repo { return &Repo{pool: pool, q: gen.New(pool)} }
+
+// InTx runs fn in one transaction on a Repo bound to it: fn's error rolls everything back.
+func (r *Repo) InTx(ctx context.Context, fn func(app.Repository) error) error {
+	if r.pool == nil { // already inside a transaction
+		return fn(r)
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
+	if err := fn(&Repo{q: r.q.WithTx(tx)}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
 
 func user(id uuid.UUID, email, kind string, role pgtype.Text, disabled bool) domain.User {
 	return domain.User{ID: id.String(), Email: email, Kind: domain.Kind(kind), Role: domain.Role(role.String), Disabled: disabled}
@@ -135,4 +155,20 @@ func (r *Repo) CountRequests(ctx context.Context, email, ip string, since time.T
 
 func (r *Repo) RecordRequest(ctx context.Context, email, ip string, now time.Time) error {
 	return r.q.InsertLinkRequest(ctx, gen.InsertLinkRequestParams{Email: email, Ip: ip, CreatedAt: now})
+}
+
+// LockRequests serializes the rest of the transaction against other limit checks, so
+// count-then-record cannot be raced by parallel requests. Released at commit.
+func (r *Repo) LockRequests(ctx context.Context) error { return r.q.LockLinkRequests(ctx) }
+
+// Purge deletes links, sessions and request records that expired before the given times.
+func (r *Repo) Purge(ctx context.Context, linksBefore, sessionsBefore, requestsBefore time.Time) (links, sessions, requests int64, err error) {
+	if links, err = r.q.PurgeLoginLinks(ctx, linksBefore); err != nil {
+		return
+	}
+	if sessions, err = r.q.PurgeSessions(ctx, sessionsBefore); err != nil {
+		return
+	}
+	requests, err = r.q.PurgeLinkRequests(ctx, requestsBefore)
+	return
 }

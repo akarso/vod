@@ -15,3 +15,4 @@ smtp_addr: ""           # host:port przekaźnika; puste = maile tylko w logu (de
 smtp_tls: starttls      # none | starttls | tls
 smtp_from: "VOD <no-reply@vod.example.pl>"   # wymagane przy smtp_addr
 # smtp_user / smtp_password: najlepiej przez VOD_SMTP_USER / VOD_SMTP_PASSWORD
+trusted_proxies: [127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]  # kto może ustawiać X-Real-IP (nginx przed aplikacją)

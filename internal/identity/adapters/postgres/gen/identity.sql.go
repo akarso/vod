@@ -163,6 +163,15 @@ func (q *Queries) InsertShellOrGet(ctx context.Context, arg InsertShellOrGetPara
 	return i, err
 }
 
+const lockLinkRequests = `-- name: LockLinkRequests :exec
+SELECT pg_advisory_xact_lock(hashtext('identity.link_requests'))
+`
+
+func (q *Queries) LockLinkRequests(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockLinkRequests)
+	return err
+}
+
 const promoteToRegistered = `-- name: PromoteToRegistered :exec
 UPDATE users SET kind = 'registered' WHERE id = $1 AND kind = 'shell'
 `
@@ -170,6 +179,42 @@ UPDATE users SET kind = 'registered' WHERE id = $1 AND kind = 'shell'
 func (q *Queries) PromoteToRegistered(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, promoteToRegistered, id)
 	return err
+}
+
+const purgeLinkRequests = `-- name: PurgeLinkRequests :execrows
+DELETE FROM link_requests WHERE created_at < $1
+`
+
+func (q *Queries) PurgeLinkRequests(ctx context.Context, createdAt time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeLinkRequests, createdAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const purgeLoginLinks = `-- name: PurgeLoginLinks :execrows
+DELETE FROM login_links WHERE expires_at < $1 OR used_at < $1
+`
+
+func (q *Queries) PurgeLoginLinks(ctx context.Context, expiresAt time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeLoginLinks, expiresAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const purgeSessions = `-- name: PurgeSessions :execrows
+DELETE FROM sessions WHERE expires_at < $1
+`
+
+func (q *Queries) PurgeSessions(ctx context.Context, expiresAt time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeSessions, expiresAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const sessionUser = `-- name: SessionUser :one

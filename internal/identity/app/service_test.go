@@ -388,16 +388,189 @@ func TestConcurrentConsumeGivesExactlyOneSession(t *testing.T) {
 	}
 }
 
-func TestCloseStopsSendingAndWaits(t *testing.T) {
+func TestRequestAfterCloseIsRefusedNotSilentlyDropped(t *testing.T) {
 	ctx := context.Background()
-	s, m, _ := newSvc(t, nil)
+	pool := testdb.New(t)
+	m := &fakeMailer{}
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
-	s.Close()
+	s.Close(ctx)
+	if err := s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "ip", app.Locale{}); !errors.Is(err, app.ErrUnavailable) {
+		t.Fatalf("err = %v, want ErrUnavailable (the user must be told to retry)", err)
+	}
+	var n int
+	_ = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM login_links) + (SELECT count(*) FROM link_requests)`).Scan(&n)
+	if n != 0 || len(m.all()) != 0 {
+		t.Fatalf("a refused request left %d rows / %d mails behind", n, len(m.all()))
+	}
+}
+
+func TestCloseStopsWaitingAtTheDeadline(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	block := make(chan struct{})
+	s := app.NewService(postgres.NewRepo(pool), blockingMailer{block}, app.Options{BaseURL: "https://x", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
 	if err := s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "ip", app.Locale{}); err != nil {
 		t.Fatal(err)
 	}
+	dctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	s.Close(dctx) // the mail is stuck: Close must give up at the deadline, not wait for SendTimeout
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("Close blocked for %v", time.Since(start))
+	}
+	close(block)
 	s.Wait()
-	if len(m.all()) != 0 {
-		t.Fatal("a closed service must not send")
+}
+
+type blockingMailer struct{ release chan struct{} }
+
+func (b blockingMailer) SendLoginLink(context.Context, string, string, domain.Scope, string) error {
+	<-b.release
+	return nil
+}
+
+func TestTooManyMailsInFlightIsRefused(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	block := make(chan struct{})
+	s := app.NewService(postgres.NewRepo(pool), blockingMailer{block}, app.Options{BaseURL: "https://x", MaxInFlight: 1, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
+	if err := s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "ip1", app.Locale{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "ip2", app.Locale{}); !errors.Is(err, app.ErrUnavailable) {
+		t.Fatalf("second request with the slot taken: %v, want ErrUnavailable", err)
+	}
+	close(block)
+	s.Wait()
+}
+
+func TestManyIPsCannotLockOutAdmin(t *testing.T) {
+	ctx := context.Background()
+	s, m, _ := newSvc(t, nil)
+	_, _, _ = s.CreateAdmin(ctx, "boss@x.pl", domain.RoleAdmin)
+	for i := 0; i < 10; i++ { // 10 attacker addresses x 5 requests = 50, far above any per-address cap
+		ip := "6.6.6." + string(rune('0'+i))
+		for j := 0; j < 5; j++ {
+			_ = s.RequestLink(ctx, "boss@x.pl", domain.ScopeAdmin, ip, app.Locale{})
+		}
+	}
+	s.Wait()
+	before := len(m.all())
+	if err := s.RequestLink(ctx, "boss@x.pl", domain.ScopeAdmin, "7.7.7.7", app.Locale{}); err != nil {
+		t.Fatal(err)
+	}
+	s.Wait()
+	if len(m.all()) != before+1 {
+		t.Fatal("the admin, from their own address, got no link while strangers hammered the e-mail")
+	}
+}
+
+func TestViewerEmailCapStillStopsMailBombing(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	m := &fakeMailer{}
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", ViewerAccounts: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	for i := 0; i < 60; i++ { // different addresses, so neither the pair nor the IP cap bites first
+		_ = s.RequestLink(ctx, "victim@x.pl", domain.ScopeViewer, "9.9.9."+string(rune('A'+i%26))+string(rune('a'+i/26)), app.Locale{})
+	}
+	s.Wait()
+	if n := len(m.all()); n != 20 {
+		t.Fatalf("victim received %d mails, want the per-address cap 20", n)
+	}
+}
+
+func TestParallelRequestsCannotOverrunTheLimit(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	m := &fakeMailer{}
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", ViewerAccounts: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	var wg sync.WaitGroup
+	for i := 0; i < 40; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = s.RequestLink(ctx, "v@x.pl", domain.ScopeViewer, "1.1.1.1", app.Locale{})
+		}()
+	}
+	wg.Wait()
+	s.Wait()
+	var n int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM link_requests`).Scan(&n)
+	if n != 5 || len(m.all()) != 5 {
+		t.Fatalf("recorded %d, mailed %d; the pair limit is 5 and must hold under concurrency", n, len(m.all()))
+	}
+}
+
+func TestDisabledShellUserIsNotPromotedAndLinkStaysUnspent(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	m := &fakeMailer{}
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", ViewerAccounts: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	_, _ = s.EnsureShellUser(ctx, "g@x.pl")
+	_ = s.RequestLink(ctx, "g@x.pl", domain.ScopeViewer, "ip", app.Locale{})
+	s.Wait()
+	_, _ = pool.Exec(ctx, `UPDATE users SET disabled = true WHERE email = 'g@x.pl'`) // disabled after the link was issued
+	if _, _, err := s.ConsumeLink(ctx, tokenOf(t, m.all()[0].link), domain.ScopeViewer); !errors.Is(err, domain.ErrInvalidLink) {
+		t.Fatalf("err = %v", err)
+	}
+	var kind string
+	var sessions int
+	_ = pool.QueryRow(ctx, `SELECT kind FROM users WHERE email = 'g@x.pl'`).Scan(&kind)
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM sessions`).Scan(&sessions)
+	if kind != "shell" || sessions != 0 {
+		t.Fatalf("disabled user was changed: kind=%s sessions=%d", kind, sessions)
+	}
+}
+
+func TestFailureMidSignInRollsEverythingBack(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	m := &fakeMailer{}
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", ViewerAccounts: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	_, _ = s.EnsureShellUser(ctx, "g@x.pl")
+	_ = s.RequestLink(ctx, "g@x.pl", domain.ScopeViewer, "ip", app.Locale{})
+	s.Wait()
+	tok := tokenOf(t, m.all()[0].link)
+	if _, err := pool.Exec(ctx, `ALTER TABLE sessions ADD CONSTRAINT boom CHECK (false)`); err != nil { // the last step fails
+		t.Fatal(err)
+	}
+	if _, _, err := s.ConsumeLink(ctx, tok, domain.ScopeViewer); err == nil {
+		t.Fatal("expected the session insert to fail")
+	}
+	var kind string
+	var used bool
+	_ = pool.QueryRow(ctx, `SELECT kind FROM users WHERE email = 'g@x.pl'`).Scan(&kind)
+	_ = pool.QueryRow(ctx, `SELECT used_at IS NOT NULL FROM login_links`).Scan(&used)
+	if kind != "shell" || used {
+		t.Fatalf("partial sign-in survived: kind=%s link spent=%v", kind, used)
+	}
+	_, _ = pool.Exec(ctx, `ALTER TABLE sessions DROP CONSTRAINT boom`)
+	if _, _, err := s.ConsumeLink(ctx, tok, domain.ScopeViewer); err != nil {
+		t.Fatalf("the link must still work once the database recovers: %v", err)
+	}
+}
+
+func TestPurgeRemovesOnlyOldRows(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	s := app.NewService(postgres.NewRepo(pool), &fakeMailer{}, app.Options{BaseURL: "https://x", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	u, _, _ := s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
+	exec := func(q string, a ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, a...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, fresh := time.Now().Add(-72*time.Hour), time.Now()
+	exec(`INSERT INTO login_links (id, email, token_hash, scope, expires_at, created_at) VALUES (gen_random_uuid(),'a@x.pl','\x01','admin',$1,$1), (gen_random_uuid(),'a@x.pl','\x02','admin',$2,$2)`, old, fresh.Add(time.Hour))
+	exec(`INSERT INTO sessions (token_hash, user_id, scope, created_at, expires_at, last_seen_at) VALUES ('\x03',$1,'admin',$2,$2,$2), ('\x04',$1,'admin',$3,$4,$3)`, u.ID, old, fresh, fresh.Add(time.Hour))
+	exec(`INSERT INTO link_requests (email, ip, created_at) VALUES ('a@x.pl','1',$1), ('a@x.pl','2',$2)`, old, fresh)
+	l, se, r, err := s.Purge(ctx)
+	if err != nil || l != 1 || se != 1 || r != 1 {
+		t.Fatalf("purged links=%d sessions=%d requests=%d err=%v, want 1/1/1", l, se, r, err)
 	}
 }

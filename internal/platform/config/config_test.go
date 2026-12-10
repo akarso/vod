@@ -228,3 +228,26 @@ func TestLoad_IdentityValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_TrustedProxies(t *testing.T) {
+	cfg, err := config.LoadBase("", func(k string) string {
+		return map[string]string{"VOD_TRUSTED_PROXIES": "10.1.0.0/16, 2001:db8::/32"}[k]
+	})
+	if err != nil || len(cfg.TrustedProxies) != 2 || cfg.TrustedProxies[0].String() != "10.1.0.0/16" {
+		t.Fatalf("%+v %v", cfg.TrustedProxies, err)
+	}
+	if def, _ := config.LoadBase("", func(string) string { return "" }); len(def.TrustedProxies) != len(config.DefaultTrustedProxies) {
+		t.Fatalf("default = %v", def.TrustedProxies)
+	}
+	if _, err := config.LoadBase("", func(k string) string { return map[string]string{"VOD_TRUSTED_PROXIES": "10.0.0.1"}[k] }); err == nil {
+		t.Fatal("a bare address without a prefix length must be rejected")
+	}
+}
+
+func TestConfig_IsHTTPS(t *testing.T) {
+	for base, want := range map[string]bool{"https://a.pl": true, "HTTPS://a.pl": true, "http://a.pl": false} {
+		if got := (config.Config{BaseURL: base}).IsHTTPS(); got != want {
+			t.Errorf("%s = %v", base, got)
+		}
+	}
+}

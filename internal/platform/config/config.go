@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -36,6 +37,22 @@ type Config struct {
 	SMTPPassword   string `yaml:"smtp_password"`
 	SMTPFrom       string `yaml:"smtp_from"` // required with smtp_addr
 	SMTPTLS        string `yaml:"smtp_tls"`  // none | starttls | tls
+
+	// TrustedProxies are the peers whose X-Real-IP is believed (the reverse proxy in front).
+	TrustedProxies []netip.Prefix `yaml:"trusted_proxies"`
+}
+
+// DefaultTrustedProxies: loopback and private ranges (nginx on the host or in a compose network).
+var DefaultTrustedProxies = []netip.Prefix{
+	netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("fc00::/7"),
+}
+
+// IsHTTPS reports whether base_url is an https origin (the scheme is case-insensitive).
+func (c Config) IsHTTPS() bool {
+	u, err := url.Parse(c.BaseURL)
+	return err == nil && strings.EqualFold(u.Scheme, "https")
 }
 
 // LoadBase loads configuration without requiring a database (theme tools, version).
@@ -48,6 +65,7 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		LogLevel:        "info",
 		SMTPTLS:         "starttls",
 		ShutdownTimeout: 30 * time.Second,
+		TrustedProxies:  DefaultTrustedProxies,
 	}
 	if path != "" {
 		b, err := os.ReadFile(path)
@@ -78,6 +96,16 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	set(&cfg.SMTPPassword, "VOD_SMTP_PASSWORD")
 	set(&cfg.SMTPFrom, "VOD_SMTP_FROM")
 	set(&cfg.SMTPTLS, "VOD_SMTP_TLS")
+	if v := getenv("VOD_TRUSTED_PROXIES"); v != "" {
+		cfg.TrustedProxies = nil
+		for _, part := range strings.Split(v, ",") {
+			p, err := netip.ParsePrefix(strings.TrimSpace(part))
+			if err != nil {
+				return Config{}, fmt.Errorf("config: VOD_TRUSTED_PROXIES: %w (want a comma-separated list of CIDRs)", err)
+			}
+			cfg.TrustedProxies = append(cfg.TrustedProxies, p)
+		}
+	}
 	if v := getenv("VOD_VIEWER_ACCOUNTS"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {

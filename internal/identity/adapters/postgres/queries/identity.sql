@@ -47,3 +47,15 @@ SELECT count(*) FILTER (WHERE email = $1) AS by_email,
        count(*) FILTER (WHERE ip = $2) AS by_ip,
        count(*) FILTER (WHERE email = $1 AND ip = $2) AS by_pair
 FROM link_requests WHERE created_at > $3 AND (email = $1 OR ip = $2);
+
+-- name: LockLinkRequests :exec
+SELECT pg_advisory_xact_lock(hashtext('identity.link_requests'));
+
+-- name: PurgeLoginLinks :execrows
+DELETE FROM login_links WHERE expires_at < $1 OR used_at < $1;
+
+-- name: PurgeSessions :execrows
+DELETE FROM sessions WHERE expires_at < $1;
+
+-- name: PurgeLinkRequests :execrows
+DELETE FROM link_requests WHERE created_at < $1;

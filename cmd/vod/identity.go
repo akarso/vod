@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -107,8 +106,8 @@ func runAdminCreate(e env) error {
 // smtpCheck is the doctor's view of the mail setup.
 func smtpCheck(cfg config.Config) doctor.Check {
 	if cfg.SMTPAddr == "" {
-		if strings.HasPrefix(cfg.BaseURL, "https://") {
-			return doctor.Check{Name: "smtp", Detail: "smtp_addr is not set but base_url is https: sign-in links would be written to the log"}
+		if !isLocalBaseURL(cfg.BaseURL) {
+			return doctor.Check{Name: "smtp", Detail: "smtp_addr is not set and base_url is not localhost: sign-in links would be written to the log"}
 		}
 		return doctor.Check{Name: "smtp", OK: true, Detail: "info: smtp_addr not set, mails are only logged (development)"}
 	}
@@ -118,4 +117,23 @@ func smtpCheck(cfg config.Config) doctor.Check {
 	}
 	_ = c.Close()
 	return doctor.Check{Name: "smtp", OK: true, Detail: fmt.Sprintf("%s reachable (tls=%s)", cfg.SMTPAddr, cfg.SMTPTLS)}
+}
+
+// purgeIdentity deletes expired sign-in links, sessions and request records every hour.
+func purgeIdentity(ctx context.Context, svc *identityapp.Service, log *slog.Logger) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		l, s, r, err := svc.Purge(ctx)
+		if err != nil && ctx.Err() == nil {
+			log.Error("identity purge", "error", err)
+		} else if l+s+r > 0 {
+			log.Info("identity purge", "links", l, "sessions", s, "requests", r)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }

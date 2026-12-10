@@ -27,7 +27,15 @@ type Repository interface {
 	DeleteSession(ctx context.Context, hash []byte) error
 	CountRequests(ctx context.Context, email, ip string, since time.Time) (byEmail, byIP, byPair int, err error)
 	RecordRequest(ctx context.Context, email, ip string, now time.Time) error
+	LockRequests(ctx context.Context) error
+	Purge(ctx context.Context, linksBefore, sessionsBefore, requestsBefore time.Time) (links, sessions, requests int64, err error)
+	// InTx runs fn in one database transaction; an error from fn rolls it back.
+	InTx(ctx context.Context, fn func(Repository) error) error
 }
+
+// ErrUnavailable means the service cannot take the request right now (shutting down or
+// too many mails in flight); the caller should answer 503 and the user may retry.
+var ErrUnavailable = errors.New("identity: temporarily unavailable")
 
 // Mailer sends the login e-mail. Composition supplies the implementation (theme + SMTP).
 type Mailer interface {
@@ -51,10 +59,11 @@ type Options struct {
 	AdminSessionTTL time.Duration // 8h
 	ViewerSessTTL   time.Duration // 30d
 	MaxPerPair      int           // 5 per RateWindow, for one e-mail from one IP
-	MaxPerEmail     int           // 20 per RateWindow, for one e-mail from anywhere
+	MaxPerEmail     int           // 20 per RateWindow, for one viewer e-mail from anywhere (not applied to admin sign-in, so strangers cannot lock an admin out)
 	MaxPerIP        int           // 20 per RateWindow, for one IP
 	RateWindow      time.Duration // 1h
-	SendTimeout     time.Duration // 15s
+	SendTimeout     time.Duration // 8s (below Docker's default 10s stop grace)
+	MaxInFlight     int           // 32 mails being sent at once
 }
 
 // Service is the identity module's application service.
@@ -65,6 +74,7 @@ type Service struct {
 	mu     sync.Mutex // guards closed and wg.Add against Close
 	closed bool
 	wg     sync.WaitGroup
+	slots  chan struct{}
 }
 
 func NewService(r Repository, m Mailer, o Options) *Service {
@@ -83,7 +93,7 @@ func NewService(r Repository, m Mailer, o Options) *Service {
 	def(&o.AdminSessionTTL, 8*time.Hour)
 	def(&o.ViewerSessTTL, 30*24*time.Hour)
 	def(&o.RateWindow, time.Hour)
-	def(&o.SendTimeout, 15*time.Second)
+	def(&o.SendTimeout, 8*time.Second)
 	if o.MaxPerPair == 0 {
 		o.MaxPerPair = 5
 	}
@@ -93,33 +103,62 @@ func NewService(r Repository, m Mailer, o Options) *Service {
 	if o.MaxPerIP == 0 {
 		o.MaxPerIP = 20
 	}
-	return &Service{repo: r, mailer: m, o: o}
+	if o.MaxInFlight == 0 {
+		o.MaxInFlight = 32
+	}
+	return &Service{repo: r, mailer: m, o: o, slots: make(chan struct{}, o.MaxInFlight)}
 }
 
 // Wait blocks until background mails are sent or timed out (tests).
 func (s *Service) Wait() { s.wg.Wait() }
 
-// Close stops sending new mails and waits for the ones in flight (graceful shutdown).
-// Requests that arrive afterwards are answered as usual but send nothing.
-func (s *Service) Close() {
+// Close stops accepting link requests and waits for the mails in flight, at most until ctx
+// ends (graceful shutdown; keep the deadline below the orchestrator's stop grace period).
+func (s *Service) Close(ctx context.Context) {
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
-	s.wg.Wait()
+	done := make(chan struct{})
+	go func() { s.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		s.o.Log.Warn("identity: shutdown deadline hit with sign-in mails still being sent")
+	}
 }
 
-// goSend runs fn in the background unless the service is closing.
-func (s *Service) goSend(fn func()) {
+func (s *Service) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+// goSend runs fn in the background. It reports false, without running fn, when the service
+// is closing or too many mails are already in flight.
+func (s *Service) goSend(fn func()) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return
+		return false
+	}
+	select {
+	case s.slots <- struct{}{}:
+	default:
+		return false
 	}
 	s.wg.Add(1)
 	go func() {
-		defer s.wg.Done()
+		defer func() { <-s.slots; s.wg.Done() }()
 		fn()
 	}()
+	return true
+}
+
+// Purge deletes expired links and sessions (kept a day for forensics) and old request
+// records. Run it periodically from the worker.
+func (s *Service) Purge(ctx context.Context) (links, sessions, requests int64, err error) {
+	now := s.o.Clock()
+	return s.repo.Purge(ctx, now.Add(-24*time.Hour), now.Add(-24*time.Hour), now.Add(-2*s.o.RateWindow))
 }
 
 // VerifyPath is the URL path of the page the e-mailed link points to.
@@ -138,18 +177,12 @@ func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain
 	if err != nil {
 		return err
 	}
+	if s.isClosed() {
+		return ErrUnavailable
+	}
 	now := s.o.Clock()
-	// Requests over a limit are neither served nor recorded: an attacker cannot extend a
-	// lock-out by hammering, and the table does not grow without bound.
-	byEmail, byIP, byPair, err := s.repo.CountRequests(ctx, email, ip, now.Add(-s.o.RateWindow))
-	if err != nil {
-		return err
-	}
-	if byPair >= s.o.MaxPerPair || byEmail >= s.o.MaxPerEmail || byIP >= s.o.MaxPerIP {
-		s.o.Log.Warn("login link rate limited", "scope", scope, "by_pair", byPair, "by_email", byEmail, "by_ip", byIP)
-		return nil
-	}
-	if err := s.repo.RecordRequest(ctx, email, ip, now); err != nil {
+	allowed, err := s.allow(ctx, email, scope, ip, now)
+	if err != nil || !allowed {
 		return err
 	}
 	ok, err := s.eligible(ctx, email, scope)
@@ -161,14 +194,42 @@ func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain
 		return err
 	}
 	link := s.o.BaseURL + loc.PathPrefix + VerifyPath(scope) + "?token=" + token
-	s.goSend(func() {
+	if !s.goSend(func() {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.o.SendTimeout)
 		defer cancel()
 		if err := s.mailer.SendLoginLink(sctx, email, link, scope, loc.Code); err != nil {
 			s.o.Log.Error("send login link", "scope", scope, "error", err)
 		}
-	})
+	}) {
+		return ErrUnavailable // the link row stays unused and expires; the user can retry
+	}
 	return nil
+}
+
+// allow checks the rate limits and records the request, atomically: a lock held to the end
+// of the transaction makes parallel requests see each other. Requests over a limit are not
+// recorded, so hammering neither extends a lock-out nor grows the table. The per-address
+// cap is skipped for admin sign-in: only IP and e-mail+IP limits apply there, so a
+// stranger rotating addresses cannot use up the real admin's allowance.
+func (s *Service) allow(ctx context.Context, email string, scope domain.Scope, ip string, now time.Time) (bool, error) {
+	allowed := false
+	err := s.repo.InTx(ctx, func(tx Repository) error {
+		if err := tx.LockRequests(ctx); err != nil {
+			return err
+		}
+		byEmail, byIP, byPair, err := tx.CountRequests(ctx, email, ip, now.Add(-s.o.RateWindow))
+		if err != nil {
+			return err
+		}
+		overEmail := scope == domain.ScopeViewer && byEmail >= s.o.MaxPerEmail
+		if byPair >= s.o.MaxPerPair || overEmail || byIP >= s.o.MaxPerIP {
+			s.o.Log.Warn("login link rate limited", "scope", scope, "by_pair", byPair, "by_email", byEmail, "by_ip", byIP)
+			return nil
+		}
+		allowed = true
+		return tx.RecordRequest(ctx, email, ip, now)
+	})
+	return allowed && err == nil, err
 }
 
 // eligible decides whether a link may be issued to email for scope. It never creates an
@@ -192,38 +253,45 @@ func (s *Service) eligible(ctx context.Context, email string, scope domain.Scope
 }
 
 // ConsumeLink exchanges a one-time link token for a session token. A token of the other
-// scope, an unknown, used or expired one all give domain.ErrInvalidLink.
+// scope, an unknown, used or expired one, or one whose account is disabled or lost its
+// rights all give domain.ErrInvalidLink. Everything happens in one transaction: a failure
+// midway leaves the link unspent and the account untouched.
 func (s *Service) ConsumeLink(ctx context.Context, token string, scope domain.Scope) (sessionToken string, user domain.User, err error) {
 	now := s.o.Clock()
-	email, err := s.repo.ConsumeLink(ctx, domain.HashToken(token), scope, now)
-	if err != nil {
-		return "", domain.User{}, err
-	}
-	if scope == domain.ScopeViewer {
-		// Using the link proves the address: create the account or turn a shell into a registered one.
-		if user, err = s.repo.EnsureUser(ctx, email, domain.KindRegistered); err != nil {
-			return "", domain.User{}, err
-		}
-		if err := s.repo.PromoteToRegistered(ctx, user.ID); err != nil {
-			return "", domain.User{}, err
-		}
-		user.Kind = domain.KindRegistered
-	} else if user, err = s.repo.UserByEmail(ctx, email); err != nil {
-		return "", domain.User{}, domain.ErrInvalidLink
-	}
-	if user.Disabled || (scope == domain.ScopeAdmin && !user.IsAdmin()) {
-		return "", domain.User{}, domain.ErrInvalidLink // rights were revoked after the link was issued
-	}
 	ttl := s.o.ViewerSessTTL
 	if scope == domain.ScopeAdmin {
 		ttl = s.o.AdminSessionTTL
 	}
 	sessionToken, shash := domain.NewToken()
-	if err := s.repo.InsertSession(ctx, shash, user.ID, scope, now, now.Add(ttl)); err != nil {
+	err = s.repo.InTx(ctx, func(tx Repository) error {
+		email, err := tx.ConsumeLink(ctx, domain.HashToken(token), scope, now)
+		if err != nil {
+			return err
+		}
+		if scope == domain.ScopeViewer {
+			// Using the link proves the address: create the account (or find the shell).
+			if user, err = tx.EnsureUser(ctx, email, domain.KindRegistered); err != nil {
+				return err
+			}
+		} else if user, err = tx.UserByEmail(ctx, email); err != nil {
+			return domain.ErrInvalidLink
+		}
+		if user.Disabled || (scope == domain.ScopeAdmin && !user.IsAdmin()) {
+			return domain.ErrInvalidLink // rights were revoked after the link was issued
+		}
+		if scope == domain.ScopeViewer && user.Kind != domain.KindRegistered {
+			if err := tx.PromoteToRegistered(ctx, user.ID); err != nil {
+				return err
+			}
+			user.Kind = domain.KindRegistered
+		}
+		if err := tx.InsertSession(ctx, shash, user.ID, scope, now, now.Add(ttl)); err != nil {
+			return err
+		}
+		return tx.TouchLastLogin(ctx, user.ID, now)
+	})
+	if err != nil {
 		return "", domain.User{}, err
-	}
-	if err := s.repo.TouchLastLogin(ctx, user.ID, now); err != nil {
-		s.o.Log.Warn("touch last login", "error", err)
 	}
 	return sessionToken, user, nil
 }

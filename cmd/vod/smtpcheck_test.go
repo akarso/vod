@@ -9,11 +9,11 @@ import (
 )
 
 func TestSMTPCheck(t *testing.T) {
-	if c := smtpCheck(config.Config{}); !c.OK || !strings.Contains(c.Detail, "info:") {
+	if c := smtpCheck(config.Config{BaseURL: "http://localhost:8080"}); !c.OK || !strings.Contains(c.Detail, "info:") {
 		t.Fatalf("unset: %+v", c)
 	}
-	if c := smtpCheck(config.Config{BaseURL: "https://vod.example.pl"}); c.OK {
-		t.Fatalf("https without smtp must fail the check: %+v", c)
+	if c := smtpCheck(config.Config{BaseURL: "http://staging.example.pl"}); c.OK {
+		t.Fatalf("a non-localhost base_url without smtp must fail the check: %+v", c)
 	}
 	srv := smtptest.Start(t)
 	if c := smtpCheck(config.Config{SMTPAddr: srv.Addr(), SMTPTLS: "none"}); !c.OK {
