@@ -84,6 +84,18 @@ func (r *Repo) ListCollections(ctx context.Context) ([]domain.Collection, error)
 	return out, nil
 }
 
+func (r *Repo) ListSitemap(ctx context.Context) ([]domain.SitemapTitle, error) {
+	rows, err := r.q.ListSitemapTitles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.SitemapTitle, len(rows))
+	for i, x := range rows {
+		out[i] = domain.SitemapTitle{Slug: x.Slug, Locales: x.Locales}
+	}
+	return out, nil
+}
+
 func (r *Repo) collectionNames(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]map[string]string, error) {
 	rows, err := r.q.CollectionTranslations(ctx, ids)
 	if err != nil {

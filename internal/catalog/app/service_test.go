@@ -42,6 +42,18 @@ func (f fakeRepo) ListCollections(context.Context) ([]domain.Collection, error) 
 	return f.collections, nil
 }
 
+func (f fakeRepo) ListSitemap(context.Context) ([]domain.SitemapTitle, error) {
+	var out []domain.SitemapTitle
+	for _, t := range f.titles {
+		st := domain.SitemapTitle{Slug: t.Slug}
+		for l := range t.Translations {
+			st.Locales = append(st.Locales, l)
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
 func TestService_UnknownCollectionIsNotFound(t *testing.T) {
 	s := app.NewService(fakeRepo{collections: []domain.Collection{{Slug: "dramat"}}})
 	if _, _, err := s.Titles(context.Background(), "nope"); !errors.Is(err, domain.ErrNotFound) {
@@ -60,5 +72,13 @@ func TestService_TitleNotFound(t *testing.T) {
 	s := app.NewService(fakeRepo{})
 	if _, err := s.Title(context.Background(), "x"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestService_Sitemap(t *testing.T) {
+	s := app.NewService(fakeRepo{titles: []domain.Title{{Slug: "a", Translations: map[string]domain.Translation{"pl": {Name: "A"}}}}})
+	got, err := s.Sitemap(context.Background())
+	if err != nil || len(got) != 1 || got[0].Slug != "a" || len(got[0].Locales) != 1 {
+		t.Fatalf("got %+v err=%v", got, err)
 	}
 }

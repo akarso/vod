@@ -13,6 +13,8 @@ type Repository interface {
 	GetPublished(ctx context.Context, slug string) (domain.Title, error)
 	// ListCollections returns collections that contain at least one published title.
 	ListCollections(ctx context.Context) ([]domain.Collection, error)
+	// ListSitemap returns slugs and translated locales of published titles, nothing else.
+	ListSitemap(ctx context.Context) ([]domain.SitemapTitle, error)
 }
 
 // Service is the public catalog.
@@ -52,4 +54,9 @@ func (s *Service) Title(ctx context.Context, slug string) (domain.Title, error) 
 // Collections lists collections that have published titles.
 func (s *Service) Collections(ctx context.Context) ([]domain.Collection, error) {
 	return s.repo.ListCollections(ctx)
+}
+
+// Sitemap lists published titles in the cheapest form (no images, credits or texts).
+func (s *Service) Sitemap(ctx context.Context) ([]domain.SitemapTitle, error) {
+	return s.repo.ListSitemap(ctx)
 }

@@ -1,7 +1,12 @@
 // Package domain holds the catalog's pure types (stdlib only).
 package domain
 
-import "errors"
+import (
+	"errors"
+	"path"
+	"regexp"
+	"strings"
+)
 
 // ErrNotFound is returned when a title or collection does not exist or is not published.
 var ErrNotFound = errors.New("catalog: not found")
@@ -54,4 +59,21 @@ func (t Title) Text(locale, def string) Translation {
 		return tr
 	}
 	return t.Translations[def]
+}
+
+var slugRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// ValidSlug reports whether s is a well-formed slug (the same rule as the database CHECK).
+func ValidSlug(s string) bool { return slugRe.MatchString(s) }
+
+var imageExts = map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".gif": true, ".avif": true}
+
+// ImageExt reports whether name has the extension of a servable image type
+// (keep in step with deploy/nginx/vod.conf).
+func ImageExt(name string) bool { return imageExts[strings.ToLower(path.Ext(name))] }
+
+// SitemapTitle is what the sitemap needs of a published title: no heavy data.
+type SitemapTitle struct {
+	Slug    string
+	Locales []string // locales that have a real translation
 }

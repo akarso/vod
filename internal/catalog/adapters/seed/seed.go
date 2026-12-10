@@ -7,12 +7,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
-	"regexp"
 	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/akarso/vod/internal/catalog/domain"
 )
 
 type Translation struct {
@@ -62,13 +62,6 @@ type Options struct {
 	MediaDir      string   // image files must exist below it; required when any title has images
 }
 
-var imageExts = map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".gif": true, ".avif": true}
-
-// ImageExt reports whether name has an extension of a servable image type.
-func ImageExt(name string) bool { return imageExts[strings.ToLower(path.Ext(name))] }
-
-var slugRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-
 // Parse reads and validates a seed document. It rejects unknown keys.
 func Parse(r io.Reader, o Options) (Doc, error) {
 	var d Doc
@@ -93,7 +86,7 @@ func (d Doc) validate(o Options) error {
 	}
 	contributors := map[string]bool{}
 	for _, c := range d.Contributors {
-		if !slugRe.MatchString(c.Slug) {
+		if !domain.ValidSlug(c.Slug) {
 			bad("contributor slug %q is invalid", c.Slug)
 		}
 		if c.Name == "" {
@@ -106,7 +99,7 @@ func (d Doc) validate(o Options) error {
 	}
 	collections := map[string]bool{}
 	for _, c := range d.Collections {
-		if !slugRe.MatchString(c.Slug) {
+		if !domain.ValidSlug(c.Slug) {
 			bad("collection slug %q is invalid", c.Slug)
 		}
 		if collections[c.Slug] {
@@ -126,7 +119,7 @@ func (d Doc) validate(o Options) error {
 	var root *os.Root
 	titles := map[string]bool{}
 	for _, t := range d.Titles {
-		if !slugRe.MatchString(t.Slug) {
+		if !domain.ValidSlug(t.Slug) {
 			bad("title slug %q is invalid", t.Slug)
 		}
 		if titles[t.Slug] {
@@ -176,7 +169,7 @@ func (d Doc) validate(o Options) error {
 				bad("title %q: invalid image path %q", t.Slug, img)
 				continue
 			}
-			if !ImageExt(img) {
+			if !domain.ImageExt(img) {
 				bad("title %q: image %q is not a servable image type (jpg, jpeg, png, webp, gif, avif)", t.Slug, img)
 				continue
 			}
@@ -214,6 +207,9 @@ func noSymlinks(root *os.Root, name string) error {
 		}
 		if st.Mode()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("%s is a symlink (not allowed)", p)
+		}
+		if i == len(parts)-1 && !st.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", p)
 		}
 	}
 	return nil

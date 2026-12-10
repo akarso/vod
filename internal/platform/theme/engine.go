@@ -177,17 +177,26 @@ type PageMeta struct {
 	OGImage     string   // media path or "" (made absolute)
 	Route       string   // route name for Path
 	Args        []string // route arguments (the same in every locale)
+	// Locales lists the locales that have real content for this page (nil = all of the theme's).
+	// A page served in a locale outside the list is a fallback: its canonical URL is the
+	// CanonicalLocale one and it is not announced in hreflang.
+	Locales         []string
+	CanonicalLocale string // "" = the page's own locale
 }
 
 // Base builds the common view-model fields, including hreflang alternates.
 func (e *Engine) Base(locale, siteName string, m PageMeta) (Base, error) {
-	own, err := e.Path(locale, m.Route, m.Args...)
+	canonLoc := m.CanonicalLocale
+	if canonLoc == "" {
+		canonLoc = locale
+	}
+	canon, err := e.Path(canonLoc, m.Route, m.Args...)
 	if err != nil {
 		return Base{}, err
 	}
 	def, _ := e.Path(e.defaultLoc, m.Route, m.Args...)
 	b := Base{SiteName: siteName, Locale: locale, Title: m.Title, Description: m.Description,
-		Canonical: e.Abs(own), OGType: m.OGType, XDefault: e.Abs(def)}
+		Canonical: e.Abs(canon), OGType: m.OGType, XDefault: e.Abs(def)}
 	if b.OGType == "" {
 		b.OGType = "website"
 	}
@@ -195,11 +204,14 @@ func (e *Engine) Base(locale, siteName string, m PageMeta) (Base, error) {
 		b.OGImage = e.Abs(e.Media(m.OGImage))
 	}
 	for _, l := range e.manifest.Locales {
-		if l == locale {
-			continue
-		}
 		p, _ := e.Path(l, m.Route, m.Args...)
-		b.AltLocales = append(b.AltLocales, LocaleLink{Locale: l, Name: e.bundle.T(l, "locale.name"), URL: p, AbsURL: e.Abs(p)})
+		link := LocaleLink{Locale: l, Name: e.bundle.T(l, "locale.name"), URL: p, AbsURL: e.Abs(p)}
+		if l != locale {
+			b.AltLocales = append(b.AltLocales, link)
+		}
+		if m.Locales == nil || slices.Contains(m.Locales, l) {
+			b.Hreflang = append(b.Hreflang, link)
+		}
 	}
 	return b, nil
 }
@@ -213,7 +225,7 @@ func (e *Engine) HomeVM(locale, siteName string) HomeVM {
 // NotFoundVM builds the 404 page view-model.
 func (e *Engine) NotFoundVM(locale, siteName string) NotFoundVM {
 	b, _ := e.Base(locale, siteName, PageMeta{Title: e.bundle.T(locale, "notfound.title"), Route: "home"})
-	b.Canonical = "" // an error page has no canonical URL
+	b.Canonical, b.XDefault, b.Hreflang = "", "", nil // an error page is not a canonical document
 	return NotFoundVM{Base: b}
 }
 

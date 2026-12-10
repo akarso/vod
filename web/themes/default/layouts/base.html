@@ -9,9 +9,8 @@
   {{- end }}
   {{- if .Canonical }}
   <link rel="canonical" href="{{ .Canonical }}">
-  <link rel="alternate" hreflang="{{ .Locale }}" href="{{ .Canonical }}">
   {{- end }}
-  {{- range .AltLocales }}
+  {{- range .Hreflang }}
   <link rel="alternate" hreflang="{{ .Locale }}" href="{{ .AbsURL }}">
   {{- end }}
   {{- if .XDefault }}

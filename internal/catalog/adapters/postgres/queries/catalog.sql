@@ -74,3 +74,8 @@ INSERT INTO collection_translations (collection_id, locale, name) VALUES ($1, $2
 DELETE FROM collection_titles WHERE collection_id = $1;
 -- name: InsertCollectionTitle :exec
 INSERT INTO collection_titles (collection_id, title_id, position) VALUES ($1, $2, $3);
+
+-- name: ListSitemapTitles :many
+SELECT t.slug, COALESCE(array_agg(tt.locale ORDER BY tt.locale) FILTER (WHERE tt.name <> ''), '{}')::text[] AS locales
+FROM titles t LEFT JOIN title_translations tt ON tt.title_id = t.id
+WHERE t.published GROUP BY t.id, t.slug ORDER BY t.slug;

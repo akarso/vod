@@ -127,3 +127,11 @@ func TestParse_SymlinkInsideMediaDirRejected(t *testing.T) {
 		t.Fatalf("err = %v, want symlink error (nginx would refuse it)", err)
 	}
 }
+
+func TestParse_DirectoryNamedLikeImageRejected(t *testing.T) {
+	m := media(t, "dir.jpg/inner.txt")
+	src := strings.Replace(valid, "posters/wesele.jpg]", "dir.jpg]", 1)
+	if _, err := seed.Parse(strings.NewReader(src), opts(m)); err == nil || !strings.Contains(err.Error(), "regular file") {
+		t.Fatalf("err = %v", err)
+	}
+}

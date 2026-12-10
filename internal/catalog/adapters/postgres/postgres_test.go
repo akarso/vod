@@ -141,3 +141,21 @@ func TestImportIsAtomic(t *testing.T) {
 		t.Fatalf("failed import left data: %+v err=%v", titles, err)
 	}
 }
+
+func TestListSitemap(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	if err := postgres.Import(ctx, pool, parse(t, doc)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := postgres.NewRepo(pool).ListSitemap(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Slug != "lalka" || got[1].Slug != "wesele" {
+		t.Fatalf("published only, by slug: %+v", got)
+	}
+	if len(got[0].Locales) != 1 || got[0].Locales[0] != "pl" || len(got[1].Locales) != 2 {
+		t.Fatalf("locales: %+v", got)
+	}
+}

@@ -319,6 +319,37 @@ func (q *Queries) ListPublishedTitlesByCollection(ctx context.Context, slug stri
 	return items, nil
 }
 
+const listSitemapTitles = `-- name: ListSitemapTitles :many
+SELECT t.slug, COALESCE(array_agg(tt.locale ORDER BY tt.locale) FILTER (WHERE tt.name <> ''), '{}')::text[] AS locales
+FROM titles t LEFT JOIN title_translations tt ON tt.title_id = t.id
+WHERE t.published GROUP BY t.id, t.slug ORDER BY t.slug
+`
+
+type ListSitemapTitlesRow struct {
+	Slug    string
+	Locales []string
+}
+
+func (q *Queries) ListSitemapTitles(ctx context.Context) ([]ListSitemapTitlesRow, error) {
+	rows, err := q.db.Query(ctx, listSitemapTitles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSitemapTitlesRow
+	for rows.Next() {
+		var i ListSitemapTitlesRow
+		if err := rows.Scan(&i.Slug, &i.Locales); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const titleCollections = `-- name: TitleCollections :many
 SELECT ct.title_id, c.id AS collection_id, c.slug FROM collection_titles ct
 JOIN collections c ON c.id = ct.collection_id

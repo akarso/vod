@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/akarso/vod/internal/catalog/adapters/postgres"
 	"github.com/akarso/vod/internal/catalog/adapters/seed"
@@ -52,6 +54,12 @@ titles:
 
 func setup(t *testing.T) (http.Handler, string) {
 	t.Helper()
+	h, media, _ := setupWith(t, -1, 0)
+	return h, media
+}
+
+func setupWith(t *testing.T, ttl time.Duration, maxURLs int) (http.Handler, string, *pgxpool.Pool) {
+	t.Helper()
 	pool := testdb.New(t)
 	media := t.TempDir()
 	if err := os.WriteFile(filepath.Join(media, "wesele.jpg"), []byte("JPEG"), 0o644); err != nil {
@@ -78,11 +86,11 @@ func setup(t *testing.T) (http.Handler, string) {
 	r := chi.NewRouter()
 	if err := web.Mount(r, web.Deps{
 		Svc: app.NewService(postgres.NewRepo(pool)), Engine: get, SiteName: "VOD", MediaDir: media, Log: log,
-		NotFound: theme.NotFoundHandler(get, "VOD", log, false),
+		NotFound: theme.NotFoundHandler(get, "VOD", log, false), SitemapTTL: ttl, MaxSitemapURLs: maxURLs,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return r, media
+	return r, media, pool
 }
 
 func get(h http.Handler, path string) *httptest.ResponseRecorder {
@@ -250,5 +258,50 @@ func TestMediaServesOnlyImagesWithNosniff(t *testing.T) {
 	}
 	if rec := get(h, "/media/wesele.jpg"); rec.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Errorf("missing nosniff: %v", rec.Header())
+	}
+}
+
+func TestFallbackLanguagePageIsNotAnnouncedAsTranslation(t *testing.T) {
+	h, _ := setup(t)
+	body := get(h, "/en/catalog/lalka").Body.String() // lalka has no EN translation
+	if !strings.Contains(body, `<link rel="canonical" href="https://vod.example.pl/catalog/lalka">`) {
+		t.Errorf("fallback page must canonicalize to the PL URL:\n%s", body)
+	}
+	if strings.Contains(body, `hreflang="en"`) {
+		t.Errorf("fallback page must not be announced as an EN version:\n%s", body)
+	}
+	if !strings.Contains(body, `hreflang="pl" href="https://vod.example.pl/catalog/lalka"`) {
+		t.Errorf("PL version must still be announced")
+	}
+	// a fully translated title announces both languages
+	w := get(h, "/catalog/wesele").Body.String()
+	if !strings.Contains(w, `hreflang="en" href="https://vod.example.pl/en/catalog/wesele"`) {
+		t.Errorf("translated title must announce EN:\n%s", w)
+	}
+}
+
+func TestSitemapOmitsUntranslatedLocales(t *testing.T) {
+	h, _ := setup(t)
+	sm := get(h, "/sitemap.xml").Body.String()
+	if strings.Contains(sm, "/en/catalog/lalka") {
+		t.Error("untranslated EN URL in sitemap")
+	}
+	if !strings.Contains(sm, "<loc>https://vod.example.pl/catalog/lalka</loc>") || !strings.Contains(sm, "<loc>https://vod.example.pl/en/catalog/wesele</loc>") {
+		t.Errorf("expected URLs missing:\n%s", sm)
+	}
+}
+
+func TestSitemapIsCachedAndBounded(t *testing.T) {
+	h, _, pool := setupWith(t, time.Hour, 0)
+	first := get(h, "/sitemap.xml").Body.String()
+	if _, err := pool.Exec(context.Background(), `UPDATE titles SET published = false WHERE slug = 'lalka'`); err != nil {
+		t.Fatal(err)
+	}
+	if again := get(h, "/sitemap.xml").Body.String(); again != first || !strings.Contains(again, "/catalog/lalka") {
+		t.Fatal("second request within the TTL must be served from cache")
+	}
+	h2, _, _ := setupWith(t, -1, 3)
+	if n := strings.Count(get(h2, "/sitemap.xml").Body.String(), "<url>"); n != 3 {
+		t.Fatalf("limit 3 -> %d urls", n)
 	}
 }

@@ -16,12 +16,13 @@ type Base struct {
 	SiteName    string
 	Locale      string
 	Title       string
-	Description string // meta description; empty = omitted
-	Canonical   string // absolute URL of this page
-	OGType      string // "website" or "video.movie" etc.
-	OGImage     string // absolute URL; empty = omitted
-	XDefault    string // absolute URL for hreflang x-default
-	AltLocales  []LocaleLink
+	Description string       // meta description; empty = omitted
+	Canonical   string       // absolute URL of this page
+	OGType      string       // "website" or "video.movie" etc.
+	OGImage     string       // absolute URL; empty = omitted
+	XDefault    string       // absolute URL for hreflang x-default
+	AltLocales  []LocaleLink // language switcher: the same page in the other locales
+	Hreflang    []LocaleLink // <link rel=alternate hreflang>: only locales with real content, including this one
 }
 
 // HomeVM is the view-model of pages/home.html.

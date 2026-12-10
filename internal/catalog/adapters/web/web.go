@@ -10,14 +10,15 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
-	"github.com/akarso/vod/internal/catalog/adapters/seed"
 	"github.com/akarso/vod/internal/catalog/app"
 	"github.com/akarso/vod/internal/catalog/domain"
 	"github.com/akarso/vod/internal/platform/theme"
@@ -32,26 +33,47 @@ type Deps struct {
 	NotFound http.Handler
 	Log      *slog.Logger
 	Debug    bool
+
+	SitemapTTL     time.Duration // 0 = 60s, negative = no cache
+	MaxSitemapURLs int           // 0 = 50000 (the sitemap protocol limit)
 }
 
-type handler struct{ Deps }
+type handler struct {
+	Deps
+	sm *sitemapCache
+}
+
+type sitemapCache struct {
+	mu      sync.Mutex
+	body    []byte
+	expires time.Time
+}
 
 // Mount registers the catalog routes for every locale of the theme.
 func Mount(r chi.Router, d Deps) error {
-	h := handler{d}
+	h := handler{Deps: d, sm: &sitemapCache{}}
 	e, err := d.Engine()
 	if err != nil {
 		return fmt.Errorf("catalog routes: %w", err)
 	}
 	for _, loc := range e.Locales() {
-		catalog, _ := e.Path(loc, "catalog")
+		catalog, err := e.Path(loc, "catalog")
+		if err != nil {
+			return fmt.Errorf("catalog routes: %w", err)
+		}
+		title, err := e.Path(loc, "title", "{slug}")
+		if err != nil {
+			return fmt.Errorf("catalog routes: %w", err)
+		}
+		coll, err := e.Path(loc, "collection", "{slug}")
+		if err != nil {
+			return fmt.Errorf("catalog routes: %w", err)
+		}
 		r.Get(catalog, h.list(loc, false, ""))
 		r.Get(strings.TrimSuffix(catalog, "/"), func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, catalog, http.StatusMovedPermanently)
 		})
-		title, _ := e.Path(loc, "title", "{slug}")
 		r.Get(strings.NewReplacer("%7Bslug%7D", "{slug}").Replace(title), h.title(loc, strings.TrimSuffix(title, "%7Bslug%7D")))
-		coll, _ := e.Path(loc, "collection", "{slug}")
 		r.Get(strings.NewReplacer("%7Bslug%7D", "{slug}").Replace(coll), h.list(loc, true, strings.TrimSuffix(coll, "%7Bslug%7D")))
 	}
 	r.Get("/sitemap.xml", h.sitemap)
@@ -163,6 +185,12 @@ func (h handler) title(loc, prefix string) http.HandlerFunc {
 		}
 		tr := t.Text(loc, def)
 		meta := theme.PageMeta{Title: tr.Name, Description: excerpt(tr.Synopsis, 160), OGType: "video.movie", Route: "title", Args: []string{t.Slug}}
+		// Content in another language than the URL's: don't announce it as a translation,
+		// point the canonical at the language the text really is in.
+		meta.Locales = translatedLocales(t, e.Locales())
+		if t.Translations[loc].Name == "" {
+			meta.CanonicalLocale = def
+		}
 		if len(t.Images) > 0 {
 			meta.OGImage = t.Images[0]
 		}
@@ -191,14 +219,22 @@ func (h handler) title(loc, prefix string) http.HandlerFunc {
 	}
 }
 
-var slugRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-
 // slugAfter extracts the slug that follows prefix in the once-decoded request path.
 // chi's own {slug} value is raw or decoded depending on the request, so it is not used:
 // anything that is not a well-formed slug (%2577esele, %25zz, a%2Fb, empty) is not a page.
 func slugAfter(r *http.Request, prefix string) (string, bool) {
 	slug, ok := strings.CutPrefix(r.URL.Path, prefix)
-	return slug, ok && slugRe.MatchString(slug)
+	return slug, ok && domain.ValidSlug(slug)
+}
+
+func translatedLocales(t domain.Title, all []string) []string {
+	out := []string{}
+	for _, l := range all {
+		if t.Translations[l].Name != "" {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // excerpt collapses whitespace and cuts at max runes (with an ellipsis).
@@ -223,43 +259,86 @@ type sitemapLink struct {
 }
 
 func (h handler) sitemap(w http.ResponseWriter, r *http.Request) {
-	e, err := h.Engine()
+	body, err := h.sitemapBody(r)
 	if err != nil {
-		h.fail(w, r, "theme error", err)
+		h.fail(w, r, "sitemap error", err)
 		return
 	}
-	titles, _, err := h.Svc.Titles(r.Context(), "")
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	_, _ = w.Write(body)
+}
+
+// sitemapBody returns the cached sitemap, rebuilding it when the TTL has passed.
+// One unauthenticated request must not cost a database round trip every time.
+func (h handler) sitemapBody(r *http.Request) ([]byte, error) {
+	ttl := h.SitemapTTL
+	if ttl == 0 {
+		ttl = 60 * time.Second
+	}
+	h.sm.mu.Lock()
+	defer h.sm.mu.Unlock()
+	if ttl > 0 && h.sm.body != nil && time.Now().Before(h.sm.expires) {
+		return h.sm.body, nil
+	}
+	body, err := h.buildSitemap(r)
 	if err != nil {
-		h.fail(w, r, "catalog error", err)
-		return
+		return nil, err
+	}
+	h.sm.body, h.sm.expires = body, time.Now().Add(ttl)
+	return body, nil
+}
+
+func (h handler) buildSitemap(r *http.Request) ([]byte, error) {
+	e, err := h.Engine()
+	if err != nil {
+		return nil, err
+	}
+	titles, err := h.Svc.Sitemap(r.Context())
+	if err != nil {
+		return nil, err
 	}
 	cols, err := h.Svc.Collections(r.Context())
 	if err != nil {
-		h.fail(w, r, "catalog error", err)
-		return
+		return nil, err
 	}
 	type route struct {
-		name string
-		args []string
+		name    string
+		args    []string
+		locales []string // nil = all
 	}
 	routes := []route{{name: "home"}, {name: "catalog"}}
 	for _, c := range cols {
-		routes = append(routes, route{"collection", []string{c.Slug}})
+		routes = append(routes, route{name: "collection", args: []string{c.Slug}})
 	}
 	for _, t := range titles {
-		routes = append(routes, route{"title", []string{t.Slug}})
+		routes = append(routes, route{"title", []string{t.Slug}, t.Locales})
+	}
+	max := h.MaxSitemapURLs
+	if max == 0 {
+		max = 50000
 	}
 	var urls []sitemapURL
 	for _, rt := range routes {
 		var links []sitemapLink
+		var locs []string
 		for _, l := range e.Locales() {
-			p, _ := e.Path(l, rt.name, rt.args...)
+			if rt.locales != nil && !slices.Contains(rt.locales, l) {
+				continue // no translation: the page exists but is not a language version
+			}
+			p, err := e.Path(l, rt.name, rt.args...)
+			if err != nil {
+				return nil, err
+			}
+			locs = append(locs, e.Abs(p))
 			links = append(links, sitemapLink{Rel: "alternate", Hreflang: l, Href: e.Abs(p)})
 		}
-		for _, l := range e.Locales() {
-			p, _ := e.Path(l, rt.name, rt.args...)
-			urls = append(urls, sitemapURL{Loc: e.Abs(p), Links: links})
+		for _, loc := range locs {
+			urls = append(urls, sitemapURL{Loc: loc, Links: links})
 		}
+	}
+	if len(urls) > max {
+		h.Log.Warn("sitemap truncated at the URL limit; add a sitemap index", "urls", len(urls), "limit", max)
+		urls = urls[:max]
 	}
 	var buf bytes.Buffer
 	buf.WriteString(xml.Header)
@@ -267,14 +346,12 @@ func (h handler) sitemap(w http.ResponseWriter, r *http.Request) {
 	for _, u := range urls {
 		b, err := xml.Marshal(u)
 		if err != nil {
-			h.fail(w, r, "sitemap error", err)
-			return
+			return nil, err
 		}
 		buf.WriteString("<url>" + strings.TrimSuffix(strings.TrimPrefix(string(b), "<sitemapURL>"), "</sitemapURL>") + "</url>\n")
 	}
 	buf.WriteString("</urlset>\n")
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	_, _ = w.Write(buf.Bytes())
+	return buf.Bytes(), nil
 }
 
 func (h handler) robots(w http.ResponseWriter, r *http.Request) {
@@ -305,7 +382,7 @@ func (h handler) media() http.HandlerFunc {
 			h.NotFound.ServeHTTP(w, r)
 			return
 		}
-		if !seed.ImageExt(name) {
+		if !domain.ImageExt(name) {
 			h.NotFound.ServeHTTP(w, r)
 			return
 		}
