@@ -107,7 +107,7 @@ func (b *Bus) Run(ctx context.Context) error {
 			b.log.Error("eventbus: running jobs did not stop after cancel", "error", cerr)
 		}
 		if !drainTimedOut {
-			return fmt.Errorf("eventbus: stop failed, running jobs were cancelled: %w", err)
+			return fmt.Errorf("eventbus: stop failed, any running jobs were cancelled: %w", err)
 		}
 		return fmt.Errorf("eventbus: drain timed out after %s, running jobs were cancelled", b.drain)
 	}

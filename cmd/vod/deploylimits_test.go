@@ -23,7 +23,7 @@ func seconds(t *testing.T, file, pattern string) time.Duration {
 	}
 	m := regexp.MustCompile(pattern).FindSubmatch(b)
 	if m == nil {
-		t.Fatalf("%s: pattern %q not found", file, pattern)
+		t.Fatalf("%s: pattern %q not found (the worker service must set stop_grace_period in whole seconds, e.g. 45s)", file, pattern)
 	}
 	n, _ := strconv.Atoi(string(m[1]))
 	return time.Duration(n) * time.Second
@@ -35,7 +35,7 @@ func TestDeployStopLimitsCoverWorkerShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	need := eventbus.WorstCaseStop(cfg.ShutdownTimeout) + stopMargin
-	if got := seconds(t, "../../deploy/docker/docker-compose.yml", `stop_grace_period:\s*(\d+)s`); got < need {
+	if got := seconds(t, "../../deploy/docker/docker-compose.yml", `(?s)\n  worker:.*?stop_grace_period:\s*(\d+)s`); got < need {
 		t.Errorf("compose stop_grace_period = %v, need >= %v", got, need)
 	}
 	if got := seconds(t, "../../deploy/systemd/vod-worker.service", `TimeoutStopSec=(\d+)`); got < need {

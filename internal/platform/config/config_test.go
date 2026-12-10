@@ -124,10 +124,11 @@ func TestLoad_ShutdownTimeoutRange(t *testing.T) {
 		file string
 		env  map[string]string
 	}{
-		"zero":                              {env: map[string]string{"VOD_SHUTDOWN_TIMEOUT": "0s"}},
-		"negative":                          {env: map[string]string{"VOD_SHUTDOWN_TIMEOUT": "-5s"}},
-		"below one second":                  {env: map[string]string{"VOD_SHUTDOWN_TIMEOUT": "500ms"}},
-		"bare yaml integer (would be 30ns)": {file: "shutdown_timeout: 30\n"},
+		"zero":                               {env: map[string]string{"VOD_SHUTDOWN_TIMEOUT": "0s"}},
+		"negative":                           {env: map[string]string{"VOD_SHUTDOWN_TIMEOUT": "-5s"}},
+		"below one second":                   {env: map[string]string{"VOD_SHUTDOWN_TIMEOUT": "500ms"}},
+		"above ten minutes (typo like 300m)": {env: map[string]string{"VOD_SHUTDOWN_TIMEOUT": "300m"}},
+		"bare yaml integer (would be 30ns)":  {file: "shutdown_timeout: 30\n"},
 	} {
 		p := ""
 		if tc.file != "" {
@@ -139,5 +140,19 @@ func TestLoad_ShutdownTimeoutRange(t *testing.T) {
 		} else if tc.file == "" && !strings.Contains(err.Error(), "shutdown_timeout") {
 			t.Errorf("%s: err = %v, want shutdown_timeout error", name, err) // YAML's own error for a bare int names no key
 		}
+	}
+}
+
+func TestLoad_LiveAssetsFlag(t *testing.T) {
+	cfg, _ := config.LoadBase("", env(nil))
+	if cfg.LiveAssets {
+		t.Fatal("LiveAssets must default to off")
+	}
+	cfg, err := config.LoadBase("", env(map[string]string{"VOD_LIVE_ASSETS": "1"}))
+	if err != nil || !cfg.LiveAssets {
+		t.Fatalf("cfg=%+v err=%v", cfg, err)
+	}
+	if _, err := config.LoadBase("", env(map[string]string{"VOD_LIVE_ASSETS": "maybe"})); err == nil {
+		t.Fatal("want error for non-boolean")
 	}
 }

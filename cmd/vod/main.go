@@ -130,6 +130,9 @@ func runServe(e env) error {
 		return err
 	}
 	defer pool.Close()
+	if e.cfg.LiveAssets {
+		engine.WithLiveAssets() // dev only: re-hash assets on every render
+	}
 	storefront := theme.Handler(func() (*theme.Engine, error) { return engine, nil }, static, e.cfg.SiteName, log, false)
 	router := httpx.NewRouter(httpx.Deps{Log: log, Pinger: pool, Mount: func(r chi.Router) {
 		r.Handle("/*", storefront)
@@ -147,6 +150,8 @@ func runDoctor(e env) error {
 	}
 	checks := doctor.Run(e.ctx, e.cfg, p)
 	checks = append(checks, themeCheck(e.cfg))
+	// Informational: compare with docker stop_grace_period / systemd TimeoutStopSec.
+	checks = append(checks, doctor.Check{Name: "worker_stop", OK: true, Detail: fmt.Sprintf("worst-case stop %s; keep stop_grace_period / TimeoutStopSec above it", eventbus.WorstCaseStop(e.cfg.ShutdownTimeout))})
 	for _, c := range checks {
 		status := "OK  "
 		if !c.OK {

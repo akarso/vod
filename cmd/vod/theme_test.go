@@ -220,3 +220,10 @@ func TestRun_ThemePreviewBindsLoopbackByDefault(t *testing.T) {
 		t.Fatalf("defaultPreviewAddr = %q", defaultPreviewAddr)
 	}
 }
+
+func TestRun_DoctorPrintsWorkerWorstCaseStop(t *testing.T) {
+	_, out, _ := runCmd(t, map[string]string{"VOD_DATABASE_URL": "postgres://x@127.0.0.1:1/none?connect_timeout=1", "VOD_SHUTDOWN_TIMEOUT": "60s"}, "doctor")
+	if !strings.Contains(out, "worker_stop") || !strings.Contains(out, "1m5s") {
+		t.Fatalf("doctor output lacks worst-case stop (60s+5s):\n%s", out)
+	}
+}

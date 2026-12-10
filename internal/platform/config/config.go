@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ type Config struct {
 	SiteName        string        `yaml:"site_name"`
 	DefaultLocale   string        `yaml:"default_locale"`
 	LogLevel        string        `yaml:"log_level"`
+	LiveAssets      bool          `yaml:"live_assets"`      // re-hash static assets per request (dev)
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"` // worker drain time on SIGTERM
 }
 
@@ -65,6 +67,16 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("config: VOD_SHUTDOWN_TIMEOUT: %w", err)
 		}
 		cfg.ShutdownTimeout = d
+	}
+	if v := getenv("VOD_LIVE_ASSETS"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: VOD_LIVE_ASSETS: %w", err)
+		}
+		cfg.LiveAssets = b
+	}
+	if cfg.ShutdownTimeout > 10*time.Minute {
+		return Config{}, fmt.Errorf("config: shutdown_timeout %v is too large (maximum 10m)", cfg.ShutdownTimeout)
 	}
 	if cfg.ShutdownTimeout < time.Second {
 		return Config{}, fmt.Errorf("config: shutdown_timeout %v is too small (minimum 1s; use a unit, e.g. 30s — a bare number in YAML means nanoseconds)", cfg.ShutdownTimeout)
