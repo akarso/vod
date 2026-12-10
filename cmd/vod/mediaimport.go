@@ -23,7 +23,7 @@ func runMediaImport(e env) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	doc, err := seed.Parse(f, seed.Options{DefaultLocale: e.cfg.DefaultLocale, Locales: engine.Locales(), MediaDir: e.cfg.MediaDir})
 	if err != nil {
 		return err

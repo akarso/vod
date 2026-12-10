@@ -31,10 +31,13 @@ jobs:
           install-mode: goinstall # prebuilt binary is built with an older Go than go.mod requires
 
       - name: vet
-        run: go vet ./...
+        run: go vet -tags e2e ./...
 
       - name: test (needs Docker for Postgres)
         run: go test -race ./...
+
+      - name: e2e (chromedp + axe; Chrome is preinstalled on ubuntu-latest)
+        run: go test -count=1 -tags e2e ./e2e/
 
       - name: build
         run: go build -mod=vendor -o bin/vod ./cmd/vod
@@ -46,3 +49,4 @@ jobs:
         run: |
           scripts/verify-vendor.test.sh
           scripts/verify-vendor.sh
+          scripts/verify-vendor.sh e2e/vendor

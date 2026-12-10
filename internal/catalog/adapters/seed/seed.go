@@ -160,7 +160,7 @@ func (d Doc) validate(o Options) error {
 					bad("media_dir: %v", err)
 					continue
 				}
-				defer r.Close()
+				defer func() { _ = r.Close() }()
 				root = r
 			}
 			// Root refuses to follow a symlink out of media_dir.

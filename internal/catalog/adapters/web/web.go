@@ -277,7 +277,7 @@ func (h handler) media() http.HandlerFunc {
 			h.fail(w, r, "media error", err)
 			return
 		}
-		defer root.Close()
+		defer func() { _ = root.Close() }()
 		name, err := url.PathUnescape(chi.URLParam(r, "*"))
 		if err != nil || name == "" || strings.HasSuffix(name, "/") {
 			h.NotFound.ServeHTTP(w, r)
@@ -288,7 +288,7 @@ func (h handler) media() http.HandlerFunc {
 			h.NotFound.ServeHTTP(w, r)
 			return
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		st, err := f.Stat()
 		if err != nil || st.IsDir() {
 			h.NotFound.ServeHTTP(w, r)

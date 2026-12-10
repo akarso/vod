@@ -8,6 +8,7 @@ Motyw to katalog (`VOD_THEME_DIR`) nałożony plik po pliku na motyw `default` z
 theme.yaml          name, version, contract: 1, locales: [pl, en]  (wymagany, kompletny)
 layouts/base.html   wymagany; definiuje blok "content"
 pages/home.html     wymagany; {{ define "content" }}…{{ end }}
+pages/catalog.html  wymagany (lista tytułów i kolekcja), pages/title.html, pages/notfound.html
 partials/*.html     dostępne przez {{ template "partials/<plik>.html" . }}
 locales/<kod>.yaml  klucze nadpisują/uzupełniają bazowe (zagnieżdżone klucze → "a.b")
 static/             serwowane pod /static/
@@ -15,14 +16,23 @@ static/             serwowane pod /static/
 
 ## View-modele
 
-Wszystkie strony dostają `Base`: `SiteName`, `Locale`, `Title`, `AltLocales[]{Locale, Name, URL}`.
-`home` dostaje `HomeVM` (= `Base`).
+Wszystkie strony dostają `Base`: `SiteName`, `Locale`, `Title`, `Description`, `Canonical` (absolutny), `OGType`, `OGImage` (absolutny, może być pusty), `XDefault`, `AltLocales[]{Locale, Name, URL, AbsURL}`. Layout używa ich do `<title>`, canonical, hreflang (z `x-default`) i Open Graph.
+
+- `home` — `HomeVM` (= `Base`).
+- `catalog` — `CatalogVM`: `Heading`, `Titles[]{Name, URL, Poster, Year, DurationMin}`, `Collections[]{Name, URL, Active}`, `AllURL`, `AllActive`. Ta sama strona służy do listy wszystkich tytułów i jednej kolekcji.
+- `title` — `TitleVM`: `Name`, `Synopsis`, `Year`, `DurationMin`, `Images[]{URL, Alt}`, `Credits[]{Name, Role}` (rola już przetłumaczona kluczem `role.<klucz>`, inaczej surowa), `Collections[]`, `CatalogURL`.
+- `notfound` — `NotFoundVM` (= `Base`, bez `Canonical`); status 404.
+
+Zera (`Year`, `DurationMin` = 0) znaczą „nieznane”. Teksty tytułu bez tłumaczenia w danym języku przychodzą w całości w języku domyślnym.
 
 ## Funkcje szablonów
 
 - `t "klucz"` — tekst w bieżącym języku (fallback: język domyślny, potem sam klucz).
 - `asset "css/x.css"` — `/static/css/x.css?v=<hash zawartości pliku>`; brak pliku → błąd; ścieżka z `..` lub `/` → błąd.
-- `url "home"` — adres strony w bieżącym języku.
+- `url "trasa" [argument]` — adres w bieżącym języku: `home`, `catalog`, `collection <slug>`, `title <slug>`; zła trasa lub liczba argumentów → błąd.
+- `media "plik.jpg"` — `/media/plik.jpg` (pliki z `VOD_MEDIA_DIR`).
+
+Adresy: język domyślny bez prefiksu, pozostałe z `/<język>/`: `/catalog/`, `/catalog/<slug>`, `/collections/<slug>`. Aplikacja serwuje też `/sitemap.xml` (z alternatywami hreflang) i `/robots.txt`.
 
 ## Zasady plików
 
