@@ -19,6 +19,7 @@ import (
 type sent struct {
 	to, link string
 	scope    domain.Scope
+	locale   string
 }
 
 type fakeMailer struct {
@@ -27,10 +28,10 @@ type fakeMailer struct {
 	err  error
 }
 
-func (f *fakeMailer) SendLoginLink(_ context.Context, to, link string, scope domain.Scope) error {
+func (f *fakeMailer) SendLoginLink(_ context.Context, to, link string, scope domain.Scope, locale string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.sent = append(f.sent, sent{to, link, scope})
+	f.sent = append(f.sent, sent{to, link, scope, locale})
 	return f.err
 }
 
@@ -71,7 +72,7 @@ func TestAdminLoginHappyPath(t *testing.T) {
 	if _, created, err := s.CreateAdmin(ctx, "Admin@Example.pl", domain.RoleAdmin); err != nil || !created {
 		t.Fatalf("create: %v %v", created, err)
 	}
-	if err := s.RequestLink(ctx, " admin@example.PL ", domain.ScopeAdmin, "1.1.1.1"); err != nil {
+	if err := s.RequestLink(ctx, " admin@example.PL ", domain.ScopeAdmin, "1.1.1.1", app.Locale{}); err != nil {
 		t.Fatal(err)
 	}
 	s.Wait()
@@ -103,7 +104,7 @@ func TestLinkIsOneTimeAndExpires(t *testing.T) {
 	ctx := context.Background()
 	s, m, c := newSvc(t, nil)
 	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
-	_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "ip")
+	_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "ip", app.Locale{})
 	s.Wait()
 	tok := tokenOf(t, m.all()[0].link)
 	if _, _, err := s.ConsumeLink(ctx, tok, domain.ScopeAdmin); err != nil {
@@ -112,7 +113,7 @@ func TestLinkIsOneTimeAndExpires(t *testing.T) {
 	if _, _, err := s.ConsumeLink(ctx, tok, domain.ScopeAdmin); !errors.Is(err, domain.ErrInvalidLink) {
 		t.Fatalf("second use: %v", err)
 	}
-	_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "ip")
+	_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "ip", app.Locale{})
 	s.Wait()
 	tok2 := tokenOf(t, m.all()[1].link)
 	c.now = c.now.Add(16 * time.Minute)
@@ -128,7 +129,7 @@ func TestWrongScopeLinkIsRejectedAndNotBurned(t *testing.T) {
 	ctx := context.Background()
 	s, m, _ := newSvc(t, func(o *app.Options) { o.ViewerAccounts = true })
 	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
-	_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeViewer, "ip") // admin may also be a viewer
+	_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeViewer, "ip", app.Locale{}) // admin may also be a viewer
 	s.Wait()
 	tok := tokenOf(t, m.all()[0].link)
 	if _, _, err := s.ConsumeLink(ctx, tok, domain.ScopeAdmin); !errors.Is(err, domain.ErrInvalidLink) {
@@ -144,19 +145,19 @@ func TestNoLinkForNonAdminOrUnknownAndSameAnswer(t *testing.T) {
 	s, m, _ := newSvc(t, nil) // viewer accounts off
 	_, _ = s.EnsureShellUser(ctx, "guest@x.pl")
 	for _, addr := range []string{"nobody@x.pl", "guest@x.pl"} {
-		if err := s.RequestLink(ctx, addr, domain.ScopeAdmin, "ip"); err != nil {
+		if err := s.RequestLink(ctx, addr, domain.ScopeAdmin, "ip", app.Locale{}); err != nil {
 			t.Fatalf("%s: must look like success, got %v", addr, err)
 		}
 	}
 	// viewer scope with the flag off: nothing, also silently
-	if err := s.RequestLink(ctx, "guest@x.pl", domain.ScopeViewer, "ip"); err != nil {
+	if err := s.RequestLink(ctx, "guest@x.pl", domain.ScopeViewer, "ip", app.Locale{}); err != nil {
 		t.Fatal(err)
 	}
 	s.Wait()
 	if n := len(m.all()); n != 0 {
 		t.Fatalf("%d mails sent, want 0", n)
 	}
-	if err := s.RequestLink(ctx, "not an email", domain.ScopeAdmin, "ip"); !errors.Is(err, domain.ErrInvalidEmail) {
+	if err := s.RequestLink(ctx, "not an email", domain.ScopeAdmin, "ip", app.Locale{}); !errors.Is(err, domain.ErrInvalidEmail) {
 		t.Fatalf("malformed address: %v", err)
 	}
 }
@@ -164,7 +165,7 @@ func TestNoLinkForNonAdminOrUnknownAndSameAnswer(t *testing.T) {
 func TestViewerSelfRegistrationBehindFlag(t *testing.T) {
 	ctx := context.Background()
 	s, m, _ := newSvc(t, func(o *app.Options) { o.ViewerAccounts = true })
-	if err := s.RequestLink(ctx, "new@x.pl", domain.ScopeViewer, "ip"); err != nil {
+	if err := s.RequestLink(ctx, "new@x.pl", domain.ScopeViewer, "ip", app.Locale{}); err != nil {
 		t.Fatal(err)
 	}
 	s.Wait()
@@ -180,7 +181,7 @@ func TestViewerSelfRegistrationBehindFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	// a viewer cannot get an admin link
-	_ = s.RequestLink(ctx, "new@x.pl", domain.ScopeAdmin, "ip")
+	_ = s.RequestLink(ctx, "new@x.pl", domain.ScopeAdmin, "ip", app.Locale{})
 	s.Wait()
 	if len(m.all()) != 1 {
 		t.Fatal("non-admin got an admin link")
@@ -192,7 +193,7 @@ func TestRateLimits(t *testing.T) {
 	s, m, c := newSvc(t, nil)
 	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
 	for i := 0; i < 8; i++ {
-		if err := s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "9.9.9.9"); err != nil {
+		if err := s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "9.9.9.9", app.Locale{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -201,7 +202,7 @@ func TestRateLimits(t *testing.T) {
 		t.Fatalf("per-email limit: %d mails, want 5", n)
 	}
 	c.now = c.now.Add(61 * time.Minute) // window passes
-	_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "9.9.9.9")
+	_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "9.9.9.9", app.Locale{})
 	s.Wait()
 	if n := len(m.all()); n != 6 {
 		t.Fatalf("after the window: %d mails, want 6", n)
@@ -214,7 +215,7 @@ func TestIPRateLimitAcrossEmails(t *testing.T) {
 	for i := 0; i < 25; i++ {
 		addr := "u" + strings.Repeat("a", i) + "@x.pl"
 		_, _, _ = s.CreateAdmin(ctx, addr, domain.RoleAdmin)
-		_ = s.RequestLink(ctx, addr, domain.ScopeAdmin, "8.8.8.8")
+		_ = s.RequestLink(ctx, addr, domain.ScopeAdmin, "8.8.8.8", app.Locale{})
 	}
 	s.Wait()
 	if n := len(m.all()); n != 20 {
@@ -228,7 +229,7 @@ func TestRevokedAdminCannotUseIssuedLinkOrSession(t *testing.T) {
 	m := &fakeMailer{}
 	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
-	_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "ip")
+	_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "ip", app.Locale{})
 	s.Wait()
 	sess, _, err := s.ConsumeLink(ctx, tokenOf(t, m.all()[0].link), domain.ScopeAdmin)
 	if err != nil {
@@ -273,5 +274,17 @@ func TestEnsureShellUserIsIdempotentAndKeepsExistingKind(t *testing.T) {
 	again, _ := s.EnsureShellUser(ctx, "boss@x.pl")
 	if again.ID != adm.ID || again.Role != domain.RoleAdmin {
 		t.Fatalf("EnsureShellUser must not downgrade: %+v", again)
+	}
+}
+
+func TestLinkCarriesLocaleAndPrefix(t *testing.T) {
+	ctx := context.Background()
+	s, m, _ := newSvc(t, nil)
+	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
+	_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "ip", app.Locale{Code: "en", PathPrefix: "/en"})
+	s.Wait()
+	got := m.all()[0]
+	if got.locale != "en" || !strings.HasPrefix(got.link, "https://vod.example.pl/en/admin/login/verify?token=") {
+		t.Fatalf("%+v", got)
 	}
 }

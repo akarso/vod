@@ -29,7 +29,14 @@ type Repository interface {
 
 // Mailer sends the login e-mail. Composition supplies the implementation (theme + SMTP).
 type Mailer interface {
-	SendLoginLink(ctx context.Context, to, link string, scope domain.Scope) error
+	SendLoginLink(ctx context.Context, to, link string, scope domain.Scope, locale string) error
+}
+
+// Locale says in which language the viewer is browsing: the e-mail is written in it and
+// the link opens the confirmation page under its URL prefix ("" for the default locale).
+type Locale struct {
+	Code       string // "" = default locale
+	PathPrefix string // "" or "/en"
 }
 
 // Options tune the service; zero values mean the defaults noted.
@@ -95,7 +102,7 @@ func VerifyPath(scope domain.Scope) string {
 // RequestLink handles "send me a login link". Apart from a malformed address it always
 // returns nil, whether or not a mail was sent: the caller must show the same answer in
 // every case (no account enumeration). Over the rate limits nothing is sent.
-func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain.Scope, ip string) error {
+func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain.Scope, ip string, loc Locale) error {
 	email, err := domain.NormalizeEmail(rawEmail)
 	if err != nil {
 		return err
@@ -117,13 +124,13 @@ func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain
 	if err := s.repo.InsertLink(ctx, user.ID, hash, scope, now, now.Add(s.o.LinkTTL)); err != nil {
 		return err
 	}
-	link := s.o.BaseURL + VerifyPath(scope) + "?token=" + token
+	link := s.o.BaseURL + loc.PathPrefix + VerifyPath(scope) + "?token=" + token
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.o.SendTimeout)
 		defer cancel()
-		if err := s.mailer.SendLoginLink(sctx, email, link, scope); err != nil {
+		if err := s.mailer.SendLoginLink(sctx, email, link, scope, loc.Code); err != nil {
 			s.o.Log.Error("send login link", "scope", scope, "error", err)
 		}
 	}()
