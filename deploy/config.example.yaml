@@ -6,3 +6,4 @@ site_name: VOD
 default_locale: pl
 # Lista języków i kolejność: theme.yaml motywu; default_locale musi na niej być.
 log_level: info
+shutdown_timeout: 30s   # worker: czas na dokończenie jobów po SIGTERM (min. 1s, z jednostką)

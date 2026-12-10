@@ -26,7 +26,7 @@ Wszystkie strony dostają `Base`: `SiteName`, `Locale`, `Title`, `AltLocales[]{L
 
 ## Zasady plików
 
-- Symlinki w katalogu motywu: aplikacja przyjmuje tylko te, które wskazują wewnątrz katalogu; nginx (serwuje `static/`) odrzuca wszystkie symlinki pod katalogiem motywu, więc w `static/` ich nie używaj. Sam katalog motywu może być symlinkiem (np. `/srv/vod/theme -> releases/x`).
+- Symlinki w katalogu motywu: aplikacja przyjmuje tylko te, które wskazują wewnątrz katalogu; nginx (serwuje `static/`) pomija każdy symlink pod katalogiem motywu i oddaje wtedy żądanie aplikacji (działa, ale wolniej), więc w `static/` lepiej ich nie używać. Sam katalog motywu może być symlinkiem (np. `/srv/vod/theme -> releases/x`).
 - Wersja `?v=` obejmuje tylko pliki wskazane przez `asset`; fonty i obrazy z CSS nie są wersjonowane.
 - `serve` renderuje wszystkie strony kontraktu przy starcie; brakujący asset lub błąd szablonu zatrzymuje start.
 - Dotychczasowa lista języków w configu (`locales`, `VOD_LOCALES`) nie istnieje: listę definiuje `theme.yaml`, domyślny język `default_locale`. Stare klucze powodują błąd startu.
@@ -38,4 +38,4 @@ Wszystkie strony dostają `Base`: `SiteName`, `Locale`, `Title`, `AltLocales[]{L
 - `vod theme:preview --addr :8081` — strony na fixture'ach, bez bazy; szablony przeładowywane przy każdym żądaniu.
 - `vod doctor` — zgłasza niekompatybilny motyw.
 
-Niekompatybilny `contract` → `serve` nie startuje. Zmiany szablonów wymagają restartu `serve`; pliki `static/` działają od razu.
+Niekompatybilny `contract` → `serve` nie startuje. Zmiany szablonów i plików `static/` wymagają restartu `serve` (hash `?v=` liczy się przy starcie); do pracy nad motywem służy `theme:preview`.

@@ -61,16 +61,9 @@ func New(pool *pgxpool.Pool, clock func() time.Time) (*Bus, error) {
 }
 
 // Subscribe registers a named handler for an event type. Call before Run.
-// Names must be unique (jobs find their handler by name); a duplicate panics.
+// Names must be unique and non-empty (jobs find their handler by name); a bad name panics.
 // Register the same subscriptions in every process (serve and worker), because
 // Publish enqueues one job per registered subscriber.
-// SetShutdownTimeout sets how long Run waits for running jobs after its context is cancelled.
-// Keep the process manager's stop timeout (docker stop_grace_period, systemd TimeoutStopSec) above it.
-func (b *Bus) SetShutdownTimeout(d time.Duration) { b.drain = d }
-
-// SetLogger sets the logger used by Run.
-func (b *Bus) SetLogger(l *slog.Logger) { b.log = l }
-
 func (b *Bus) Subscribe(name, eventType string, h Handler) {
 	if name == "" {
 		panic("eventbus: subscriber name must not be empty")
@@ -84,6 +77,14 @@ func (b *Bus) Subscribe(name, eventType string, h Handler) {
 	}
 	b.subs = append(b.subs, subscription{name: name, eventType: eventType, handler: h})
 }
+
+// SetShutdownTimeout sets how long Run waits for running jobs after its context is cancelled.
+// The process manager's stop timeout (docker stop_grace_period, systemd TimeoutStopSec) must
+// exceed WorstCaseStop(d).
+func (b *Bus) SetShutdownTimeout(d time.Duration) { b.drain = d }
+
+// SetLogger sets the logger used by Run.
+func (b *Bus) SetLogger(l *slog.Logger) { b.log = l }
 
 func (b *Bus) subscribers(eventType string) []subscription {
 	b.mu.RLock()

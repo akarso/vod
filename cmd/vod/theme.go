@@ -5,9 +5,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/go-chi/chi/v5/middleware"
 	"io/fs"
 	"os"
+
+	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/httpx"

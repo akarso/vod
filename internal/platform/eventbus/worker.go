@@ -67,6 +67,10 @@ const (
 	cancelGrace            = 5 * time.Second // bound for StopAndCancel after the drain timed out
 )
 
+// WorstCaseStop is the longest Run can take after its context is cancelled:
+// the drain timeout plus the bounded cancel phase.
+func WorstCaseStop(drain time.Duration) time.Duration { return drain + cancelGrace }
+
 // Run starts the River workers. When ctx is cancelled it stops fetching and waits up to
 // the shutdown timeout for running jobs to finish; after that it cancels them (bounded)
 // and returns an error, so the failure is visible in the exit code.
@@ -95,11 +99,15 @@ func (b *Bus) Run(ctx context.Context) error {
 	stopCtx, cancel := context.WithTimeout(context.Background(), b.drain)
 	defer cancel()
 	if err := client.Stop(stopCtx); err != nil {
-		b.log.Warn("eventbus: drain timed out, cancelling running jobs", "timeout", b.drain, "error", err)
+		drainTimedOut := errors.Is(err, context.DeadlineExceeded)
+		b.log.Warn("eventbus: stop failed, cancelling running jobs", "timeout", b.drain, "drain_timed_out", drainTimedOut, "error", err)
 		cancelCtx, cancel2 := context.WithTimeout(context.Background(), cancelGrace)
 		defer cancel2()
 		if cerr := client.StopAndCancel(cancelCtx); cerr != nil {
 			b.log.Error("eventbus: running jobs did not stop after cancel", "error", cerr)
+		}
+		if !drainTimedOut {
+			return fmt.Errorf("eventbus: stop failed, running jobs were cancelled: %w", err)
 		}
 		return fmt.Errorf("eventbus: drain timed out after %s, running jobs were cancelled", b.drain)
 	}

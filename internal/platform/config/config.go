@@ -66,9 +66,12 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		}
 		cfg.ShutdownTimeout = d
 	}
+	if cfg.ShutdownTimeout < time.Second {
+		return Config{}, fmt.Errorf("config: shutdown_timeout %v is too small (minimum 1s; use a unit, e.g. 30s — a bare number in YAML means nanoseconds)", cfg.ShutdownTimeout)
+	}
 	var lvl slog.Level
 	if err := lvl.UnmarshalText([]byte(strings.ToLower(cfg.LogLevel))); err != nil {
-		return Config{}, fmt.Errorf("config: invalid log_level %q (want debug, info, warn or error)", cfg.LogLevel)
+		return Config{}, fmt.Errorf("config: invalid log_level %q (want debug, info, warn or error, optionally with an offset like info+2)", cfg.LogLevel)
 	}
 	return cfg, nil
 }

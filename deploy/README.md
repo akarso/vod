@@ -13,10 +13,11 @@ curl localhost:8080/readyz
 
 - `migrate` uruchamia się raz przed `vod` i `worker`.
 - Hasło bazy: `POSTGRES_PASSWORD`; nazwa serwisu: `VOD_SITE_NAME`.
-- Katalog `themes/` jest nałożony na motyw `default`. Zmiany w `themes/static/` działają od razu; zmiany szablonów po `docker compose restart vod`.
+- Katalog `themes/` jest nałożony na motyw `default`. Zawartość plików w `themes/static/` jest serwowana od razu, ale adres z hashem (`?v=`) liczy się przy starcie, więc po każdej zmianie motywu (static i szablony) zrób `docker compose restart vod`; bez tego przeglądarka może trzymać starą wersję. Szybki podgląd bez restartu: `vod theme:preview`.
 - Diagnostyka: `docker compose exec vod vod doctor`.
 
-- Worker: po SIGTERM czeka do `VOD_SHUTDOWN_TIMEOUT` (domyślnie 30 s) na trwające joby. `stop_grace_period` (compose) i `TimeoutStopSec` (systemd) muszą być większe; przy zmianie timeoutu zmień oba.
+- Worker: po SIGTERM czeka do `VOD_SHUTDOWN_TIMEOUT` (domyślnie 30 s, min. 1 s) na trwające joby, potem do 5 s na anulowanie. Najgorszy czas zatrzymania to timeout + 5 s; `stop_grace_period` (compose, 45 s) i `TimeoutStopSec` (systemd, 50 s) muszą go przewyższać z zapasem. Przy zmianie timeoutu zmień oba (test w repo pilnuje wartości domyślnych).
+- Kod wyjścia workera po SIGTERM: 0, gdy joby się skończyły; ≠0, gdy trzeba je było anulować. Przy `restart: unless-stopped` / `Restart=on-failure` zewnętrzny SIGTERM z anulowaniem jobów kończy się restartem workera (joby wrócą przez retry River).
 
 ## systemd
 

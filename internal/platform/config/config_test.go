@@ -118,3 +118,26 @@ func TestLoad_ShutdownTimeout(t *testing.T) {
 		t.Fatal("want error for bad duration")
 	}
 }
+
+func TestLoad_ShutdownTimeoutRange(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file string
+		env  map[string]string
+	}{
+		"zero":                              {env: map[string]string{"VOD_SHUTDOWN_TIMEOUT": "0s"}},
+		"negative":                          {env: map[string]string{"VOD_SHUTDOWN_TIMEOUT": "-5s"}},
+		"below one second":                  {env: map[string]string{"VOD_SHUTDOWN_TIMEOUT": "500ms"}},
+		"bare yaml integer (would be 30ns)": {file: "shutdown_timeout: 30\n"},
+	} {
+		p := ""
+		if tc.file != "" {
+			p = writeFile(t, tc.file)
+		}
+		_, err := config.LoadBase(p, env(tc.env))
+		if err == nil {
+			t.Errorf("%s: accepted, want error", name)
+		} else if tc.file == "" && !strings.Contains(err.Error(), "shutdown_timeout") {
+			t.Errorf("%s: err = %v, want shutdown_timeout error", name, err) // YAML's own error for a bare int names no key
+		}
+	}
+}
