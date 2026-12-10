@@ -1,0 +1,12 @@
+locale:
+  name: English
+a11y:
+  skip_to_content: Skip to content
+nav:
+  language: Language
+home:
+  title: Home
+  headline: Plays and films online
+  lead: The catalogue is coming soon.
+footer:
+  text: All rights reserved.

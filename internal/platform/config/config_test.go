@@ -1,0 +1,167 @@
+package config_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/akarso/vod/internal/platform/config"
+)
+
+func env(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
+}
+
+func writeFile(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "vod.yaml")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoad_EnvOverridesFile(t *testing.T) {
+	p := writeFile(t, "http_addr: \":8080\"\ndatabase_url: postgres://file\n")
+	cfg, err := config.Load(p, env(map[string]string{"VOD_HTTP_ADDR": ":9000"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HTTPAddr != ":9000" {
+		t.Fatalf("HTTPAddr = %q, want :9000", cfg.HTTPAddr)
+	}
+	if cfg.DatabaseURL != "postgres://file" {
+		t.Fatalf("DatabaseURL = %q, want value from file", cfg.DatabaseURL)
+	}
+}
+
+func TestLoad_MissingDatabaseURL(t *testing.T) {
+	_, err := config.Load("", env(nil))
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
+		t.Fatalf("err = %v, want mention of DATABASE_URL", err)
+	}
+}
+
+func TestLoad_Defaults(t *testing.T) {
+	cfg, err := config.Load("", env(map[string]string{"VOD_DATABASE_URL": "postgres://x"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DefaultLocale != "pl" || cfg.HTTPAddr != ":8080" || cfg.LogLevel != "info" {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+}
+
+func TestLoad_BadYAMLNamesFile(t *testing.T) {
+	p := writeFile(t, "http_addr: [unclosed")
+	_, err := config.Load(p, env(map[string]string{"VOD_DATABASE_URL": "x"}))
+	if err == nil || !strings.Contains(err.Error(), p) {
+		t.Fatalf("err = %v, want mention of %s", err, p)
+	}
+}
+
+func TestLoadBase_DoesNotRequireDatabase(t *testing.T) {
+	if _, err := config.LoadBase("", env(nil)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoad_SiteNameDefaultAndEnv(t *testing.T) {
+	cfg, _ := config.LoadBase("", env(nil))
+	if cfg.SiteName != "VOD" {
+		t.Fatalf("default SiteName = %q", cfg.SiteName)
+	}
+	cfg, _ = config.LoadBase("", env(map[string]string{"VOD_SITE_NAME": "Teatr"}))
+	if cfg.SiteName != "Teatr" {
+		t.Fatalf("SiteName = %q", cfg.SiteName)
+	}
+}
+
+func TestLoad_UnknownYAMLKeyIsError(t *testing.T) {
+	p := writeFile(t, "databse_url: postgres://x\n")
+	_, err := config.LoadBase(p, env(nil))
+	if err == nil || !strings.Contains(err.Error(), "databse_url") {
+		t.Fatalf("err = %v, want error naming databse_url", err)
+	}
+}
+
+func TestLoad_RemovedLocalesKeyIsError(t *testing.T) {
+	p := writeFile(t, "locales: [pl, en]\ndatabase_url: x\n")
+	if _, err := config.Load(p, env(nil)); err == nil || !strings.Contains(err.Error(), "locales") {
+		t.Fatalf("file: err = %v", err)
+	}
+	_, err := config.Load("", env(map[string]string{"VOD_DATABASE_URL": "x", "VOD_LOCALES": "pl,en"}))
+	if err == nil || !strings.Contains(err.Error(), "VOD_LOCALES") {
+		t.Fatalf("env: err = %v", err)
+	}
+}
+
+func TestLoad_InvalidLogLevelIsError(t *testing.T) {
+	_, err := config.LoadBase("", env(map[string]string{"VOD_LOG_LEVEL": "chatty"}))
+	if err == nil || !strings.Contains(err.Error(), "log_level") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLoad_ShutdownTimeout(t *testing.T) {
+	cfg, _ := config.LoadBase("", env(nil))
+	if cfg.ShutdownTimeout != 30*time.Second {
+		t.Fatalf("default = %v", cfg.ShutdownTimeout)
+	}
+	cfg, err := config.LoadBase("", env(map[string]string{"VOD_SHUTDOWN_TIMEOUT": "45s"}))
+	if err != nil || cfg.ShutdownTimeout != 45*time.Second {
+		t.Fatalf("cfg=%v err=%v", cfg.ShutdownTimeout, err)
+	}
+	if _, err := config.LoadBase("", env(map[string]string{"VOD_SHUTDOWN_TIMEOUT": "soon"})); err == nil {
+		t.Fatal("want error for bad duration")
+	}
+}
+
+func TestLoad_ShutdownTimeoutRange(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file string
+		env  map[string]string
+	}{
+		"zero":                               {env: map[string]string{"VOD_SHUTDOWN_TIMEOUT": "0s"}},
+		"negative":                           {env: map[string]string{"VOD_SHUTDOWN_TIMEOUT": "-5s"}},
+		"below one second":                   {env: map[string]string{"VOD_SHUTDOWN_TIMEOUT": "500ms"}},
+		"above ten minutes (typo like 300m)": {env: map[string]string{"VOD_SHUTDOWN_TIMEOUT": "300m"}},
+		"bare yaml integer (would be 30ns)":  {file: "shutdown_timeout: 30\n"},
+	} {
+		p := ""
+		if tc.file != "" {
+			p = writeFile(t, tc.file)
+		}
+		_, err := config.LoadBase(p, env(tc.env))
+		if err == nil {
+			t.Errorf("%s: accepted, want error", name)
+		} else if tc.file == "" && !strings.Contains(err.Error(), "shutdown_timeout") {
+			t.Errorf("%s: err = %v, want shutdown_timeout error", name, err) // YAML's own error for a bare int names no key
+		}
+	}
+}
+
+func TestLoad_LiveAssetsFlag(t *testing.T) {
+	cfg, _ := config.LoadBase("", env(nil))
+	if cfg.LiveAssets {
+		t.Fatal("LiveAssets must default to off")
+	}
+	cfg, err := config.LoadBase("", env(map[string]string{"VOD_LIVE_ASSETS": "1"}))
+	if err != nil || !cfg.LiveAssets {
+		t.Fatalf("cfg=%+v err=%v", cfg, err)
+	}
+	if _, err := config.LoadBase("", env(map[string]string{"VOD_LIVE_ASSETS": "maybe"})); err == nil {
+		t.Fatal("want error for non-boolean")
+	}
+}
+
+func TestLoad_LiveAssetsEmptyZeroFalseMeanOff(t *testing.T) {
+	for _, v := range []string{"", "0", "false"} {
+		cfg, err := config.LoadBase("", env(map[string]string{"VOD_LIVE_ASSETS": v}))
+		if err != nil || cfg.LiveAssets {
+			t.Errorf("VOD_LIVE_ASSETS=%q: LiveAssets=%v err=%v, want off", v, cfg.LiveAssets, err)
+		}
+	}
+}

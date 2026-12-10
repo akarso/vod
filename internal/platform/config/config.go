@@ -1,0 +1,101 @@
+// Package config loads application configuration from a YAML file and VOD_* env vars.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Config is the runtime configuration. Env variables override file values.
+type Config struct {
+	HTTPAddr        string        `yaml:"http_addr"`
+	DatabaseURL     string        `yaml:"database_url"`
+	ThemeDir        string        `yaml:"theme_dir"`
+	SiteName        string        `yaml:"site_name"`
+	DefaultLocale   string        `yaml:"default_locale"`
+	LogLevel        string        `yaml:"log_level"`
+	LiveAssets      bool          `yaml:"live_assets"`      // re-hash static assets per request (dev)
+	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"` // worker drain time on SIGTERM
+}
+
+// LoadBase loads configuration without requiring a database (theme tools, version).
+func LoadBase(path string, getenv func(string) string) (Config, error) {
+	cfg := Config{
+		HTTPAddr:        ":8080",
+		SiteName:        "VOD",
+		DefaultLocale:   "pl",
+		LogLevel:        "info",
+		ShutdownTimeout: 30 * time.Second,
+	}
+	if path != "" {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: read %s: %w", path, err)
+		}
+		dec := yaml.NewDecoder(bytes.NewReader(b))
+		dec.KnownFields(true) // a typo or a removed key must not be ignored silently
+		if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
+			return Config{}, fmt.Errorf("config: parse %s: %w", path, err)
+		}
+	}
+	set := func(dst *string, key string) {
+		if v := getenv(key); v != "" {
+			*dst = v
+		}
+	}
+	set(&cfg.HTTPAddr, "VOD_HTTP_ADDR")
+	set(&cfg.DatabaseURL, "VOD_DATABASE_URL")
+	set(&cfg.ThemeDir, "VOD_THEME_DIR")
+	set(&cfg.SiteName, "VOD_SITE_NAME")
+	set(&cfg.DefaultLocale, "VOD_DEFAULT_LOCALE")
+	set(&cfg.LogLevel, "VOD_LOG_LEVEL")
+	if getenv("VOD_LOCALES") != "" {
+		return Config{}, errors.New("config: VOD_LOCALES is no longer supported; the locale list lives in the theme's theme.yaml, the default in VOD_DEFAULT_LOCALE")
+	}
+	if v := getenv("VOD_SHUTDOWN_TIMEOUT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: VOD_SHUTDOWN_TIMEOUT: %w", err)
+		}
+		cfg.ShutdownTimeout = d
+	}
+	if v := getenv("VOD_LIVE_ASSETS"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: VOD_LIVE_ASSETS: %w", err)
+		}
+		cfg.LiveAssets = b
+	}
+	if cfg.ShutdownTimeout > 10*time.Minute {
+		return Config{}, fmt.Errorf("config: shutdown_timeout %v is too large (maximum 10m)", cfg.ShutdownTimeout)
+	}
+	if cfg.ShutdownTimeout < time.Second {
+		return Config{}, fmt.Errorf("config: shutdown_timeout %v is too small (minimum 1s; use a unit, e.g. 30s — a bare number in YAML means nanoseconds)", cfg.ShutdownTimeout)
+	}
+	var lvl slog.Level
+	if err := lvl.UnmarshalText([]byte(strings.ToLower(cfg.LogLevel))); err != nil {
+		return Config{}, fmt.Errorf("config: invalid log_level %q (want debug, info, warn or error, optionally with an offset like info+2)", cfg.LogLevel)
+	}
+	return cfg, nil
+}
+
+// Load is LoadBase plus validation of settings required by serve/worker/migrate.
+func Load(path string, getenv func(string) string) (Config, error) {
+	cfg, err := LoadBase(path, getenv)
+	if err != nil {
+		return Config{}, err
+	}
+	if cfg.DatabaseURL == "" {
+		return Config{}, errors.New("config: database_url is required (set VOD_DATABASE_URL or database_url in the config file)")
+	}
+	return cfg, nil
+}

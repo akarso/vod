@@ -1,0 +1,185 @@
+// Command vod is the single VOD platform binary.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"sort"
+	"syscall"
+	"time"
+
+	"github.com/akarso/vod/internal/platform/config"
+	"github.com/akarso/vod/internal/platform/db"
+	"github.com/akarso/vod/internal/platform/doctor"
+	"github.com/akarso/vod/internal/platform/eventbus"
+	"github.com/akarso/vod/internal/platform/httpx"
+	"github.com/akarso/vod/internal/platform/logx"
+	"github.com/akarso/vod/internal/platform/theme"
+	"github.com/akarso/vod/internal/platform/version"
+	"github.com/go-chi/chi/v5"
+)
+
+type env struct {
+	ctx    context.Context
+	cfg    config.Config
+	args   []string
+	stdout io.Writer
+	stderr io.Writer
+}
+
+type command struct {
+	needsDB bool
+	run     func(env) error
+}
+
+func commands() map[string]command {
+	return map[string]command{
+		"version":        {run: func(e env) error { _, err := fmt.Fprintln(e.stdout, version.String()); return err }},
+		"serve":          {needsDB: true, run: runServe},
+		"worker":         {needsDB: true, run: runWorker},
+		"migrate":        {needsDB: true, run: runMigrate},
+		"doctor":         {needsDB: true, run: runDoctor},
+		"theme:check":    {run: runThemeCheck},
+		"theme:fixtures": {run: runThemeFixtures},
+		"theme:preview":  {run: runThemePreview},
+	}
+}
+
+func usage(w io.Writer, cmds map[string]command) {
+	names := make([]string, 0, len(cmds))
+	for n := range cmds {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	fmt.Fprintln(w, "usage: vod <command> [args]")
+	for _, n := range names {
+		fmt.Fprintln(w, "  "+n)
+	}
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	cmds := commands()
+	if len(args) == 0 {
+		usage(stderr, cmds)
+		return 2
+	}
+	cmd, ok := cmds[args[0]]
+	if !ok {
+		fmt.Fprintf(stderr, "unknown command %q\n", args[0])
+		usage(stderr, cmds)
+		return 2
+	}
+	load := config.LoadBase
+	if cmd.needsDB {
+		load = config.Load
+	}
+	cfg, err := load(getenv("VOD_CONFIG"), getenv)
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	if err := cmd.run(env{ctx: ctx, cfg: cfg, args: args[1:], stdout: stdout, stderr: stderr}); err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	return 0
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
+}
+
+func runMigrate(e env) error { return db.Migrate(e.ctx, e.cfg.DatabaseURL) }
+
+func runWorker(e env) error {
+	pool, err := db.Open(e.ctx, e.cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	bus, err := eventbus.New(pool, time.Now)
+	if err != nil {
+		return err
+	}
+	bus.SetShutdownTimeout(e.cfg.ShutdownTimeout)
+	bus.SetLogger(logx.New(e.cfg.LogLevel))
+	// Module subscriptions are registered here as modules appear.
+	return bus.Run(e.ctx)
+}
+
+func runServe(e env) error {
+	log := logx.New(e.cfg.LogLevel)
+	// A theme with an incompatible contract must stop the app before anything is served.
+	engine, static, err := loadEngine(e.cfg)
+	if err != nil {
+		return err
+	}
+	// Render every page in every locale now: a missing asset or a broken template must
+	// stop the app at startup instead of returning 500 on live requests.
+	if errs := theme.Check(engine); len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	pool, err := db.Open(e.ctx, e.cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if e.cfg.LiveAssets {
+		log.Warn("live_assets is enabled: static files are re-read and hashed on every page view; use only in development")
+		engine.WithLiveAssets()
+	}
+	storefront := theme.Handler(func() (*theme.Engine, error) { return engine, nil }, static, e.cfg.SiteName, log, false)
+	router := httpx.NewRouter(httpx.Deps{Log: log, Pinger: pool, Mount: func(r chi.Router) {
+		r.Handle("/*", storefront)
+	}})
+	return httpx.Serve(e.ctx, e.cfg.HTTPAddr, router, log)
+}
+
+func runDoctor(e env) error {
+	pool, err := db.Open(e.ctx, e.cfg.DatabaseURL)
+	// A connection failure is reported as a failed check, not an abort.
+	var p doctor.Pinger = failPinger{err}
+	if err == nil {
+		defer pool.Close()
+		p = pool
+	}
+	checks := doctor.Run(e.ctx, e.cfg, p)
+	checks = append(checks, themeCheck(e.cfg))
+	// Informational: compare with docker stop_grace_period / systemd TimeoutStopSec.
+	if e.cfg.LiveAssets {
+		checks = append(checks, doctor.Check{Name: "live_assets", OK: true, Detail: "info: enabled (development only; costs a file read and hash per asset per page view)"})
+	}
+	checks = append(checks, doctor.Check{Name: "worker_stop", OK: true, Detail: fmt.Sprintf("info: worst-case stop %s; keep stop_grace_period / TimeoutStopSec above it", eventbus.WorstCaseStop(e.cfg.ShutdownTimeout))})
+	for _, c := range checks {
+		status := "OK  "
+		if !c.OK {
+			status = "FAIL"
+		}
+		fmt.Fprintf(e.stdout, "%s %s: %s\n", status, c.Name, c.Detail)
+	}
+	if !doctor.AllOK(checks) {
+		return errors.New("doctor: some checks failed")
+	}
+	return nil
+}
+
+type failPinger struct{ err error }
+
+func (f failPinger) Ping(context.Context) error { return f.err }
+
+func themeCheck(cfg config.Config) doctor.Check {
+	engine, _, err := loadEngine(cfg)
+	if err != nil {
+		return doctor.Check{Name: "theme", Detail: err.Error()}
+	}
+	if errs := theme.Check(engine); len(errs) > 0 {
+		return doctor.Check{Name: "theme", Detail: errors.Join(errs...).Error()}
+	}
+	return doctor.Check{Name: "theme", OK: true, Detail: fmt.Sprintf("%s (contract %d)", engine.Manifest().Name, theme.ContractVersion)}
+}

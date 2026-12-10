@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: vendor is up to date
+        run: |
+          go mod vendor
+          git diff --exit-code -- go.mod go.sum vendor
+
+      - name: lint
+        uses: golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9 # v8
+        with:
+          version: v2.5.0
+          install-mode: goinstall # prebuilt binary is built with an older Go than go.mod requires
+
+      - name: vet
+        run: go vet ./...
+
+      - name: test (needs Docker for Postgres)
+        run: go test -race ./...
+
+      - name: build
+        run: go build -mod=vendor -o bin/vod ./cmd/vod
+
+      - name: theme:check
+        run: ./bin/vod theme:check
+
+      - name: vendored JS checksums
+        run: |
+          scripts/verify-vendor.test.sh
+          scripts/verify-vendor.sh

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="{{ .Locale }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ .Title }} · {{ .SiteName }}</title>
+  {{- range .AltLocales }}
+  <link rel="alternate" hreflang="{{ .Locale }}" href="{{ .URL }}">
+  {{- end }}
+  <link rel="stylesheet" href="{{ asset "css/theme.css" }}">
+  <script defer src="{{ asset "vendor/alpine.min.js" }}"></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">{{ t "a11y.skip_to_content" }}</a>
+  {{ template "partials/header.html" . }}
+  <main id="content">
+    {{ block "content" . }}{{ end }}
+  </main>
+  {{ template "partials/footer.html" . }}
+</body>
+</html>

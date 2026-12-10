@@ -1,0 +1,12 @@
+locale:
+  name: Polski
+a11y:
+  skip_to_content: Przejdź do treści
+nav:
+  language: Wybór języka
+home:
+  title: Strona główna
+  headline: Spektakle i filmy online
+  lead: Katalog pojawi się wkrótce.
+footer:
+  text: Wszystkie prawa zastrzeżone.

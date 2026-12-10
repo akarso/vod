@@ -1,0 +1,20 @@
+[Unit]
+Description=VOD web (serve)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=vod
+Group=vod
+EnvironmentFile=/etc/vod/vod.env
+ExecStartPre=/usr/local/bin/vod migrate
+ExecStart=/usr/local/bin/vod serve
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

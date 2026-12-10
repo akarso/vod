@@ -1,0 +1,10 @@
+# Przykładowa konfiguracja (VOD_CONFIG=/etc/vod/vod.yaml). Zmienne VOD_* mają pierwszeństwo.
+http_addr: ":8080"
+database_url: postgres://vod:CHANGE_ME@localhost:5432/vod?sslmode=disable
+theme_dir: /srv/vod/theme
+site_name: VOD
+default_locale: pl
+# Lista języków i kolejność: theme.yaml motywu; default_locale musi na niej być.
+log_level: info
+live_assets: false      # tylko dev: hash ?v= przy każdym renderze (VOD_LIVE_ASSETS=1)
+shutdown_timeout: 30s   # worker: czas na dokończenie jobów po SIGTERM (1s–10m, z jednostką)
