@@ -7,7 +7,7 @@ Binarka `vod` ma tryby `serve`, `worker`, `migrate`, `doctor`, `theme:*`. Potrze
 ```bash
 cd deploy/docker
 mkdir -p themes            # motyw instalacji (opcjonalnie; pusty = motyw default)
-VOD_HTTP_PORT=8080 docker compose up --build -d
+VOD_BASE_URL=http://localhost:8080 VOD_HTTP_PORT=8080 docker compose up --build -d
 curl localhost:8080/readyz
 ```
 
@@ -15,7 +15,7 @@ curl localhost:8080/readyz
 - Hasło bazy: `POSTGRES_PASSWORD`; nazwa serwisu: `VOD_SITE_NAME`.
 - Katalog `themes/` jest nałożony na motyw `default`. Zawartość plików w `themes/static/` jest serwowana od razu, ale adres z hashem (`?v=`) liczy się przy starcie, więc po każdej zmianie motywu (static i szablony) zrób `docker compose restart vod`; bez tego przeglądarka może trzymać starą wersję. Szybki podgląd bez restartu: `vod theme:preview` albo `VOD_LIVE_ASSETS=1` dla `serve` (tylko dev; hash liczony przy każdym renderze).
 - Diagnostyka: `docker compose exec vod vod doctor`.
-- Katalog: pliki zdjęć w `media/` (serwowane pod `/media/` bezpośrednio przez nginx; symlinki odrzucane), seed YAML w `seed/` (wzór: `deploy/seed.example.yaml`). Import (idempotentny, po `migrate`): `docker compose run --rm vod media:import /srv/vod/seed/catalog.yaml`. Publiczny adres do canonical/OG/sitemap: `VOD_BASE_URL` (domyślnie `http://localhost:8080`; wpisz prawdziwy adres na stagingu i produkcji).
+- Katalog: pliki zdjęć w `media/` (serwowane pod `/media/` bezpośrednio przez nginx; symlinki odrzucane), seed YAML w `seed/` (wzór: `deploy/seed.example.yaml`). Import (idempotentny, po `migrate`): `docker compose run --rm vod media:import /srv/vod/seed/catalog.yaml`. Publiczny adres do canonical/OG/sitemap: `VOD_BASE_URL` jest w compose wymagany (lokalnie `http://localhost:8080`, na stagingu i produkcji prawdziwy adres); bez niego `docker compose` się nie uruchomi.
 - Import usuwa i zapisuje od nowa tłumaczenia, zdjęcia i twórców tytułów z pliku oraz skład kolekcji z pliku; rekordów spoza pliku nie rusza.
 
 - Worker: po SIGTERM czeka do `VOD_SHUTDOWN_TIMEOUT` (domyślnie 30 s, min. 1 s) na trwające joby, potem do 5 s na anulowanie. Najgorszy czas zatrzymania to timeout + 5 s; `stop_grace_period` (compose, 45 s) i `TimeoutStopSec` (systemd, 50 s) muszą go przewyższać z zapasem. Przy zmianie timeoutu zmień oba (test w repo pilnuje wartości domyślnych).

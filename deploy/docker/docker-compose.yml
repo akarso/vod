@@ -10,7 +10,7 @@ x-app: &app
     VOD_THEME_DIR: /srv/vod/theme
     VOD_SITE_NAME: ${VOD_SITE_NAME:-VOD}
     VOD_MEDIA_DIR: /srv/vod/media
-    VOD_BASE_URL: ${VOD_BASE_URL:-http://localhost:8080}
+    VOD_BASE_URL: ${VOD_BASE_URL:?set VOD_BASE_URL to the public address, e.g. https://vod.example.pl (http://localhost:8080 for local use)}
   volumes:
     - ./themes:/srv/vod/theme:ro
     - ./media:/srv/vod/media:ro
