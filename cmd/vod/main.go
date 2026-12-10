@@ -131,7 +131,8 @@ func runServe(e env) error {
 	}
 	defer pool.Close()
 	if e.cfg.LiveAssets {
-		engine.WithLiveAssets() // dev only: re-hash assets on every render
+		log.Warn("live_assets is enabled: static files are re-read and hashed on every page view; use only in development")
+		engine.WithLiveAssets()
 	}
 	storefront := theme.Handler(func() (*theme.Engine, error) { return engine, nil }, static, e.cfg.SiteName, log, false)
 	router := httpx.NewRouter(httpx.Deps{Log: log, Pinger: pool, Mount: func(r chi.Router) {
@@ -151,7 +152,10 @@ func runDoctor(e env) error {
 	checks := doctor.Run(e.ctx, e.cfg, p)
 	checks = append(checks, themeCheck(e.cfg))
 	// Informational: compare with docker stop_grace_period / systemd TimeoutStopSec.
-	checks = append(checks, doctor.Check{Name: "worker_stop", OK: true, Detail: fmt.Sprintf("worst-case stop %s; keep stop_grace_period / TimeoutStopSec above it", eventbus.WorstCaseStop(e.cfg.ShutdownTimeout))})
+	if e.cfg.LiveAssets {
+		checks = append(checks, doctor.Check{Name: "live_assets", OK: true, Detail: "info: enabled (development only; costs a file read and hash per asset per page view)"})
+	}
+	checks = append(checks, doctor.Check{Name: "worker_stop", OK: true, Detail: fmt.Sprintf("info: worst-case stop %s; keep stop_grace_period / TimeoutStopSec above it", eventbus.WorstCaseStop(e.cfg.ShutdownTimeout))})
 	for _, c := range checks {
 		status := "OK  "
 		if !c.OK {

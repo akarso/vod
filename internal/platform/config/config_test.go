@@ -156,3 +156,12 @@ func TestLoad_LiveAssetsFlag(t *testing.T) {
 		t.Fatal("want error for non-boolean")
 	}
 }
+
+func TestLoad_LiveAssetsEmptyZeroFalseMeanOff(t *testing.T) {
+	for _, v := range []string{"", "0", "false"} {
+		cfg, err := config.LoadBase("", env(map[string]string{"VOD_LIVE_ASSETS": v}))
+		if err != nil || cfg.LiveAssets {
+			t.Errorf("VOD_LIVE_ASSETS=%q: LiveAssets=%v err=%v, want off", v, cfg.LiveAssets, err)
+		}
+	}
+}

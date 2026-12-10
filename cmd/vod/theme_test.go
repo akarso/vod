@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -225,5 +226,43 @@ func TestRun_DoctorPrintsWorkerWorstCaseStop(t *testing.T) {
 	_, out, _ := runCmd(t, map[string]string{"VOD_DATABASE_URL": "postgres://x@127.0.0.1:1/none?connect_timeout=1", "VOD_SHUTDOWN_TIMEOUT": "60s"}, "doctor")
 	if !strings.Contains(out, "worker_stop") || !strings.Contains(out, "1m5s") {
 		t.Fatalf("doctor output lacks worst-case stop (60s+5s):\n%s", out)
+	}
+}
+
+func TestRun_ServeLiveAssetsHashFollowsFileEdits(t *testing.T) {
+	pool := testdb.New(t)
+	dir := themeDir(t, map[string]string{"static/css/theme.css": "/* v1 */"})
+	env := map[string]string{
+		"VOD_DATABASE_URL": pool.Config().ConnString(),
+		"VOD_HTTP_ADDR":    "127.0.0.1:18094",
+		"VOD_THEME_DIR":    dir,
+		"VOD_LIVE_ASSETS":  "1",
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, []string{"serve"}, &bytes.Buffer{}, &bytes.Buffer{}, envOf(env)) }()
+	defer func() { cancel(); <-done }()
+	base := "http://127.0.0.1:18094"
+	for i := 0; i < 50; i++ {
+		if resp, err := http.Get(base + "/healthz"); err == nil {
+			resp.Body.Close()
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	hash := func() string {
+		_, body := httpGet(t, base+"/")
+		m := regexp.MustCompile(`theme\.css\?v=([0-9a-f]+)`).FindStringSubmatch(body)
+		if m == nil {
+			t.Fatalf("no hashed css url in:\n%s", body)
+		}
+		return m[1]
+	}
+	before := hash()
+	if err := os.WriteFile(filepath.Join(dir, "static/css/theme.css"), []byte("/* v2 */"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if after := hash(); after == before {
+		t.Fatal("asset hash did not change after the file was edited (live assets)")
 	}
 }

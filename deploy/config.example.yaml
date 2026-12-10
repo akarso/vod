@@ -6,5 +6,5 @@ site_name: VOD
 default_locale: pl
 # Lista języków i kolejność: theme.yaml motywu; default_locale musi na niej być.
 log_level: info
-live_assets: false     # tylko dev: hash ?v= przy każdym renderze (VOD_LIVE_ASSETS=1)
-shutdown_timeout: 30s   # worker: czas na dokończenie jobów po SIGTERM (min. 1s, z jednostką)
+live_assets: false      # tylko dev: hash ?v= przy każdym renderze (VOD_LIVE_ASSETS=1)
+shutdown_timeout: 30s   # worker: czas na dokończenie jobów po SIGTERM (1s–10m, z jednostką)

@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"regexp"
 	"strconv"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/eventbus"
@@ -35,10 +38,49 @@ func TestDeployStopLimitsCoverWorkerShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	need := eventbus.WorstCaseStop(cfg.ShutdownTimeout) + stopMargin
-	if got := seconds(t, "../../deploy/docker/docker-compose.yml", `(?s)\n  worker:.*?stop_grace_period:\s*(\d+)s`); got < need {
-		t.Errorf("compose stop_grace_period = %v, need >= %v", got, need)
+	raw, err := os.ReadFile("../../deploy/docker/docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := workerStopGrace(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got < need {
+		t.Errorf("compose worker stop_grace_period = %v, need >= %v", got, need)
 	}
 	if got := seconds(t, "../../deploy/systemd/vod-worker.service", `TimeoutStopSec=(\d+)`); got < need {
 		t.Errorf("systemd TimeoutStopSec = %v, need >= %v", got, need)
+	}
+}
+
+// workerStopGrace returns services.worker.stop_grace_period from a compose file.
+func workerStopGrace(compose []byte) (time.Duration, error) {
+	var doc struct {
+		Services map[string]struct {
+			StopGrace string `yaml:"stop_grace_period"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(compose, &doc); err != nil {
+		return 0, err
+	}
+	w, ok := doc.Services["worker"]
+	if !ok {
+		return 0, errors.New("compose: no worker service")
+	}
+	if w.StopGrace == "" {
+		return 0, errors.New("compose: worker service has no stop_grace_period")
+	}
+	return time.ParseDuration(w.StopGrace)
+}
+
+func TestWorkerStopGrace_IgnoresOtherServices(t *testing.T) {
+	missing := []byte("services:\n  worker:\n    image: x\n  nginx:\n    stop_grace_period: 99s\n")
+	if _, err := workerStopGrace(missing); err == nil {
+		t.Fatal("worker without stop_grace_period must be an error even if another service sets one")
+	}
+	ok := []byte("services:\n    worker:\n        stop_grace_period: 1m\n")
+	if d, err := workerStopGrace(ok); err != nil || d != time.Minute {
+		t.Fatalf("d=%v err=%v", d, err)
 	}
 }
