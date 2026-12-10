@@ -10,6 +10,13 @@ x-app: &app
     VOD_THEME_DIR: /srv/vod/theme
     VOD_SITE_NAME: ${VOD_SITE_NAME:-VOD}
     VOD_MEDIA_DIR: /srv/vod/media
+    # Sign-in e-mails. Dev/staging: Mailpit below (UI on :8025). Production: your relay, with auth and tls.
+    VOD_SMTP_ADDR: ${VOD_SMTP_ADDR:-mailpit:1025}
+    VOD_SMTP_TLS: ${VOD_SMTP_TLS:-none}
+    VOD_SMTP_USER: ${VOD_SMTP_USER:-}
+    VOD_SMTP_PASSWORD: ${VOD_SMTP_PASSWORD:-}
+    VOD_SMTP_FROM: ${VOD_SMTP_FROM:-VOD <no-reply@vod.local>}
+    VOD_VIEWER_ACCOUNTS: ${VOD_VIEWER_ACCOUNTS:-false}
     VOD_BASE_URL: ${VOD_BASE_URL:?set VOD_BASE_URL to the public address, e.g. https://vod.example.pl (http://localhost:8080 for local use)}
   volumes:
     - ./themes:/srv/vod/theme:ro
@@ -33,6 +40,12 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    restart: unless-stopped
+    ports:
+      - "${MAILPIT_UI_PORT:-8025}:8025"
 
   migrate:
     <<: *app

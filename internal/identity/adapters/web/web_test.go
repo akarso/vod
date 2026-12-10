@@ -285,4 +285,3 @@ func TestAdminStaticAndListing(t *testing.T) {
 		t.Fatalf("listing: %d", rec.Code)
 	}
 }
-

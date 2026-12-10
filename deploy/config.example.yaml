@@ -10,3 +10,8 @@ default_locale: pl
 log_level: info
 live_assets: false      # tylko dev: hash ?v= przy każdym renderze (VOD_LIVE_ASSETS=1)
 shutdown_timeout: 30s   # worker: czas na dokończenie jobów po SIGTERM (1s–10m, z jednostką)
+viewer_accounts: false  # true: widz może logować się linkiem (/account/*); false: tylko goście (konta-kadłuby w tle)
+smtp_addr: ""           # host:port przekaźnika; puste = maile tylko w logu (dev)
+smtp_tls: starttls      # none | starttls | tls
+smtp_from: "VOD <no-reply@vod.example.pl>"   # wymagane przy smtp_addr
+# smtp_user / smtp_password: najlepiej przez VOD_SMTP_USER / VOD_SMTP_PASSWORD

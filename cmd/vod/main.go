@@ -16,6 +16,8 @@ import (
 	catalogpg "github.com/akarso/vod/internal/catalog/adapters/postgres"
 	catalogweb "github.com/akarso/vod/internal/catalog/adapters/web"
 	catalogapp "github.com/akarso/vod/internal/catalog/app"
+	identityweb "github.com/akarso/vod/internal/identity/adapters/web"
+	"github.com/akarso/vod/internal/platform/admin"
 	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/db"
 	"github.com/akarso/vod/internal/platform/doctor"
@@ -25,6 +27,9 @@ import (
 	"github.com/akarso/vod/internal/platform/theme"
 	"github.com/akarso/vod/internal/platform/version"
 	"github.com/go-chi/chi/v5"
+
+	adminweb "github.com/akarso/vod/web/admin"
+	"github.com/akarso/vod/web/vendor"
 )
 
 type env struct {
@@ -47,6 +52,7 @@ func commands() map[string]command {
 		"worker":         {needsDB: true, run: runWorker},
 		"migrate":        {needsDB: true, run: runMigrate},
 		"doctor":         {needsDB: true, run: runDoctor},
+		"admin:create":   {needsDB: true, run: runAdminCreate},
 		"media:import":   {needsDB: true, run: runMediaImport},
 		"theme:check":    {run: runThemeCheck},
 		"theme:fixtures": {run: runThemeFixtures},
@@ -142,8 +148,28 @@ func runServe(e env) error {
 	get := func() (*theme.Engine, error) { return engine, nil }
 	storefront := theme.Handler(get, static, e.cfg.SiteName, log, false)
 	catalogSvc := catalogapp.NewService(catalogpg.NewRepo(pool))
+	mailer, err := newMailer(e.cfg, log)
+	if err != nil {
+		return err
+	}
+	adminR, err := admin.New(adminweb.FS, theme.NewStatic(adminweb.FS, vendor.FS), e.cfg.DefaultLocale)
+	if err != nil {
+		return err
+	}
+	if err := adminR.Check(); err != nil {
+		return err
+	}
+	idMail := loginMailer{engine: get, mail: mailer, ttl: 15 * time.Minute, site: e.cfg.SiteName}
+	idSvc := newIdentity(pool, e.cfg, idMail, log)
+	defer idSvc.Wait() // let in-flight sign-in mails finish before the pool closes
+	idWeb := identityweb.New(identityweb.Deps{Svc: idSvc, Admin: adminR, AdminStatic: theme.NewStatic(adminweb.FS, vendor.FS), Engine: get,
+		SiteName: e.cfg.SiteName, ViewerAccounts: e.cfg.ViewerAccounts, BaseURL: e.cfg.BaseURL, Log: log})
 	var mountErr error
 	router := httpx.NewRouter(httpx.Deps{Log: log, Pinger: pool, Mount: func(r chi.Router) {
+		if err := idWeb.Mount(r); err != nil {
+			mountErr = err
+			return
+		}
 		mountErr = catalogweb.Mount(r, catalogweb.Deps{Svc: catalogSvc, Engine: get, SiteName: e.cfg.SiteName, MediaDir: e.cfg.MediaDir, Log: log,
 			NotFound: theme.NotFoundHandler(get, e.cfg.SiteName, log, false)})
 		r.Handle("/*", storefront)
@@ -175,7 +201,7 @@ func runDoctor(e env) error {
 		p = pool
 	}
 	checks := doctor.Run(e.ctx, e.cfg, p)
-	checks = append(checks, themeCheck(e.cfg))
+	checks = append(checks, themeCheck(e.cfg), smtpCheck(e.cfg))
 	// Informational: compare with docker stop_grace_period / systemd TimeoutStopSec.
 	if e.cfg.LiveAssets {
 		checks = append(checks, doctor.Check{Name: "live_assets", OK: true, Detail: "info: enabled (development only; costs a file read and hash per asset per page view)"})
