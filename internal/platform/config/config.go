@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -28,6 +29,13 @@ type Config struct {
 	LogLevel        string        `yaml:"log_level"`
 	LiveAssets      bool          `yaml:"live_assets"`      // re-hash static assets per request (dev)
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"` // worker drain time on SIGTERM
+
+	ViewerAccounts bool   `yaml:"viewer_accounts"` // expose viewer login/account routes (off: guests only)
+	SMTPAddr       string `yaml:"smtp_addr"`       // host:port; empty = log mails instead of sending (dev)
+	SMTPUser       string `yaml:"smtp_user"`
+	SMTPPassword   string `yaml:"smtp_password"`
+	SMTPFrom       string `yaml:"smtp_from"` // required with smtp_addr
+	SMTPTLS        string `yaml:"smtp_tls"`  // none | starttls | tls
 }
 
 // LoadBase loads configuration without requiring a database (theme tools, version).
@@ -38,6 +46,7 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		SiteName:        "VOD",
 		DefaultLocale:   "pl",
 		LogLevel:        "info",
+		SMTPTLS:         "starttls",
 		ShutdownTimeout: 30 * time.Second,
 	}
 	if path != "" {
@@ -64,6 +73,18 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	set(&cfg.SiteName, "VOD_SITE_NAME")
 	set(&cfg.DefaultLocale, "VOD_DEFAULT_LOCALE")
 	set(&cfg.LogLevel, "VOD_LOG_LEVEL")
+	set(&cfg.SMTPAddr, "VOD_SMTP_ADDR")
+	set(&cfg.SMTPUser, "VOD_SMTP_USER")
+	set(&cfg.SMTPPassword, "VOD_SMTP_PASSWORD")
+	set(&cfg.SMTPFrom, "VOD_SMTP_FROM")
+	set(&cfg.SMTPTLS, "VOD_SMTP_TLS")
+	if v := getenv("VOD_VIEWER_ACCOUNTS"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: VOD_VIEWER_ACCOUNTS: %w", err)
+		}
+		cfg.ViewerAccounts = b
+	}
 	if getenv("VOD_LOCALES") != "" {
 		return Config{}, errors.New("config: VOD_LOCALES is no longer supported; the locale list lives in the theme's theme.yaml, the default in VOD_DEFAULT_LOCALE")
 	}
@@ -89,6 +110,17 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	}
 	if cfg.ShutdownTimeout < time.Second {
 		return Config{}, fmt.Errorf("config: shutdown_timeout %v is too small (minimum 1s; use a unit, e.g. 30s — a bare number in YAML means nanoseconds)", cfg.ShutdownTimeout)
+	}
+	if cfg.SMTPTLS != "none" && cfg.SMTPTLS != "starttls" && cfg.SMTPTLS != "tls" {
+		return Config{}, fmt.Errorf("config: invalid smtp_tls %q (want none, starttls or tls)", cfg.SMTPTLS)
+	}
+	if cfg.SMTPAddr != "" {
+		if _, _, err := net.SplitHostPort(cfg.SMTPAddr); err != nil {
+			return Config{}, fmt.Errorf("config: invalid smtp_addr %q (want host:port)", cfg.SMTPAddr)
+		}
+		if cfg.SMTPFrom == "" {
+			return Config{}, errors.New("config: smtp_from is required when smtp_addr is set")
+		}
 	}
 	var lvl slog.Level
 	if err := lvl.UnmarshalText([]byte(strings.ToLower(cfg.LogLevel))); err != nil {

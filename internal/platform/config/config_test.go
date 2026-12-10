@@ -190,3 +190,40 @@ func TestLoad_InvalidBaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_IdentityDefaults(t *testing.T) {
+	cfg, err := config.LoadBase("", env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ViewerAccounts || cfg.SMTPAddr != "" || cfg.SMTPTLS != "starttls" || cfg.SMTPFrom != "" {
+		t.Fatalf("defaults: %+v", cfg)
+	}
+}
+
+func TestLoad_IdentityEnv(t *testing.T) {
+	cfg, err := config.LoadBase("", env(map[string]string{
+		"VOD_VIEWER_ACCOUNTS": "true", "VOD_SMTP_ADDR": "mailpit:1025", "VOD_SMTP_USER": "u", "VOD_SMTP_PASSWORD": "p",
+		"VOD_SMTP_FROM": "VOD <no-reply@example.pl>", "VOD_SMTP_TLS": "none",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.ViewerAccounts || cfg.SMTPAddr != "mailpit:1025" || cfg.SMTPUser != "u" || cfg.SMTPPassword != "p" || cfg.SMTPTLS != "none" || cfg.SMTPFrom != "VOD <no-reply@example.pl>" {
+		t.Fatalf("env: %+v", cfg)
+	}
+}
+
+func TestLoad_IdentityValidation(t *testing.T) {
+	cases := map[string]map[string]string{
+		"VOD_VIEWER_ACCOUNTS": {"VOD_VIEWER_ACCOUNTS": "maybe"},
+		"smtp_tls":            {"VOD_SMTP_TLS": "ssl"},
+		"smtp_from":           {"VOD_SMTP_ADDR": "h:25", "VOD_SMTP_FROM": ""},
+		"smtp_addr":           {"VOD_SMTP_ADDR": "no-port", "VOD_SMTP_FROM": "a@b.pl"},
+	}
+	for want, m := range cases {
+		if _, err := config.LoadBase("", env(m)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: err = %v, want containing %q", m, err, want)
+		}
+	}
+}
