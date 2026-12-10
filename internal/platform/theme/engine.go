@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ type Engine struct {
 	live       bool     // re-hash assets on every call (theme:preview)
 	hashes     sync.Map // asset path -> hash
 	defaultLoc string
+	baseURL    string
 	pages      map[string]*template.Template
 }
 
@@ -104,30 +106,146 @@ func (e *Engine) Locales() []string  { return e.manifest.Locales }
 
 func (e *Engine) supports(locale string) bool { return slices.Contains(e.manifest.Locales, locale) }
 
+// WithBaseURL sets the public origin ("https://host", no trailing slash) used for absolute URLs.
+func (e *Engine) WithBaseURL(u string) *Engine {
+	e.baseURL = u
+	return e
+}
+
+// Locale prefix of URL paths: none for the default locale.
+func (e *Engine) prefix(locale string) string {
+	if locale == e.defaultLoc {
+		return ""
+	}
+	return "/" + locale
+}
+
+// Path is the URL path of a named route in a locale. Routes: home, catalog,
+// collection <slug>, title <slug>. Unknown route or missing argument is an error.
+func (e *Engine) Path(locale, route string, args ...string) (string, error) {
+	need := map[string]int{"home": 0, "catalog": 0, "collection": 1, "title": 1}
+	n, ok := need[route]
+	if !ok {
+		return "", fmt.Errorf("url: unknown route %q", route)
+	}
+	if len(args) != n {
+		return "", fmt.Errorf("url: route %q takes %d argument(s), got %d", route, n, len(args))
+	}
+	p := e.prefix(locale)
+	switch route {
+	case "home":
+		return p + "/", nil
+	case "catalog":
+		return p + "/catalog/", nil
+	case "collection":
+		return p + "/collections/" + url.PathEscape(args[0]), nil
+	}
+	return p + "/catalog/" + url.PathEscape(args[0]), nil
+}
+
 // HomePath is the URL path of the home page: "/" for the default locale, "/<locale>/" otherwise.
 func (e *Engine) HomePath(locale string) string {
-	if locale == e.defaultLoc {
-		return "/"
+	p, _ := e.Path(locale, "home")
+	return p
+}
+
+// Abs makes a path absolute with the configured base URL (the path itself when none is set).
+func (e *Engine) Abs(path string) string { return e.baseURL + path }
+
+// Media is the URL of a file below media_dir.
+func (e *Engine) Media(p string) string { return "/media/" + escapePath(p) }
+
+func escapePath(p string) string {
+	parts := strings.Split(p, "/")
+	for i, s := range parts {
+		parts[i] = url.PathEscape(s)
 	}
-	return "/" + locale + "/"
+	return strings.Join(parts, "/")
+}
+
+// T translates a key; ok is false when no layer has it (the key itself is returned).
+func (e *Engine) T(locale, key string) (string, bool) {
+	v := e.bundle.T(locale, key)
+	return v, v != key
+}
+
+// PageMeta describes a page for Base.
+type PageMeta struct {
+	Title       string
+	Description string
+	OGType      string
+	OGImage     string   // media path or "" (made absolute)
+	Route       string   // route name for Path
+	Args        []string // route arguments (the same in every locale)
+}
+
+// Base builds the common view-model fields, including hreflang alternates.
+func (e *Engine) Base(locale, siteName string, m PageMeta) (Base, error) {
+	own, err := e.Path(locale, m.Route, m.Args...)
+	if err != nil {
+		return Base{}, err
+	}
+	def, _ := e.Path(e.defaultLoc, m.Route, m.Args...)
+	b := Base{SiteName: siteName, Locale: locale, Title: m.Title, Description: m.Description,
+		Canonical: e.Abs(own), OGType: m.OGType, XDefault: e.Abs(def)}
+	if b.OGType == "" {
+		b.OGType = "website"
+	}
+	if m.OGImage != "" {
+		b.OGImage = e.Abs(e.Media(m.OGImage))
+	}
+	for _, l := range e.manifest.Locales {
+		if l == locale {
+			continue
+		}
+		p, _ := e.Path(l, m.Route, m.Args...)
+		b.AltLocales = append(b.AltLocales, LocaleLink{Locale: l, Name: e.bundle.T(l, "locale.name"), URL: p, AbsURL: e.Abs(p)})
+	}
+	return b, nil
 }
 
 // HomeVM builds the home page view-model for a locale.
 func (e *Engine) HomeVM(locale, siteName string) HomeVM {
-	b := Base{SiteName: siteName, Locale: locale, Title: e.bundle.T(locale, "home.title")}
-	for _, l := range e.manifest.Locales {
-		if l != locale {
-			b.AltLocales = append(b.AltLocales, LocaleLink{Locale: l, Name: e.bundle.T(l, "locale.name"), URL: e.HomePath(l)})
-		}
-	}
+	b, _ := e.Base(locale, siteName, PageMeta{Title: e.bundle.T(locale, "home.title"), Description: e.bundle.T(locale, "home.lead"), Route: "home"})
 	return HomeVM{Base: b}
+}
+
+// NotFoundVM builds the 404 page view-model.
+func (e *Engine) NotFoundVM(locale, siteName string) NotFoundVM {
+	b, _ := e.Base(locale, siteName, PageMeta{Title: e.bundle.T(locale, "notfound.title"), Route: "home"})
+	b.Canonical = "" // an error page has no canonical URL
+	return NotFoundVM{Base: b}
 }
 
 // Fixture returns an example view-model for a contract page.
 func (e *Engine) Fixture(page, locale string) (any, error) {
+	const site = "VOD"
 	switch page {
 	case "home":
-		return e.HomeVM(locale, "VOD"), nil
+		return e.HomeVM(locale, site), nil
+	case "notfound":
+		return e.NotFoundVM(locale, site), nil
+	case "catalog":
+		b, err := e.Base(locale, site, PageMeta{Title: e.bundle.T(locale, "catalog.title"), Route: "catalog"})
+		if err != nil {
+			return nil, err
+		}
+		tp, _ := e.Path(locale, "title", "sample")
+		cp, _ := e.Path(locale, "catalog")
+		colp, _ := e.Path(locale, "collection", "sample")
+		return CatalogVM{Base: b, Heading: e.bundle.T(locale, "catalog.title"), AllURL: cp, AllActive: true,
+			Titles:      []Card{{Name: "Sample title", URL: tp, Year: 2020, DurationMin: 90}, {Name: "Another title", URL: tp}},
+			Collections: []CollectionLink{{Name: "Sample collection", URL: colp}}}, nil
+	case "title":
+		b, err := e.Base(locale, site, PageMeta{Title: "Sample title", Description: "Sample synopsis.", OGType: "video.movie", Route: "title", Args: []string{"sample"}})
+		if err != nil {
+			return nil, err
+		}
+		cp, _ := e.Path(locale, "catalog")
+		colp, _ := e.Path(locale, "collection", "sample")
+		return TitleVM{Base: b, Name: "Sample title", Synopsis: "Sample synopsis.", Year: 2020, DurationMin: 90, CatalogURL: cp,
+			Credits:     []CreditVM{{Name: "Jan Kowalski", Role: "director"}},
+			Collections: []CollectionLink{{Name: "Sample collection", URL: colp}}}, nil
 	}
 	return nil, fmt.Errorf("theme: no fixture for page %q", page)
 }

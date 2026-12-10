@@ -51,7 +51,7 @@ func buildEngine(cfg config.Config, tfs fs.FS) (*theme.Engine, fs.FS, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return e, static, nil
+	return e.WithBaseURL(cfg.BaseURL), static, nil
 }
 
 // defaultPreviewAddr is loopback only: preview shows full error details to clients.

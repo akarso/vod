@@ -4,9 +4,28 @@ a11y:
   skip_to_content: Przejdź do treści
 nav:
   language: Wybór języka
+  main: Menu główne
+  catalog: Katalog
 home:
   title: Strona główna
   headline: Spektakle i filmy online
-  lead: Katalog pojawi się wkrótce.
+  lead: Obejrzyj spektakle i filmy z naszego katalogu.
+  browse: Przejdź do katalogu
+catalog:
+  title: Katalog
+  all: Wszystkie
+  collections: Kolekcje
+  empty: Nie ma jeszcze żadnych tytułów.
+title:
+  minutes: min
+  credits: Twórcy
+  collections: Kolekcje
+role:
+  director: Reżyseria
+  actor: Obsada
+  author: Autor
+notfound:
+  title: Nie znaleziono strony
+  text: Strona, której szukasz, nie istnieje lub została przeniesiona.
 footer:
   text: Wszystkie prawa zastrzeżone.

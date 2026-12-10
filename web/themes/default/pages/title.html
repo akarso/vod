@@ -1,0 +1,31 @@
+{{ define "content" }}
+<article class="title-page">
+  <p><a href="{{ .CatalogURL }}">&larr; {{ t "nav.catalog" }}</a></p>
+  <h1>{{ .Name }}</h1>
+  {{ if or .Year .DurationMin }}<p class="meta">{{ if .Year }}{{ .Year }}{{ end }}{{ if and .Year .DurationMin }} · {{ end }}{{ if .DurationMin }}{{ .DurationMin }} {{ t "title.minutes" }}{{ end }}</p>{{ end }}
+  {{ if .Images }}
+  <div class="gallery">
+    {{- range .Images }}
+    <img src="{{ .URL }}" alt="{{ .Alt }}">
+    {{- end }}
+  </div>
+  {{ end }}
+  {{ if .Synopsis }}<p class="synopsis">{{ .Synopsis }}</p>{{ end }}
+  {{ if .Credits }}
+  <h2>{{ t "title.credits" }}</h2>
+  <dl class="credits">
+    {{- range .Credits }}
+    <dt>{{ .Role }}</dt><dd>{{ .Name }}</dd>
+    {{- end }}
+  </dl>
+  {{ end }}
+  {{ if .Collections }}
+  <h2>{{ t "title.collections" }}</h2>
+  <ul class="chips">
+    {{- range .Collections }}
+    <li><a href="{{ .URL }}">{{ .Name }}</a></li>
+    {{- end }}
+  </ul>
+  {{ end }}
+</article>
+{{ end }}

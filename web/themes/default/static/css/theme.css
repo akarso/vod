@@ -15,3 +15,19 @@ body { margin: 0; font-family: var(--font-body); color: var(--color-text); backg
 a { color: var(--color-primary); }
 a:focus-visible { outline: 3px solid var(--color-primary); outline-offset: 2px; }
 main { max-width: 60rem; margin: 2rem auto; padding: 0 1.5rem; }
+.menu { list-style: none; display: flex; gap: 1rem; margin: 0; padding: 0; }
+.button { display: inline-block; padding: .6rem 1.2rem; background: var(--color-primary); color: #fff; text-decoration: none; border-radius: 4px; }
+.button:focus-visible { outline: 3px solid var(--color-text); outline-offset: 2px; }
+.chips { list-style: none; display: flex; flex-wrap: wrap; gap: .5rem; padding: 0; margin: 1rem 0; }
+.chips a { display: inline-block; padding: .25rem .75rem; border: 1px solid var(--color-primary); border-radius: 999px; text-decoration: none; }
+.chips a[aria-current="page"] { background: var(--color-primary); color: #fff; }
+.cards { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: 1.5rem; padding: 0; }
+.card a { display: block; text-decoration: none; color: inherit; }
+.card img, .poster-empty { display: block; width: 100%; aspect-ratio: 2 / 3; object-fit: cover; background: #e8e8e8; border-radius: 4px; }
+.card-name { display: block; margin-top: .5rem; font-weight: 600; color: var(--color-primary); }
+.meta { color: #595959; margin: .25rem 0; }
+.gallery { display: flex; gap: 1rem; flex-wrap: wrap; margin: 1rem 0; }
+.gallery img { max-width: 100%; max-height: 24rem; border-radius: 4px; }
+.credits { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
+.credits dt { font-weight: 600; }
+.credits dd { margin: 0; }
