@@ -15,6 +15,7 @@ catalog:
   title: Catalogue
   all: All
   collections: Collections
+  description: Catalogue of plays and films available online.
   empty: There are no titles yet.
 title:
   minutes: min

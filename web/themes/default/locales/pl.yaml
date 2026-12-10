@@ -15,6 +15,7 @@ catalog:
   title: Katalog
   all: Wszystkie
   collections: Kolekcje
+  description: Katalog spektakli i filmów dostępnych online.
   empty: Nie ma jeszcze żadnych tytułów.
 title:
   minutes: min

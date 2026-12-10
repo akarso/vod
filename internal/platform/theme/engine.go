@@ -271,3 +271,9 @@ func (e *Engine) Render(w io.Writer, page, locale string, vm any) error {
 	_, err = w.Write(buf.Bytes())
 	return err
 }
+
+// DefaultLocale is the locale served without a URL prefix and used as the text fallback.
+func (e *Engine) DefaultLocale() string { return e.defaultLoc }
+
+// MustT is T without the ok flag (the key itself when missing).
+func (e *Engine) MustT(locale, key string) string { return e.bundle.T(locale, key) }

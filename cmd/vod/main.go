@@ -12,6 +12,9 @@ import (
 	"syscall"
 	"time"
 
+	catalogpg "github.com/akarso/vod/internal/catalog/adapters/postgres"
+	catalogweb "github.com/akarso/vod/internal/catalog/adapters/web"
+	catalogapp "github.com/akarso/vod/internal/catalog/app"
 	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/db"
 	"github.com/akarso/vod/internal/platform/doctor"
@@ -135,8 +138,12 @@ func runServe(e env) error {
 		log.Warn("live_assets is enabled: static files are re-read and hashed on every page view; use only in development")
 		engine.WithLiveAssets()
 	}
-	storefront := theme.Handler(func() (*theme.Engine, error) { return engine, nil }, static, e.cfg.SiteName, log, false)
+	get := func() (*theme.Engine, error) { return engine, nil }
+	storefront := theme.Handler(get, static, e.cfg.SiteName, log, false)
+	catalogSvc := catalogapp.NewService(catalogpg.NewRepo(pool))
 	router := httpx.NewRouter(httpx.Deps{Log: log, Pinger: pool, Mount: func(r chi.Router) {
+		catalogweb.Mount(r, catalogweb.Deps{Svc: catalogSvc, Engine: get, SiteName: e.cfg.SiteName, MediaDir: e.cfg.MediaDir, Log: log,
+			NotFound: theme.NotFoundHandler(get, e.cfg.SiteName, log, false)})
 		r.Handle("/*", storefront)
 	}})
 	return httpx.Serve(e.ctx, e.cfg.HTTPAddr, router, log)

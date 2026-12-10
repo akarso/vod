@@ -115,6 +115,6 @@ func runThemePreview(e env) error {
 		return engine.WithLiveAssets(), nil
 	}
 	log := logx.New(e.cfg.LogLevel)
-	h := theme.Handler(get, static, e.cfg.SiteName, log, true)
+	h := theme.PreviewHandler(get, static, e.cfg.SiteName, log)
 	return httpx.Serve(e.ctx, *addr, middleware.RequestID(h), log)
 }
