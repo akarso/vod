@@ -14,3 +14,17 @@ sql:
             go_type: github.com/google/uuid.UUID
           - db_type: timestamptz
             go_type: time.Time
+  - engine: postgresql
+    schema: migrations
+    queries: internal/catalog/adapters/postgres/queries
+    gen:
+      go:
+        package: gen
+        out: internal/catalog/adapters/postgres/gen
+        sql_package: pgx/v5
+        emit_methods_with_db_argument: false
+        overrides:
+          - db_type: uuid
+            go_type: github.com/google/uuid.UUID
+          - db_type: timestamptz
+            go_type: time.Time
