@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Collection struct {
@@ -41,10 +42,36 @@ type DomainEvent struct {
 	OccurredAt time.Time
 }
 
+type LinkRequest struct {
+	ID        int64
+	Email     string
+	Ip        string
+	CreatedAt time.Time
+}
+
+type LoginLink struct {
+	ID        uuid.UUID
+	UserID    uuid.UUID
+	TokenHash []byte
+	Scope     string
+	ExpiresAt time.Time
+	UsedAt    pgtype.Timestamptz
+	CreatedAt time.Time
+}
+
 type ProcessedEvent struct {
 	EventID     uuid.UUID
 	Handler     string
 	ProcessedAt time.Time
+}
+
+type Session struct {
+	TokenHash  []byte
+	UserID     uuid.UUID
+	Scope      string
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
+	LastSeenAt time.Time
 }
 
 type Title struct {
@@ -76,4 +103,14 @@ type TitleTranslation struct {
 	Locale   string
 	Name     string
 	Synopsis string
+}
+
+type User struct {
+	ID          uuid.UUID
+	Email       string
+	Kind        string
+	Role        pgtype.Text
+	Disabled    bool
+	CreatedAt   time.Time
+	LastLoginAt pgtype.Timestamptz
 }

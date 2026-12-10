@@ -1,0 +1,44 @@
+-- name: UserByEmail :one
+SELECT id, email, kind, role, disabled FROM users WHERE email = $1;
+
+-- name: InsertShellOrGet :one
+INSERT INTO users (id, email, kind) VALUES ($1, $2, $3)
+ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email
+RETURNING id, email, kind, role, disabled;
+
+-- name: UpsertAdminUser :one
+INSERT INTO users (id, email, kind, role) VALUES ($1, $2, 'registered', $3)
+ON CONFLICT (email) DO UPDATE SET role = EXCLUDED.role, disabled = false
+RETURNING id, email, kind, role, disabled, (xmax = 0) AS created;
+
+-- name: InsertLoginLink :exec
+INSERT INTO login_links (id, user_id, token_hash, scope, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6);
+
+-- name: ConsumeLoginLink :one
+UPDATE login_links SET used_at = $3
+WHERE token_hash = $1 AND scope = $2 AND used_at IS NULL AND expires_at > $3
+RETURNING user_id;
+
+-- name: UserByID :one
+SELECT id, email, kind, role, disabled FROM users WHERE id = $1;
+
+-- name: TouchLastLogin :exec
+UPDATE users SET last_login_at = $2 WHERE id = $1;
+
+-- name: InsertSession :exec
+INSERT INTO sessions (token_hash, user_id, scope, created_at, expires_at, last_seen_at) VALUES ($1, $2, $3, $4, $5, $4);
+
+-- name: SessionUser :one
+SELECT u.id, u.email, u.kind, u.role, u.disabled
+FROM sessions s JOIN users u ON u.id = s.user_id
+WHERE s.token_hash = $1 AND s.scope = $2 AND s.expires_at > $3;
+
+-- name: DeleteSession :exec
+DELETE FROM sessions WHERE token_hash = $1;
+
+-- name: InsertLinkRequest :exec
+INSERT INTO link_requests (email, ip, created_at) VALUES ($1, $2, $3);
+
+-- name: CountLinkRequests :one
+SELECT count(*) FILTER (WHERE email = $1) AS by_email, count(*) FILTER (WHERE ip = $2) AS by_ip
+FROM link_requests WHERE created_at > $3 AND (email = $1 OR ip = $2);
