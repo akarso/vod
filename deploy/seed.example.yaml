@@ -1,0 +1,20 @@
+# Przykładowy seed katalogu: vod media:import deploy/seed.example.yaml
+# Zdjęcia: ścieżki względem VOD_MEDIA_DIR. Import jest idempotentny (upsert po slugu).
+contributors:
+  - {slug: jan-kowalski, name: Jan Kowalski}
+collections:
+  - slug: dramat
+    position: 1
+    names: {pl: Dramat, en: Drama}
+titles:
+  - slug: wesele
+    year: 2019
+    duration_min: 120
+    published: true          # false = szkic, niewidoczny publicznie
+    translations:
+      pl: {name: Wesele, synopsis: Opis spektaklu.}
+      en: {name: The Wedding, synopsis: Description of the play.}
+    images: [wesele.jpg]
+    credits:
+      - {contributor: jan-kowalski, role: director}   # role: klucz tłumaczenia role.<klucz> w motywie
+    collections: [dramat]

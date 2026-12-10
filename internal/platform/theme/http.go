@@ -83,6 +83,7 @@ func Handler(get func() (*Engine, error), static fs.FS, siteName string, log *sl
 			mux.Handle("GET "+trimmed, http.RedirectHandler(p, http.StatusMovedPermanently))
 		}
 	}
+	mux.Handle("GET /", NotFoundHandler(get, siteName, log, debug))
 	mux.Handle("GET /static/", http.StripPrefix("/static/", noDirListing(http.FileServerFS(static))))
 	return mux
 }
@@ -106,5 +107,38 @@ func noDirListing(next http.Handler) http.Handler {
 			return
 		}
 		next.ServeHTTP(w, r)
+	})
+}
+
+// LocaleOfPath returns the locale a URL path belongs to: its first segment when that is
+// a non-default locale of the theme, the default locale otherwise.
+func (e *Engine) LocaleOfPath(p string) string {
+	if first, _, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/"); first != "" && first != e.defaultLoc && e.supports(first) {
+		return first
+	}
+	return e.defaultLoc
+}
+
+// NotFoundHandler renders the theme's 404 page (status 404) in the locale of the request path.
+func NotFoundHandler(get func() (*Engine, error), siteName string, log *slog.Logger, debug bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		eng, err := get()
+		var buf bytes.Buffer
+		if err == nil {
+			loc := eng.LocaleOfPath(r.URL.Path)
+			err = eng.Render(&buf, "notfound", loc, eng.NotFoundVM(loc, siteName))
+		}
+		if err != nil {
+			log.Error("render 404", "request_id", middleware.GetReqID(r.Context()), "path", r.URL.Path, "error", err)
+			if debug {
+				http.Error(w, "not found (and the 404 page failed: "+err.Error()+")", http.StatusNotFound)
+				return
+			}
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write(buf.Bytes())
 	})
 }

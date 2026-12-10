@@ -8,7 +8,7 @@ import (
 	"io/fs"
 )
 
-// funcs are the template functions of contract 1: t, asset, url.
+// funcs are the template functions of contract 1: t, asset, url, media.
 func (e *Engine) funcs(locale string) template.FuncMap {
 	return template.FuncMap{
 		"t": func(key string) string { return e.bundle.T(locale, key) },
@@ -30,13 +30,8 @@ func (e *Engine) funcs(locale string) template.FuncMap {
 			e.hashes.Store(p, h)
 			return assetURL(p, h), nil
 		},
-		"url": func(name string) (string, error) {
-			switch name {
-			case "home":
-				return e.HomePath(locale), nil
-			}
-			return "", fmt.Errorf("url: unknown route %q", name)
-		},
+		"url":   func(route string, args ...string) (string, error) { return e.Path(locale, route, args...) },
+		"media": func(p string) string { return e.Media(p) },
 	}
 }
 

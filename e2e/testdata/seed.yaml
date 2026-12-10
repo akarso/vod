@@ -1,0 +1,41 @@
+contributors:
+  - {slug: jan-kowalski, name: Jan Kowalski}
+  - {slug: ewa-nowak, name: Ewa Nowak}
+collections:
+  - slug: dramat
+    position: 1
+    names: {pl: Dramat, en: Drama}
+  - slug: komedia
+    position: 2
+    names: {pl: Komedia, en: Comedy}
+titles:
+  - slug: wesele
+    year: 2019
+    duration_min: 120
+    published: true
+    translations:
+      pl: {name: Wesele, synopsis: "Klasyczny dramat Wyspiańskiego."}
+      en: {name: The Wedding, synopsis: "Wyspiański's classic drama."}
+    images: [wesele.png]
+    credits:
+      - {contributor: jan-kowalski, role: director}
+      - {contributor: ewa-nowak, role: actor}
+    collections: [dramat]
+  - slug: lalka
+    year: 2021
+    duration_min: 95
+    published: true
+    translations:
+      pl: {name: Lalka, synopsis: "Adaptacja powieści Prusa."}
+      en: {name: The Doll, synopsis: "An adaptation of Prus's novel."}
+    images: [lalka.png]
+    credits:
+      - {contributor: jan-kowalski, role: director}
+    collections: [dramat]
+  - slug: zemsta
+    year: 2018
+    published: true
+    translations:
+      pl: {name: Zemsta, synopsis: "Komedia Fredry."}
+    images: [zemsta.png]
+    collections: [komedia]

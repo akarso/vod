@@ -4,9 +4,29 @@ a11y:
   skip_to_content: Skip to content
 nav:
   language: Language
+  main: Main menu
+  catalog: Catalogue
 home:
   title: Home
   headline: Plays and films online
-  lead: The catalogue is coming soon.
+  lead: Watch plays and films from our catalogue.
+  browse: Browse the catalogue
+catalog:
+  title: Catalogue
+  all: All
+  collections: Collections
+  description: Catalogue of plays and films available online.
+  empty: There are no titles yet.
+title:
+  minutes: min
+  credits: Credits
+  collections: Collections
+role:
+  director: Director
+  actor: Cast
+  author: Author
+notfound:
+  title: Page not found
+  text: The page you are looking for does not exist or has moved.
 footer:
   text: All rights reserved.

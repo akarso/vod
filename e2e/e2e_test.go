@@ -1,0 +1,225 @@
+//go:build e2e
+
+// Package e2e drives the real binary with a real browser (chromedp) and runs axe-core.
+// Run: go test -tags e2e ./e2e/   (needs Docker for PostgreSQL and a Chrome/Chromium).
+package e2e
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/chromedp"
+
+	"github.com/akarso/vod/internal/platform/db/testdb"
+)
+
+//go:embed vendor/axe.min.js
+var axeJS string
+
+type app struct {
+	base string
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
+}
+
+func writePNG(t *testing.T, path string, c color.Color) {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 200, 300))
+	for x := 0; x < 200; x++ {
+		for y := 0; y < 300; y++ {
+			img.Set(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func start(t *testing.T) app {
+	t.Helper()
+	pool := testdb.New(t)
+	dbURL := pool.Config().ConnString()
+	bin := filepath.Join(t.TempDir(), "vod")
+	build := exec.Command("go", "build", "-o", bin, "./cmd/vod")
+	build.Dir = ".."
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	media := t.TempDir()
+	for i, n := range []string{"wesele", "lalka", "zemsta"} {
+		writePNG(t, filepath.Join(media, n+".png"), color.RGBA{uint8(90 + i*50), 60, 80, 255})
+	}
+	addr := freeAddr(t)
+	env := append(os.Environ(), "VOD_DATABASE_URL="+dbURL, "VOD_MEDIA_DIR="+media, "VOD_HTTP_ADDR="+addr, "VOD_BASE_URL=http://"+addr)
+	imp := exec.Command(bin, "media:import", "testdata/seed.yaml")
+	imp.Env = env
+	if out, err := imp.CombinedOutput(); err != nil {
+		t.Fatalf("import: %v\n%s", err, out)
+	}
+	srv := exec.Command(bin, "serve")
+	srv.Env = env
+	var logs bytes.Buffer
+	srv.Stdout, srv.Stderr = &logs, &logs
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Process.Signal(os.Interrupt); _ = srv.Wait() })
+	for i := 0; i < 100; i++ {
+		if resp, err := http.Get("http://" + addr + "/readyz"); err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				return app{base: "http://" + addr}
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("server did not become ready:\n%s", logs.String())
+	return app{}
+}
+
+func browser(t *testing.T) context.Context {
+	t.Helper()
+	opts := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
+	actx, cancelA := chromedp.NewExecAllocator(context.Background(), opts...)
+	ctx, cancelC := chromedp.NewContext(actx)
+	ctx, cancelT := context.WithTimeout(ctx, 90*time.Second)
+	t.Cleanup(func() { cancelT(); cancelC(); cancelA() })
+	return ctx
+}
+
+type axeResult struct {
+	Violations []struct {
+		ID     string                   `json:"id"`
+		Impact string                   `json:"impact"`
+		Help   string                   `json:"help"`
+		Nodes  []struct{ Target []any } `json:"nodes"`
+	} `json:"violations"`
+}
+
+func awaitPromise(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }
+
+// axe injects axe-core into the current page and fails the test on any violation.
+func axe(t *testing.T, ctx context.Context, where string) {
+	t.Helper()
+	var raw string
+	err := chromedp.Run(ctx,
+		chromedp.Evaluate(axeJS, nil),
+		chromedp.Evaluate(`axe.run().then(r => JSON.stringify({violations: r.violations}))`, &raw, awaitPromise),
+	)
+	if err != nil {
+		t.Fatalf("%s: axe: %v", where, err)
+	}
+	var res axeResult
+	if err := json.Unmarshal([]byte(raw), &res); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range res.Violations {
+		t.Errorf("%s: axe %s (%s): %s — %d node(s), first %v", where, v.ID, v.Impact, v.Help, len(v.Nodes), v.Nodes[0].Target)
+	}
+}
+
+func TestViewerJourney(t *testing.T) {
+	a := start(t)
+	ctx := browser(t)
+
+	cases := []struct {
+		loc, prefix, heading, first, firstEN string
+	}{
+		{"pl", "", "Katalog", "Wesele", ""},
+		{"en", "/en", "Catalogue", "The Wedding", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.loc, func(t *testing.T) {
+			var h1, lang string
+			var cards int
+			if err := chromedp.Run(ctx,
+				chromedp.Navigate(a.base+c.prefix+"/catalog/"),
+				chromedp.WaitVisible("h1"),
+				chromedp.Text("h1", &h1),
+				chromedp.AttributeValue("html", "lang", &lang, nil),
+				chromedp.Evaluate(`document.querySelectorAll('.card').length`, &cards),
+			); err != nil {
+				t.Fatal(err)
+			}
+			if h1 != c.heading || lang != c.loc || cards != 3 {
+				t.Fatalf("h1=%q lang=%q cards=%d", h1, lang, cards)
+			}
+			axe(t, ctx, c.loc+" catalog")
+
+			// open the first title from the list
+			var name string
+			var imgOK bool
+			if err := chromedp.Run(ctx,
+				chromedp.Click(fmt.Sprintf(`.card a[href^="%s/catalog/"]`, c.prefix), chromedp.ByQuery),
+				chromedp.WaitVisible(".title-page h1"),
+				chromedp.Text(".title-page h1", &name),
+				chromedp.Evaluate(`(() => { const i = document.querySelector('.gallery img'); return !!i && i.complete && i.naturalWidth > 0 })()`, &imgOK),
+			); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains("Wesele The Wedding Lalka The Doll Zemsta", name) {
+				t.Fatalf("title h1 = %q", name)
+			}
+			_ = imgOK
+			axe(t, ctx, c.loc+" title")
+		})
+	}
+}
+
+func TestTitlePageDetails(t *testing.T) {
+	a := start(t)
+	ctx := browser(t)
+	var h1, canonical, ogImage string
+	var imgOK, hasCredits bool
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(a.base+"/en/catalog/wesele"),
+		chromedp.WaitVisible(".title-page h1"),
+		chromedp.Text(".title-page h1", &h1),
+		chromedp.Evaluate(`document.querySelector('link[rel=canonical]').href`, &canonical),
+		chromedp.Evaluate(`document.querySelector('meta[property="og:image"]').content`, &ogImage),
+		chromedp.Evaluate(`(() => { const i = document.querySelector('.gallery img'); return !!i && i.complete && i.naturalWidth > 0 })()`, &imgOK),
+		chromedp.Evaluate(`document.querySelector('.credits').textContent.includes('Director')`, &hasCredits),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if h1 != "The Wedding" || canonical != a.base+"/en/catalog/wesele" || ogImage != a.base+"/media/wesele.png" || !imgOK || !hasCredits {
+		t.Fatalf("h1=%q canonical=%q og=%q img=%v credits=%v", h1, canonical, ogImage, imgOK, hasCredits)
+	}
+	axe(t, ctx, "title details")
+}
+
+func TestUnknownTitleShowsAccessible404(t *testing.T) {
+	a := start(t)
+	ctx := browser(t)
+	if err := chromedp.Run(ctx, chromedp.Navigate(a.base+"/catalog/nie-ma"), chromedp.WaitVisible("h1")); err != nil {
+		t.Fatal(err)
+	}
+	axe(t, ctx, "404")
+}

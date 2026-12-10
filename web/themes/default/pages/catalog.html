@@ -1,0 +1,28 @@
+{{ define "content" }}
+<h1>{{ .Heading }}</h1>
+{{ if .Collections }}
+<nav aria-label="{{ t "catalog.collections" }}">
+  <ul class="chips">
+    <li><a href="{{ .AllURL }}"{{ if .AllActive }} aria-current="page"{{ end }}>{{ t "catalog.all" }}</a></li>
+    {{- range .Collections }}
+    <li><a href="{{ .URL }}"{{ if .Active }} aria-current="page"{{ end }}>{{ .Name }}</a></li>
+    {{- end }}
+  </ul>
+</nav>
+{{ end }}
+{{ if .Titles }}
+<ul class="cards">
+  {{- range .Titles }}
+  <li class="card">
+    <a href="{{ .URL }}">
+      {{ if .Poster }}<img src="{{ .Poster }}" alt="" loading="lazy">{{ else }}<span class="poster-empty" aria-hidden="true"></span>{{ end }}
+      <span class="card-name">{{ .Name }}</span>
+    </a>
+    {{ if or .Year .DurationMin }}<p class="meta">{{ if .Year }}{{ .Year }}{{ end }}{{ if and .Year .DurationMin }} · {{ end }}{{ if .DurationMin }}{{ .DurationMin }} {{ t "title.minutes" }}{{ end }}</p>{{ end }}
+  </li>
+  {{- end }}
+</ul>
+{{ else }}
+<p>{{ t "catalog.empty" }}</p>
+{{ end }}
+{{ end }}

@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"sort"
 	"syscall"
 	"time"
 
+	catalogpg "github.com/akarso/vod/internal/catalog/adapters/postgres"
+	catalogweb "github.com/akarso/vod/internal/catalog/adapters/web"
+	catalogapp "github.com/akarso/vod/internal/catalog/app"
 	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/db"
 	"github.com/akarso/vod/internal/platform/doctor"
@@ -43,6 +47,7 @@ func commands() map[string]command {
 		"worker":         {needsDB: true, run: runWorker},
 		"migrate":        {needsDB: true, run: runMigrate},
 		"doctor":         {needsDB: true, run: runDoctor},
+		"media:import":   {needsDB: true, run: runMediaImport},
 		"theme:check":    {run: runThemeCheck},
 		"theme:fixtures": {run: runThemeFixtures},
 		"theme:preview":  {run: runThemePreview},
@@ -134,11 +139,31 @@ func runServe(e env) error {
 		log.Warn("live_assets is enabled: static files are re-read and hashed on every page view; use only in development")
 		engine.WithLiveAssets()
 	}
-	storefront := theme.Handler(func() (*theme.Engine, error) { return engine, nil }, static, e.cfg.SiteName, log, false)
+	get := func() (*theme.Engine, error) { return engine, nil }
+	storefront := theme.Handler(get, static, e.cfg.SiteName, log, false)
+	catalogSvc := catalogapp.NewService(catalogpg.NewRepo(pool))
+	var mountErr error
 	router := httpx.NewRouter(httpx.Deps{Log: log, Pinger: pool, Mount: func(r chi.Router) {
+		mountErr = catalogweb.Mount(r, catalogweb.Deps{Svc: catalogSvc, Engine: get, SiteName: e.cfg.SiteName, MediaDir: e.cfg.MediaDir, Log: log,
+			NotFound: theme.NotFoundHandler(get, e.cfg.SiteName, log, false)})
 		r.Handle("/*", storefront)
 	}})
+	if mountErr != nil {
+		return mountErr
+	}
+	if isLocalBaseURL(e.cfg.BaseURL) {
+		log.Warn("base_url points at localhost: canonical, hreflang, Open Graph and sitemap URLs will be wrong in production; set VOD_BASE_URL", "base_url", e.cfg.BaseURL)
+	}
 	return httpx.Serve(e.ctx, e.cfg.HTTPAddr, router, log)
+}
+
+func isLocalBaseURL(s string) bool {
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	h := u.Hostname()
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
 func runDoctor(e env) error {
@@ -154,6 +179,9 @@ func runDoctor(e env) error {
 	// Informational: compare with docker stop_grace_period / systemd TimeoutStopSec.
 	if e.cfg.LiveAssets {
 		checks = append(checks, doctor.Check{Name: "live_assets", OK: true, Detail: "info: enabled (development only; costs a file read and hash per asset per page view)"})
+	}
+	if isLocalBaseURL(e.cfg.BaseURL) {
+		checks = append(checks, doctor.Check{Name: "base_url", OK: true, Detail: "info: " + e.cfg.BaseURL + " is a local address; set VOD_BASE_URL before going public (canonical, hreflang, OG, sitemap)"})
 	}
 	checks = append(checks, doctor.Check{Name: "worker_stop", OK: true, Detail: fmt.Sprintf("info: worst-case stop %s; keep stop_grace_period / TimeoutStopSec above it", eventbus.WorstCaseStop(e.cfg.ShutdownTimeout))})
 	for _, c := range checks {

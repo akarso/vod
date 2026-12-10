@@ -51,7 +51,7 @@ func buildEngine(cfg config.Config, tfs fs.FS) (*theme.Engine, fs.FS, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return e, static, nil
+	return e.WithBaseURL(cfg.BaseURL), static, nil
 }
 
 // defaultPreviewAddr is loopback only: preview shows full error details to clients.
@@ -115,6 +115,6 @@ func runThemePreview(e env) error {
 		return engine.WithLiveAssets(), nil
 	}
 	log := logx.New(e.cfg.LogLevel)
-	h := theme.Handler(get, static, e.cfg.SiteName, log, true)
+	h := theme.PreviewHandler(get, static, e.cfg.SiteName, log)
 	return httpx.Serve(e.ctx, *addr, middleware.RequestID(h), log)
 }

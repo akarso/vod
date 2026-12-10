@@ -3,6 +3,8 @@ http_addr: ":8080"
 database_url: postgres://vod:CHANGE_ME@localhost:5432/vod?sslmode=disable
 theme_dir: /srv/vod/theme
 site_name: VOD
+base_url: https://vod.example.pl   # publiczny adres (canonical, OG, sitemap); bez końcowego /
+media_dir: /srv/vod/media          # zdjęcia katalogu, serwowane pod /media/
 default_locale: pl
 # Lista języków i kolejność: theme.yaml motywu; default_locale musi na niej być.
 log_level: info

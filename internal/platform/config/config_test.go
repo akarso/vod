@@ -165,3 +165,28 @@ func TestLoad_LiveAssetsEmptyZeroFalseMeanOff(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_MediaDirAndBaseURL(t *testing.T) {
+	cfg, err := config.LoadBase("", env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.BaseURL != "http://localhost:8080" || cfg.MediaDir != "" {
+		t.Fatalf("defaults: BaseURL=%q MediaDir=%q", cfg.BaseURL, cfg.MediaDir)
+	}
+	cfg, err = config.LoadBase("", env(map[string]string{"VOD_MEDIA_DIR": "/srv/media", "VOD_BASE_URL": "https://vod.example.pl"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MediaDir != "/srv/media" || cfg.BaseURL != "https://vod.example.pl" {
+		t.Fatalf("env: BaseURL=%q MediaDir=%q", cfg.BaseURL, cfg.MediaDir)
+	}
+}
+
+func TestLoad_InvalidBaseURL(t *testing.T) {
+	for _, v := range []string{"vod.example.pl", "ftp://x", "https://x/", "https://x/path", "https://", "https://u:p@x"} {
+		if _, err := config.LoadBase("", env(map[string]string{"VOD_BASE_URL": v})); err == nil || !strings.Contains(err.Error(), "base_url") {
+			t.Errorf("base_url %q: err = %v, want base_url error", v, err)
+		}
+	}
+}

@@ -31,15 +31,18 @@ func Run(ctx context.Context, cfg config.Config, db Pinger) []Check {
 		out = append(out, Check{Name: "database", OK: true, Detail: "reachable"})
 	}
 
-	if cfg.ThemeDir != "" {
-		st, err := os.Stat(cfg.ThemeDir)
+	for _, d := range []struct{ name, dir string }{{"theme_dir", cfg.ThemeDir}, {"media_dir", cfg.MediaDir}} {
+		if d.dir == "" {
+			continue
+		}
+		st, err := os.Stat(d.dir)
 		switch {
 		case err != nil:
-			out = append(out, Check{Name: "theme_dir", Detail: err.Error()})
+			out = append(out, Check{Name: d.name, Detail: err.Error()})
 		case !st.IsDir():
-			out = append(out, Check{Name: "theme_dir", Detail: fmt.Sprintf("%s is not a directory", cfg.ThemeDir)})
+			out = append(out, Check{Name: d.name, Detail: fmt.Sprintf("%s is not a directory", d.dir)})
 		default:
-			out = append(out, Check{Name: "theme_dir", OK: true, Detail: cfg.ThemeDir})
+			out = append(out, Check{Name: d.name, OK: true, Detail: d.dir})
 		}
 	}
 	return out

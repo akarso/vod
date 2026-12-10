@@ -1,0 +1,161 @@
+package postgres_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/akarso/vod/internal/catalog/adapters/postgres"
+	"github.com/akarso/vod/internal/catalog/adapters/seed"
+	"github.com/akarso/vod/internal/catalog/domain"
+	"github.com/akarso/vod/internal/platform/db/testdb"
+)
+
+const doc = `
+contributors:
+  - {slug: jan, name: Jan Kowalski}
+  - {slug: ewa, name: Ewa Nowak}
+collections:
+  - {slug: dramat, position: 2, names: {pl: Dramat, en: Drama}}
+  - {slug: komedia, position: 1, names: {pl: Komedia}}
+  - {slug: puste, position: 3, names: {pl: Puste}}
+titles:
+  - slug: wesele
+    year: 2019
+    published: true
+    translations: {pl: {name: Wesele, synopsis: Opis}, en: {name: The Wedding}}
+    images: [a.jpg, b.jpg]
+    credits: [{contributor: ewa, role: actor}, {contributor: jan, role: director}]
+    collections: [dramat]
+  - slug: lalka
+    year: 2021
+    published: true
+    translations: {pl: {name: Lalka}}
+    collections: [dramat, komedia]
+  - slug: szkic
+    published: false
+    translations: {pl: {name: Szkic}}
+    collections: [puste]
+`
+
+func parse(t *testing.T, src string) seed.Doc {
+	t.Helper()
+	// images need media_dir; reuse validation without files by dropping image check
+	d, err := seed.Parse(strings.NewReader(src), seed.Options{DefaultLocale: "pl", Locales: []string{"pl", "en"}, MediaDir: mediaWith(t, "a.jpg", "b.jpg")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestImportAndRead(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	if err := postgres.Import(ctx, pool, parse(t, doc)); err != nil {
+		t.Fatal(err)
+	}
+	repo := postgres.NewRepo(pool)
+
+	titles, err := repo.ListPublished(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(titles) != 2 || titles[0].Slug != "lalka" || titles[1].Slug != "wesele" {
+		t.Fatalf("published list (year desc, no drafts) = %+v", titles)
+	}
+	w, err := repo.GetPublished(ctx, "wesele")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.Year != 2019 || w.Translations["en"].Name != "The Wedding" || w.Translations["pl"].Synopsis != "Opis" {
+		t.Fatalf("title = %+v", w)
+	}
+	if len(w.Images) != 2 || w.Images[0] != "a.jpg" {
+		t.Fatalf("images = %v", w.Images)
+	}
+	if len(w.Credits) != 2 || w.Credits[0].Name != "Ewa Nowak" || w.Credits[0].Role != "actor" {
+		t.Fatalf("credits keep seed order: %+v", w.Credits)
+	}
+	if len(w.Collections) != 1 || w.Collections[0].Names["en"] != "Drama" {
+		t.Fatalf("collections = %+v", w.Collections)
+	}
+	if _, err := repo.GetPublished(ctx, "szkic"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("draft must be not found, got %v", err)
+	}
+	if _, err := repo.GetPublished(ctx, "nie-ma"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("unknown must be not found, got %v", err)
+	}
+	cols, err := repo.ListCollections(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cols) != 2 || cols[0].Slug != "komedia" || cols[1].Slug != "dramat" {
+		t.Fatalf("collections with published titles, by position: %+v", cols)
+	}
+	inDrama, err := repo.ListPublished(ctx, "dramat")
+	if err != nil || len(inDrama) != 2 {
+		t.Fatalf("dramat = %+v err=%v", inDrama, err)
+	}
+}
+
+func TestImportIsIdempotentAndReplacesChildren(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	d := parse(t, doc)
+	for i := 0; i < 2; i++ {
+		if err := postgres.Import(ctx, pool, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := postgres.NewRepo(pool)
+	w, err := repo.GetPublished(ctx, "wesele")
+	if err != nil || len(w.Images) != 2 || len(w.Credits) != 2 || len(w.Collections) != 1 {
+		t.Fatalf("duplicated after re-import: %+v err=%v", w, err)
+	}
+	// unpublish + drop an image
+	changed := strings.Replace(strings.Replace(doc, "images: [a.jpg, b.jpg]", "images: [b.jpg]", 1), "slug: lalka\n    year: 2021\n    published: true", "slug: lalka\n    year: 2021\n    published: false", 1)
+	if err := postgres.Import(ctx, pool, parse(t, changed)); err != nil {
+		t.Fatal(err)
+	}
+	w, _ = repo.GetPublished(ctx, "wesele")
+	if len(w.Images) != 1 || w.Images[0] != "b.jpg" {
+		t.Fatalf("images not replaced: %v", w.Images)
+	}
+	if _, err := repo.GetPublished(ctx, "lalka"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("unpublished title still visible: %v", err)
+	}
+}
+
+func TestImportIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	d := parse(t, doc)
+	// Violates the DB constraint (empty path) after earlier rows were written.
+	d.Titles[len(d.Titles)-1].Images = []string{""}
+	if err := postgres.Import(ctx, pool, d); err == nil {
+		t.Fatal("want error")
+	}
+	titles, err := postgres.NewRepo(pool).ListPublished(ctx, "")
+	if err != nil || len(titles) != 0 {
+		t.Fatalf("failed import left data: %+v err=%v", titles, err)
+	}
+}
+
+func TestListSitemap(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	if err := postgres.Import(ctx, pool, parse(t, doc)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := postgres.NewRepo(pool).ListSitemap(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Slug != "lalka" || got[1].Slug != "wesele" {
+		t.Fatalf("published only, by slug: %+v", got)
+	}
+	if len(got[0].Locales) != 1 || got[0].Locales[0] != "pl" || len(got[1].Locales) != 2 {
+		t.Fatalf("locales: %+v", got)
+	}
+}

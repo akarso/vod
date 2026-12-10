@@ -2,6 +2,7 @@ package theme_test
 
 import (
 	"bytes"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/akarso/vod/internal/platform/theme"
+	defaulttheme "github.com/akarso/vod/web/themes/default"
 	"github.com/akarso/vod/web/vendor"
 )
 
@@ -103,5 +105,28 @@ func TestHandler_DebugShowsRenderErrorInResponse(t *testing.T) {
 	rec := do(brokenPageHandler(t, slog.New(slog.DiscardHandler), true), "/")
 	if rec.Code != 500 || !strings.Contains(rec.Body.String(), "Nope") {
 		t.Fatalf("code=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHandler_UnknownPathRendersThemed404InLocale(t *testing.T) {
+	h := newHandler(t, nil)
+	for path, want := range map[string]string{"/nope": "Nie znaleziono strony", "/en/nope": "Page not found"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != 404 || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%s: code=%d body=%q", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestPreviewHandler_ServesCatalogFixtures(t *testing.T) {
+	e := engineFor(t, defaulttheme.FS)
+	h := theme.PreviewHandler(func() (*theme.Engine, error) { return e, nil }, theme.NewStatic(defaulttheme.FS, vendor.FS), "VOD", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	for path, want := range map[string]string{"/catalog/": "Sample title", "/en/catalog/sample": "<h1>Sample title</h1>", "/collections/sample": "Sample title", "/": "Spektakle"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%s: %d %q", path, rec.Code, rec.Body.String())
+		}
 	}
 }
