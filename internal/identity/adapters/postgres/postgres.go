@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -157,18 +158,40 @@ func (r *Repo) RecordRequest(ctx context.Context, email, ip string, now time.Tim
 	return r.q.InsertLinkRequest(ctx, gen.InsertLinkRequestParams{Email: email, Ip: ip, CreatedAt: now})
 }
 
-// LockRequests serializes the rest of the transaction against other limit checks, so
-// count-then-record cannot be raced by parallel requests. Released at commit.
-func (r *Repo) LockRequests(ctx context.Context) error { return r.q.LockLinkRequests(ctx) }
+// LockRequests serializes limit checks that share an e-mail or an IP: two advisory locks,
+// always taken e-mail first, held to the end of the transaction. Waiting is bounded
+// (lock_timeout), after which it reports app.ErrBusy instead of holding a connection.
+func (r *Repo) LockRequests(ctx context.Context, email, ip string) error {
+	if err := r.q.SetLockTimeout(ctx, "2s"); err != nil {
+		return err
+	}
+	for _, key := range []string{"identity.email:" + email, "identity.ip:" + ip} {
+		if err := r.q.LockLinkRequestKey(ctx, key); err != nil {
+			var pe *pgconn.PgError
+			if errors.As(err, &pe) && pe.Code == "55P03" { // lock_not_available
+				return app.ErrBusy
+			}
+			return err
+		}
+	}
+	return nil
+}
 
-// Purge deletes links, sessions and request records that expired before the given times.
-func (r *Repo) Purge(ctx context.Context, linksBefore, sessionsBefore, requestsBefore time.Time) (links, sessions, requests int64, err error) {
-	if links, err = r.q.PurgeLoginLinks(ctx, linksBefore); err != nil {
+// RecentLink reports whether an unused link for email and scope was issued after since.
+func (r *Repo) RecentLink(ctx context.Context, email string, scope domain.Scope, since time.Time) (bool, error) {
+	return r.q.RecentLoginLink(ctx, gen.RecentLoginLinkParams{Email: email, Scope: string(scope), CreatedAt: since})
+}
+
+// Purge deletes up to limit expired links, expired sessions and old request records each,
+// and returns how many it removed. Call it until it returns less than limit per table.
+func (r *Repo) Purge(ctx context.Context, linksBefore, sessionsBefore, requestsBefore time.Time, limit int) (links, sessions, requests int64, err error) {
+	l := int32(limit)
+	if links, err = r.q.PurgeLoginLinks(ctx, gen.PurgeLoginLinksParams{ExpiresAt: linksBefore, Limit: l}); err != nil {
 		return
 	}
-	if sessions, err = r.q.PurgeSessions(ctx, sessionsBefore); err != nil {
+	if sessions, err = r.q.PurgeSessions(ctx, gen.PurgeSessionsParams{ExpiresAt: sessionsBefore, Limit: l}); err != nil {
 		return
 	}
-	requests, err = r.q.PurgeLinkRequests(ctx, requestsBefore)
+	requests, err = r.q.PurgeLinkRequests(ctx, gen.PurgeLinkRequestsParams{CreatedAt: requestsBefore, Limit: l})
 	return
 }

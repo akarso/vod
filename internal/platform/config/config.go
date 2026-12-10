@@ -96,14 +96,21 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	set(&cfg.SMTPPassword, "VOD_SMTP_PASSWORD")
 	set(&cfg.SMTPFrom, "VOD_SMTP_FROM")
 	set(&cfg.SMTPTLS, "VOD_SMTP_TLS")
-	if v := getenv("VOD_TRUSTED_PROXIES"); v != "" {
+	if v := strings.TrimSpace(getenv("VOD_TRUSTED_PROXIES")); v != "" {
 		cfg.TrustedProxies = nil
-		for _, part := range strings.Split(v, ",") {
-			p, err := netip.ParsePrefix(strings.TrimSpace(part))
-			if err != nil {
-				return Config{}, fmt.Errorf("config: VOD_TRUSTED_PROXIES: %w (want a comma-separated list of CIDRs)", err)
+		if v != "none" { // "none": trust no peer, X-Real-IP is ignored
+			for _, part := range strings.Split(v, ",") {
+				part = strings.TrimSpace(part)
+				p, err := netip.ParsePrefix(part)
+				if err != nil { // a bare address means a single host
+					a, aerr := netip.ParseAddr(part)
+					if aerr != nil {
+						return Config{}, fmt.Errorf("config: VOD_TRUSTED_PROXIES: %q is neither a CIDR nor an address (use a comma-separated list, or none)", part)
+					}
+					p = netip.PrefixFrom(a, a.BitLen())
+				}
+				cfg.TrustedProxies = append(cfg.TrustedProxies, p)
 			}
-			cfg.TrustedProxies = append(cfg.TrustedProxies, p)
 		}
 	}
 	if v := getenv("VOD_VIEWER_ACCOUNTS"); v != "" {

@@ -163,12 +163,12 @@ func (q *Queries) InsertShellOrGet(ctx context.Context, arg InsertShellOrGetPara
 	return i, err
 }
 
-const lockLinkRequests = `-- name: LockLinkRequests :exec
-SELECT pg_advisory_xact_lock(hashtext('identity.link_requests'))
+const lockLinkRequestKey = `-- name: LockLinkRequestKey :exec
+SELECT pg_advisory_xact_lock(hashtext($1::text))
 `
 
-func (q *Queries) LockLinkRequests(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, lockLinkRequests)
+func (q *Queries) LockLinkRequestKey(ctx context.Context, dollar_1 string) error {
+	_, err := q.db.Exec(ctx, lockLinkRequestKey, dollar_1)
 	return err
 }
 
@@ -182,11 +182,17 @@ func (q *Queries) PromoteToRegistered(ctx context.Context, id uuid.UUID) error {
 }
 
 const purgeLinkRequests = `-- name: PurgeLinkRequests :execrows
-DELETE FROM link_requests WHERE created_at < $1
+DELETE FROM link_requests WHERE ctid IN (
+  SELECT x.ctid FROM link_requests x WHERE x.created_at < $1 LIMIT $2)
 `
 
-func (q *Queries) PurgeLinkRequests(ctx context.Context, createdAt time.Time) (int64, error) {
-	result, err := q.db.Exec(ctx, purgeLinkRequests, createdAt)
+type PurgeLinkRequestsParams struct {
+	CreatedAt time.Time
+	Limit     int32
+}
+
+func (q *Queries) PurgeLinkRequests(ctx context.Context, arg PurgeLinkRequestsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeLinkRequests, arg.CreatedAt, arg.Limit)
 	if err != nil {
 		return 0, err
 	}
@@ -194,11 +200,17 @@ func (q *Queries) PurgeLinkRequests(ctx context.Context, createdAt time.Time) (i
 }
 
 const purgeLoginLinks = `-- name: PurgeLoginLinks :execrows
-DELETE FROM login_links WHERE expires_at < $1 OR used_at < $1
+DELETE FROM login_links WHERE ctid IN (
+  SELECT l.ctid FROM login_links l WHERE l.expires_at < $1 OR l.used_at < $1 LIMIT $2)
 `
 
-func (q *Queries) PurgeLoginLinks(ctx context.Context, expiresAt time.Time) (int64, error) {
-	result, err := q.db.Exec(ctx, purgeLoginLinks, expiresAt)
+type PurgeLoginLinksParams struct {
+	ExpiresAt time.Time
+	Limit     int32
+}
+
+func (q *Queries) PurgeLoginLinks(ctx context.Context, arg PurgeLoginLinksParams) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeLoginLinks, arg.ExpiresAt, arg.Limit)
 	if err != nil {
 		return 0, err
 	}
@@ -206,15 +218,40 @@ func (q *Queries) PurgeLoginLinks(ctx context.Context, expiresAt time.Time) (int
 }
 
 const purgeSessions = `-- name: PurgeSessions :execrows
-DELETE FROM sessions WHERE expires_at < $1
+DELETE FROM sessions WHERE ctid IN (
+  SELECT x.ctid FROM sessions x WHERE x.expires_at < $1 LIMIT $2)
 `
 
-func (q *Queries) PurgeSessions(ctx context.Context, expiresAt time.Time) (int64, error) {
-	result, err := q.db.Exec(ctx, purgeSessions, expiresAt)
+type PurgeSessionsParams struct {
+	ExpiresAt time.Time
+	Limit     int32
+}
+
+func (q *Queries) PurgeSessions(ctx context.Context, arg PurgeSessionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeSessions, arg.ExpiresAt, arg.Limit)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const recentLoginLink = `-- name: RecentLoginLink :one
+SELECT EXISTS (
+  SELECT 1 FROM login_links WHERE email = $1 AND scope = $2 AND created_at > $3 AND used_at IS NULL
+) AS recent
+`
+
+type RecentLoginLinkParams struct {
+	Email     string
+	Scope     string
+	CreatedAt time.Time
+}
+
+func (q *Queries) RecentLoginLink(ctx context.Context, arg RecentLoginLinkParams) (bool, error) {
+	row := q.db.QueryRow(ctx, recentLoginLink, arg.Email, arg.Scope, arg.CreatedAt)
+	var recent bool
+	err := row.Scan(&recent)
+	return recent, err
 }
 
 const sessionUser = `-- name: SessionUser :one
@@ -248,6 +285,15 @@ func (q *Queries) SessionUser(ctx context.Context, arg SessionUserParams) (Sessi
 		&i.Disabled,
 	)
 	return i, err
+}
+
+const setLockTimeout = `-- name: SetLockTimeout :exec
+SELECT set_config('lock_timeout', $1::text, true)
+`
+
+func (q *Queries) SetLockTimeout(ctx context.Context, dollar_1 string) error {
+	_, err := q.db.Exec(ctx, setLockTimeout, dollar_1)
+	return err
 }
 
 const touchLastLogin = `-- name: TouchLastLogin :exec

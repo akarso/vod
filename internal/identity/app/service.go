@@ -27,8 +27,9 @@ type Repository interface {
 	DeleteSession(ctx context.Context, hash []byte) error
 	CountRequests(ctx context.Context, email, ip string, since time.Time) (byEmail, byIP, byPair int, err error)
 	RecordRequest(ctx context.Context, email, ip string, now time.Time) error
-	LockRequests(ctx context.Context) error
-	Purge(ctx context.Context, linksBefore, sessionsBefore, requestsBefore time.Time) (links, sessions, requests int64, err error)
+	LockRequests(ctx context.Context, email, ip string) error
+	RecentLink(ctx context.Context, email string, scope domain.Scope, since time.Time) (bool, error)
+	Purge(ctx context.Context, linksBefore, sessionsBefore, requestsBefore time.Time, limit int) (links, sessions, requests int64, err error)
 	// InTx runs fn in one database transaction; an error from fn rolls it back.
 	InTx(ctx context.Context, fn func(Repository) error) error
 }
@@ -36,6 +37,10 @@ type Repository interface {
 // ErrUnavailable means the service cannot take the request right now (shutting down or
 // too many mails in flight); the caller should answer 503 and the user may retry.
 var ErrUnavailable = errors.New("identity: temporarily unavailable")
+
+// ErrBusy is returned by a Repository that could not get its lock in time; the service
+// then treats the request as rate limited (same answer, nothing sent).
+var ErrBusy = errors.New("identity: busy")
 
 // Mailer sends the login e-mail. Composition supplies the implementation (theme + SMTP).
 type Mailer interface {
@@ -51,19 +56,22 @@ type Locale struct {
 
 // Options tune the service; zero values mean the defaults noted.
 type Options struct {
-	BaseURL         string // public origin, no trailing slash
-	ViewerAccounts  bool   // viewers may request links (and self-register)
-	Clock           func() time.Time
-	Log             *slog.Logger
-	LinkTTL         time.Duration // 15m
-	AdminSessionTTL time.Duration // 8h
-	ViewerSessTTL   time.Duration // 30d
-	MaxPerPair      int           // 5 per RateWindow, for one e-mail from one IP
-	MaxPerEmail     int           // 20 per RateWindow, for one viewer e-mail from anywhere (not applied to admin sign-in, so strangers cannot lock an admin out)
-	MaxPerIP        int           // 20 per RateWindow, for one IP
-	RateWindow      time.Duration // 1h
-	SendTimeout     time.Duration // 8s (below Docker's default 10s stop grace)
-	MaxInFlight     int           // 32 mails being sent at once
+	BaseURL          string // public origin, no trailing slash
+	ViewerAccounts   bool   // viewers may request links (and self-register)
+	Clock            func() time.Time
+	Log              *slog.Logger
+	LinkTTL          time.Duration // 15m
+	AdminSessionTTL  time.Duration // 8h
+	ViewerSessTTL    time.Duration // 30d
+	MaxPerPair       int           // 5 per RateWindow, for one e-mail from one IP
+	MaxPerEmail      int           // 20 per RateWindow, for one viewer e-mail from anywhere
+	AdminCooldown    time.Duration // 2m: while an unused admin link is this fresh, no further mail goes to the same address
+	MaxPerIP         int           // 20 per RateWindow, for one IP
+	RateWindow       time.Duration // 1h
+	SendTimeout      time.Duration // 8s (below Docker's default 10s stop grace)
+	MaxInFlight      int           // 32 viewer mails being sent at once
+	MaxInFlightAdmin int           // 8 admin mails at once (a separate pool: viewer traffic cannot starve admin sign-in)
+	MaxLimitChecks   int           // 4 rate-limit transactions at once (keeps the database pool free for the site)
 }
 
 // Service is the identity module's application service.
@@ -74,7 +82,9 @@ type Service struct {
 	mu     sync.Mutex // guards closed and wg.Add against Close
 	closed bool
 	wg     sync.WaitGroup
-	slots  chan struct{}
+	viewer chan struct{} // in-flight slots per scope
+	admin  chan struct{}
+	gate   chan struct{} // concurrent rate-limit transactions
 }
 
 func NewService(r Repository, m Mailer, o Options) *Service {
@@ -103,10 +113,17 @@ func NewService(r Repository, m Mailer, o Options) *Service {
 	if o.MaxPerIP == 0 {
 		o.MaxPerIP = 20
 	}
-	if o.MaxInFlight == 0 {
-		o.MaxInFlight = 32
+	def(&o.AdminCooldown, 2*time.Minute)
+	for _, p := range []struct {
+		v *int
+		d int
+	}{{&o.MaxInFlight, 32}, {&o.MaxInFlightAdmin, 8}, {&o.MaxLimitChecks, 4}} {
+		if *p.v == 0 {
+			*p.v = p.d
+		}
 	}
-	return &Service{repo: r, mailer: m, o: o, slots: make(chan struct{}, o.MaxInFlight)}
+	return &Service{repo: r, mailer: m, o: o, viewer: make(chan struct{}, o.MaxInFlight),
+		admin: make(chan struct{}, o.MaxInFlightAdmin), gate: make(chan struct{}, o.MaxLimitChecks)}
 }
 
 // Wait blocks until background mails are sent or timed out (tests).
@@ -127,38 +144,40 @@ func (s *Service) Close(ctx context.Context) {
 	}
 }
 
-func (s *Service) isClosed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closed
-}
-
-// goSend runs fn in the background. It reports false, without running fn, when the service
-// is closing or too many mails are already in flight.
-func (s *Service) goSend(fn func()) bool {
+// reserve takes a mail slot for the scope before anything about the address is looked at,
+// so that "no capacity" is the same answer for every address. The returned func gives the
+// slot back. Admin and viewer slots are separate pools.
+func (s *Service) reserve(scope domain.Scope) (release func(), ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return false
+		return nil, false
+	}
+	slots := s.viewer
+	if scope == domain.ScopeAdmin {
+		slots = s.admin
 	}
 	select {
-	case s.slots <- struct{}{}:
+	case slots <- struct{}{}:
 	default:
-		return false
+		return nil, false
 	}
 	s.wg.Add(1)
-	go func() {
-		defer func() { <-s.slots; s.wg.Done() }()
-		fn()
-	}()
-	return true
+	return func() { <-slots; s.wg.Done() }, true
 }
 
 // Purge deletes expired links and sessions (kept a day for forensics) and old request
-// records. Run it periodically from the worker.
+// records, in batches so a long backlog never holds locks for long. Run it from the worker.
 func (s *Service) Purge(ctx context.Context) (links, sessions, requests int64, err error) {
+	const batch = 1000
 	now := s.o.Clock()
-	return s.repo.Purge(ctx, now.Add(-24*time.Hour), now.Add(-24*time.Hour), now.Add(-2*s.o.RateWindow))
+	for {
+		l, se, r, err := s.repo.Purge(ctx, now.Add(-24*time.Hour), now.Add(-24*time.Hour), now.Add(-2*s.o.RateWindow), batch)
+		links, sessions, requests = links+l, sessions+se, requests+r
+		if err != nil || (l < batch && se < batch && r < batch) {
+			return links, sessions, requests, err
+		}
+	}
 }
 
 // VerifyPath is the URL path of the page the e-mailed link points to.
@@ -177,50 +196,78 @@ func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain
 	if err != nil {
 		return err
 	}
-	if s.isClosed() {
-		return ErrUnavailable
+	release, ok := s.reserve(scope)
+	if !ok {
+		return ErrUnavailable // before any look at the address: identical for every e-mail
 	}
+	sending := false
+	defer func() {
+		if !sending {
+			release()
+		}
+	}()
 	now := s.o.Clock()
 	allowed, err := s.allow(ctx, email, scope, ip, now)
 	if err != nil || !allowed {
 		return err
 	}
-	ok, err := s.eligible(ctx, email, scope)
+	ok, err = s.eligible(ctx, email, scope)
 	if err != nil || !ok {
 		return err
+	}
+	if scope == domain.ScopeAdmin {
+		// A fresh unused link is already in the admin's mailbox (maybe sent for a stranger's
+		// request: links work for whoever holds them). Another mail would only add spam.
+		if recent, err := s.repo.RecentLink(ctx, email, scope, now.Add(-s.o.AdminCooldown)); err != nil || recent {
+			return err
+		}
 	}
 	token, hash := domain.NewToken()
 	if err := s.repo.InsertLink(ctx, email, hash, scope, now, now.Add(s.o.LinkTTL)); err != nil {
 		return err
 	}
 	link := s.o.BaseURL + loc.PathPrefix + VerifyPath(scope) + "?token=" + token
-	if !s.goSend(func() {
+	sending = true
+	go func() {
+		defer release()
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.o.SendTimeout)
 		defer cancel()
 		if err := s.mailer.SendLoginLink(sctx, email, link, scope, loc.Code); err != nil {
 			s.o.Log.Error("send login link", "scope", scope, "error", err)
 		}
-	}) {
-		return ErrUnavailable // the link row stays unused and expires; the user can retry
-	}
+	}()
 	return nil
 }
 
-// allow checks the rate limits and records the request, atomically: a lock held to the end
-// of the transaction makes parallel requests see each other. Requests over a limit are not
-// recorded, so hammering neither extends a lock-out nor grows the table. The per-address
-// cap is skipped for admin sign-in: only IP and e-mail+IP limits apply there, so a
-// stranger rotating addresses cannot use up the real admin's allowance.
+// allow checks the rate limits and records the request, atomically: locks on the e-mail
+// and the IP, held to the end of the transaction, make parallel requests see each other.
+// Requests over a limit are not recorded, so hammering neither extends a lock-out nor grows
+// the table. At most MaxLimitChecks of these transactions run at once and each waits a
+// bounded time for its locks, so a flood cannot exhaust the database pool; a request that
+// cannot be checked in time counts as limited (same answer, nothing sent).
 func (s *Service) allow(ctx context.Context, email string, scope domain.Scope, ip string, now time.Time) (bool, error) {
+	wait := time.NewTimer(time.Second)
+	defer wait.Stop()
+	select {
+	case s.gate <- struct{}{}:
+		defer func() { <-s.gate }()
+	case <-wait.C:
+		s.o.Log.Warn("login link rate limit check is saturated; request treated as limited", "scope", scope)
+		return false, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
 	allowed := false
 	err := s.repo.InTx(ctx, func(tx Repository) error {
-		if err := tx.LockRequests(ctx); err != nil {
+		if err := tx.LockRequests(ctx, email, ip); err != nil {
 			return err
 		}
 		byEmail, byIP, byPair, err := tx.CountRequests(ctx, email, ip, now.Add(-s.o.RateWindow))
 		if err != nil {
 			return err
 		}
+		// No per-address cap for admin sign-in: strangers rotating addresses could use it up
+		// and lock the admin out. Their mail volume is bounded by AdminCooldown instead.
 		overEmail := scope == domain.ScopeViewer && byEmail >= s.o.MaxPerEmail
 		if byPair >= s.o.MaxPerPair || overEmail || byIP >= s.o.MaxPerIP {
 			s.o.Log.Warn("login link rate limited", "scope", scope, "by_pair", byPair, "by_email", byEmail, "by_ip", byIP)
@@ -229,6 +276,10 @@ func (s *Service) allow(ctx context.Context, email string, scope domain.Scope, i
 		allowed = true
 		return tx.RecordRequest(ctx, email, ip, now)
 	})
+	if errors.Is(err, ErrBusy) {
+		s.o.Log.Warn("login link rate limit locks busy; request treated as limited", "scope", scope)
+		return false, nil
+	}
 	return allowed && err == nil, err
 }
 
@@ -285,13 +336,13 @@ func (s *Service) ConsumeLink(ctx context.Context, token string, scope domain.Sc
 			}
 			user.Kind = domain.KindRegistered
 		}
-		if err := tx.InsertSession(ctx, shash, user.ID, scope, now, now.Add(ttl)); err != nil {
-			return err
-		}
-		return tx.TouchLastLogin(ctx, user.ID, now)
+		return tx.InsertSession(ctx, shash, user.ID, scope, now, now.Add(ttl))
 	})
 	if err != nil {
 		return "", domain.User{}, err
+	}
+	if err := s.repo.TouchLastLogin(ctx, user.ID, now); err != nil { // bookkeeping: never fails a sign-in
+		s.o.Log.Warn("touch last login", "error", err)
 	}
 	return sessionToken, user, nil
 }

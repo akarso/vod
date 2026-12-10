@@ -239,8 +239,16 @@ func TestLoad_TrustedProxies(t *testing.T) {
 	if def, _ := config.LoadBase("", func(string) string { return "" }); len(def.TrustedProxies) != len(config.DefaultTrustedProxies) {
 		t.Fatalf("default = %v", def.TrustedProxies)
 	}
-	if _, err := config.LoadBase("", func(k string) string { return map[string]string{"VOD_TRUSTED_PROXIES": "10.0.0.1"}[k] }); err == nil {
-		t.Fatal("a bare address without a prefix length must be rejected")
+	bare, err := config.LoadBase("", func(k string) string { return map[string]string{"VOD_TRUSTED_PROXIES": "10.0.0.1"}[k] })
+	if err != nil || len(bare.TrustedProxies) != 1 || bare.TrustedProxies[0].String() != "10.0.0.1/32" {
+		t.Fatalf("bare address: %v %v", bare.TrustedProxies, err)
+	}
+	none, err := config.LoadBase("", func(k string) string { return map[string]string{"VOD_TRUSTED_PROXIES": "none"}[k] })
+	if err != nil || len(none.TrustedProxies) != 0 {
+		t.Fatalf("none must trust nobody: %v %v", none.TrustedProxies, err)
+	}
+	if _, err := config.LoadBase("", func(k string) string { return map[string]string{"VOD_TRUSTED_PROXIES": "not-an-address"}[k] }); err == nil {
+		t.Fatal("garbage must be rejected")
 	}
 }
 

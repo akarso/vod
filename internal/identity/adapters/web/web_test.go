@@ -92,7 +92,7 @@ func (e env) do(method, path string, form url.Values, cookies ...*http.Cookie) *
 		req = httptest.NewRequest(method, path, nil)
 	}
 	if method == http.MethodPost {
-		req.Header.Set("Origin", "http://"+req.Host)
+		req.Header.Set("Origin", "https://"+req.Host)
 	}
 	for _, c := range cookies {
 		req.AddCookie(c)
@@ -302,8 +302,11 @@ func TestOriginMatchesPublicOriginOrHost(t *testing.T) {
 	if code := try("https://evil.example"); code != 403 {
 		t.Fatalf("evil origin: %d", code)
 	}
-	if code := try("http://vod.example.pl"); code != 303 { // host matches
-		t.Fatalf("matching host: %d", code)
+	if code := try("http://vod.example.pl"); code != 403 { // right host, wrong scheme for an https site
+		t.Fatalf("plain-http origin: %d", code)
+	}
+	if code := try("https://vod.example.pl"); code != 303 {
+		t.Fatalf("matching origin: %d", code)
 	}
 }
 

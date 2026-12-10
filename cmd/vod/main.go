@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -123,8 +125,16 @@ func runWorker(e env) error {
 	bus.SetShutdownTimeout(e.cfg.ShutdownTimeout)
 	bus.SetLogger(logx.New(e.cfg.LogLevel))
 	// Module subscriptions are registered here as modules appear.
-	go purgeIdentity(e.ctx, identityapp.NewService(identitypg.NewRepo(pool), nil, identityapp.Options{}), logx.New(e.cfg.LogLevel))
-	return bus.Run(e.ctx)
+	pctx, stopPurge := context.WithCancel(e.ctx)
+	purged := make(chan struct{})
+	go func() {
+		defer close(purged)
+		purgeIdentity(pctx, identityapp.NewService(identitypg.NewRepo(pool), nil, identityapp.Options{}), logx.New(e.cfg.LogLevel))
+	}()
+	err = bus.Run(e.ctx)
+	stopPurge()
+	<-purged // finish before the pool closes
+	return err
 }
 
 func runServe(e env) error {
@@ -194,13 +204,19 @@ func runServe(e env) error {
 	return httpx.Serve(e.ctx, e.cfg.HTTPAddr, router, log)
 }
 
+// isLocalBaseURL: a development address (loopback, private network, .local/.localhost/.test),
+// where sign-in links written to the log are acceptable.
 func isLocalBaseURL(s string) bool {
 	u, err := url.Parse(s)
 	if err != nil {
 		return false
 	}
-	h := u.Hostname()
-	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+	h := strings.ToLower(u.Hostname())
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".test") {
+		return true
+	}
+	a, err := netip.ParseAddr(h)
+	return err == nil && (a.IsLoopback() || a.IsPrivate())
 }
 
 func runDoctor(e env) error {

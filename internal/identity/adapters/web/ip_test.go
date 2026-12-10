@@ -18,7 +18,9 @@ func TestClientIP(t *testing.T) {
 		{"127.0.0.1:80", "::ffff:198.51.100.7", "198.51.100.7"},
 		{"[2001:db8:1:2:aaaa:bbbb:cccc:dddd]:80", "", "2001:db8:1:2::/64"},
 		{"[2001:db8:1:2:1111:2222:3333:4444]:80", "", "2001:db8:1:2::/64"}, // same /64, same bucket
-		{"[fe80::1%eth0]:80", "", "fe80::/64"},                             // zone stripped
+		{"[fe80::1%eth0]:80", "", "fe80::/64"},
+		{"garbage", "", "unknown"},
+		{"also-garbage", "", "unknown"}, // zone stripped
 	}
 	for _, c := range cases {
 		r := httptest.NewRequest("GET", "/", nil)
@@ -37,7 +39,7 @@ func TestOriginOK(t *testing.T) {
 	for origin, want := range map[string]bool{
 		"https://vod.example.pl":      true,
 		"HTTPS://VOD.EXAMPLE.PL":      true,
-		"http://vod.example.pl":       false, // scheme differs from base and not the request host
+		"http://vod.example.pl":       false, // scheme differs from the public one
 		"https://evil.example":        false,
 		"https://vod.example.pl/path": false,
 		"null":                        false,
@@ -46,7 +48,10 @@ func TestOriginOK(t *testing.T) {
 			t.Errorf("%q = %v, want %v", origin, got, want)
 		}
 	}
-	if !w.originOK("http://internal:8080", "internal:8080") {
-		t.Error("origin equal to the request host must pass")
+	if !w.originOK("https://internal:8080", "internal:8080") {
+		t.Error("origin naming the request host, with the public scheme, must pass")
+	}
+	if w.originOK("http://internal:8080", "internal:8080") {
+		t.Error("a plain-http origin must not pass for an https site")
 	}
 }

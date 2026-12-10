@@ -202,7 +202,7 @@ func (w *Web) clientIP(r *http.Request) string {
 	}
 	peer, err := netip.ParseAddr(host)
 	if err != nil {
-		return host
+		return "unknown" // one shared bucket for unparsable peers, not one per garbage value
 	}
 	peer = peer.Unmap().WithZone("")
 	ip := peer
@@ -340,15 +340,13 @@ func (w *Web) adminDashboard(rw http.ResponseWriter, r *http.Request) {
 	w.render(rw, r, http.StatusOK, "dashboard", dashboardVM{b})
 }
 
-// originOK: an Origin header is same-origin when it is the public origin (scheme and host
-// compared case-insensitively) or names the host the request came to.
+// originOK: an Origin header is same-origin when its scheme is the public one and its host
+// is the public host or the host the request came to (case-insensitive).
 func (w *Web) originOK(origin, host string) bool {
 	u, err := url.Parse(origin)
-	if err != nil || u.Path != "" || u.Host == "" {
+	base, berr := url.Parse(w.BaseURL)
+	if err != nil || berr != nil || u.Path != "" || u.Host == "" || !strings.EqualFold(u.Scheme, base.Scheme) {
 		return false
 	}
-	if base, err := url.Parse(w.BaseURL); err == nil && strings.EqualFold(u.Scheme, base.Scheme) && strings.EqualFold(u.Host, base.Host) {
-		return true
-	}
-	return strings.EqualFold(u.Host, host)
+	return strings.EqualFold(u.Host, base.Host) || strings.EqualFold(u.Host, host)
 }

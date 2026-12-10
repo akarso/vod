@@ -48,14 +48,25 @@ SELECT count(*) FILTER (WHERE email = $1) AS by_email,
        count(*) FILTER (WHERE email = $1 AND ip = $2) AS by_pair
 FROM link_requests WHERE created_at > $3 AND (email = $1 OR ip = $2);
 
--- name: LockLinkRequests :exec
-SELECT pg_advisory_xact_lock(hashtext('identity.link_requests'));
+-- name: LockLinkRequestKey :exec
+SELECT pg_advisory_xact_lock(hashtext($1::text));
+
+-- name: SetLockTimeout :exec
+SELECT set_config('lock_timeout', $1::text, true);
+
+-- name: RecentLoginLink :one
+SELECT EXISTS (
+  SELECT 1 FROM login_links WHERE email = $1 AND scope = $2 AND created_at > $3 AND used_at IS NULL
+) AS recent;
 
 -- name: PurgeLoginLinks :execrows
-DELETE FROM login_links WHERE expires_at < $1 OR used_at < $1;
+DELETE FROM login_links WHERE ctid IN (
+  SELECT l.ctid FROM login_links l WHERE l.expires_at < $1 OR l.used_at < $1 LIMIT $2);
 
 -- name: PurgeSessions :execrows
-DELETE FROM sessions WHERE expires_at < $1;
+DELETE FROM sessions WHERE ctid IN (
+  SELECT x.ctid FROM sessions x WHERE x.expires_at < $1 LIMIT $2);
 
 -- name: PurgeLinkRequests :execrows
-DELETE FROM link_requests WHERE created_at < $1;
+DELETE FROM link_requests WHERE ctid IN (
+  SELECT x.ctid FROM link_requests x WHERE x.created_at < $1 LIMIT $2);
