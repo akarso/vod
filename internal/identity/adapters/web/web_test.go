@@ -1,0 +1,288 @@
+package web_test
+
+import (
+	"context"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/akarso/vod/internal/identity/adapters/postgres"
+	"github.com/akarso/vod/internal/identity/adapters/web"
+	"github.com/akarso/vod/internal/identity/app"
+	"github.com/akarso/vod/internal/identity/domain"
+	"github.com/akarso/vod/internal/platform/admin"
+	"github.com/akarso/vod/internal/platform/db/testdb"
+	"github.com/akarso/vod/internal/platform/i18n"
+	"github.com/akarso/vod/internal/platform/theme"
+	adminfs "github.com/akarso/vod/web/admin"
+	defaulttheme "github.com/akarso/vod/web/themes/default"
+	"github.com/akarso/vod/web/vendor"
+)
+
+type mailbox struct {
+	mu    sync.Mutex
+	links []string
+}
+
+func (m *mailbox) SendLoginLink(_ context.Context, _, link string, _ domain.Scope, _ string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.links = append(m.links, link)
+	return nil
+}
+
+func (m *mailbox) last(t *testing.T) string {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.links) == 0 {
+		t.Fatal("no mail sent")
+	}
+	return m.links[len(m.links)-1]
+}
+
+type env struct {
+	h    http.Handler
+	svc  *app.Service
+	mail *mailbox
+}
+
+func setup(t *testing.T, viewerAccounts bool) env {
+	t.Helper()
+	pool := testdb.New(t)
+	mb := &mailbox{}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	svc := app.NewService(postgres.NewRepo(pool), mb, app.Options{BaseURL: "https://vod.example.pl", ViewerAccounts: viewerAccounts, Log: log})
+	rend, err := admin.New(adminfs.FS, theme.NewStatic(adminfs.FS, vendor.FS), "pl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := i18n.Load("pl", []fs.FS{defaulttheme.FS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := theme.NewEngine(defaulttheme.FS, bundle, theme.NewStatic(defaulttheme.FS, vendor.FS))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.WithAccounts(viewerAccounts)
+	w := web.New(web.Deps{Svc: svc, Admin: rend, AdminStatic: theme.NewStatic(adminfs.FS, vendor.FS), Engine: func() (*theme.Engine, error) { return engine, nil },
+		SiteName: "VOD", ViewerAccounts: viewerAccounts, BaseURL: "https://vod.example.pl", Log: log})
+	r := chi.NewRouter()
+	if err := w.Mount(r); err != nil {
+		t.Fatal(err)
+	}
+	return env{h: r, svc: svc, mail: mb}
+}
+
+func (e env) do(method, path string, form url.Values, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	var req *http.Request
+	if form != nil {
+		req = httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	} else {
+		req = httptest.NewRequest(method, path, nil)
+	}
+	if method == http.MethodPost {
+		req.Header.Set("Origin", "http://"+req.Host)
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func cookieOf(rec *httptest.ResponseRecorder, name string) *http.Cookie {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+func tokenIn(t *testing.T, link string) string {
+	t.Helper()
+	u, err := url.Parse(link)
+	if err != nil || u.Query().Get("token") == "" {
+		t.Fatalf("bad link %q", link)
+	}
+	return u.Query().Get("token")
+}
+
+func (e env) adminSession(t *testing.T) *http.Cookie {
+	t.Helper()
+	if _, _, err := e.svc.CreateAdmin(context.Background(), "admin@example.pl", domain.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if rec := e.do("POST", "/admin/login", url.Values{"email": {"admin@example.pl"}}); rec.Code != 200 {
+		t.Fatalf("login request: %d", rec.Code)
+	}
+	e.svc.Wait()
+	rec := e.do("POST", "/admin/login/verify", url.Values{"token": {tokenIn(t, e.mail.last(t))}})
+	c := cookieOf(rec, "vod_admin")
+	if rec.Code != 303 || c == nil {
+		t.Fatalf("verify: %d cookie=%v", rec.Code, c)
+	}
+	return c
+}
+
+func TestAdminJourney(t *testing.T) {
+	e := setup(t, false)
+	if rec := e.do("GET", "/admin/", nil); rec.Code != 303 || rec.Header().Get("Location") != "/admin/login" {
+		t.Fatalf("panel without session: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	sess := e.adminSession(t)
+	if !sess.HttpOnly || !sess.Secure || sess.SameSite != http.SameSiteLaxMode || sess.Path != "/admin" {
+		t.Fatalf("cookie attributes: %+v", sess)
+	}
+	rec := e.do("GET", "/admin/", nil, sess)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Pulpit") || !strings.Contains(rec.Body.String(), "admin@example.pl") {
+		t.Fatalf("dashboard: %d\n%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Cache-Control") == "" || !strings.Contains(rec.Header().Get("Cache-Control"), "no-store") || rec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("headers: %v", rec.Header())
+	}
+	if out := e.do("POST", "/admin/logout", url.Values{}, sess); out.Code != 303 {
+		t.Fatalf("logout: %d", out.Code)
+	}
+	if rec := e.do("GET", "/admin/", nil, sess); rec.Code != 303 {
+		t.Fatalf("session must be dead after logout: %d", rec.Code)
+	}
+}
+
+func TestVerifyGETDoesNotSpendTheToken(t *testing.T) {
+	e := setup(t, false)
+	_, _, _ = e.svc.CreateAdmin(context.Background(), "admin@example.pl", domain.RoleAdmin)
+	e.do("POST", "/admin/login", url.Values{"email": {"admin@example.pl"}})
+	e.svc.Wait()
+	link := e.mail.last(t)
+	u, _ := url.Parse(link)
+	for i := 0; i < 3; i++ { // a mail scanner opening the link repeatedly
+		rec := e.do("GET", u.Path+"?"+u.RawQuery, nil)
+		if rec.Code != 200 || cookieOf(rec, "vod_admin") != nil || !strings.Contains(rec.Body.String(), `name="token"`) {
+			t.Fatalf("GET %d: %d cookie=%v", i, rec.Code, cookieOf(rec, "vod_admin"))
+		}
+		if rec.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Fatal("verify page must not leak the token in Referer")
+		}
+	}
+	if rec := e.do("POST", "/admin/login/verify", url.Values{"token": {tokenIn(t, link)}}); rec.Code != 303 {
+		t.Fatalf("the link must still work after GETs: %d", rec.Code)
+	}
+	if rec := e.do("POST", "/admin/login/verify", url.Values{"token": {tokenIn(t, link)}}); rec.Code != 401 || !strings.Contains(rec.Body.String(), "nieprawidłowy") {
+		t.Fatalf("second use: %d", rec.Code)
+	}
+}
+
+func TestSameAnswerForUnknownAndKnownAdmin(t *testing.T) {
+	e := setup(t, false)
+	_, _, _ = e.svc.CreateAdmin(context.Background(), "admin@example.pl", domain.RoleAdmin)
+	a := e.do("POST", "/admin/login", url.Values{"email": {"admin@example.pl"}})
+	b := e.do("POST", "/admin/login", url.Values{"email": {"stranger@example.pl"}})
+	e.svc.Wait()
+	if a.Code != b.Code || a.Body.String() != b.Body.String() {
+		t.Fatalf("responses differ (account enumeration):\n%d %q\n%d %q", a.Code, a.Body.String(), b.Code, b.Body.String())
+	}
+	if len(e.mail.links) != 1 {
+		t.Fatalf("mails = %d, want only the admin's", len(e.mail.links))
+	}
+	if rec := e.do("POST", "/admin/login", url.Values{"email": {"nonsense"}}); rec.Code != 422 || !strings.Contains(rec.Body.String(), `role="alert"`) {
+		t.Fatalf("invalid address: %d", rec.Code)
+	}
+}
+
+func TestCrossSitePostsRefused(t *testing.T) {
+	e := setup(t, false)
+	sess := e.adminSession(t)
+	for _, hdr := range []map[string]string{{"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "cross-site"}, {}} {
+		req := httptest.NewRequest("POST", "/admin/logout", strings.NewReader(""))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		req.AddCookie(sess)
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		if rec.Code != 403 {
+			t.Errorf("%v: %d, want 403", hdr, rec.Code)
+		}
+	}
+	if rec := e.do("GET", "/admin/", nil, sess); rec.Code != 200 {
+		t.Fatal("session must survive refused CSRF attempts")
+	}
+}
+
+func TestViewerRoutesAbsentWithoutFlag(t *testing.T) {
+	e := setup(t, false)
+	for _, p := range []string{"/account/login", "/en/account/login", "/account", "/account/login/verify"} {
+		if rec := e.do("GET", p, nil); rec.Code != 404 {
+			t.Errorf("%s: %d, want 404 with viewer_accounts off", p, rec.Code)
+		}
+	}
+	if rec := e.do("POST", "/account/login", url.Values{"email": {"a@b.pl"}}); rec.Code != 404 && rec.Code != 405 {
+		t.Errorf("POST /account/login: %d", rec.Code)
+	}
+}
+
+func TestViewerJourneyWithFlag(t *testing.T) {
+	e := setup(t, true)
+	form := e.do("GET", "/en/account/login", nil)
+	if form.Code != 200 || !strings.Contains(form.Body.String(), "Sign in") || strings.Contains(form.Body.String(), `rel="canonical"`) {
+		t.Fatalf("form: %d", form.Code)
+	}
+	if rec := e.do("POST", "/en/account/login", url.Values{"email": {"New@Example.pl"}}); rec.Code != 200 || !strings.Contains(rec.Body.String(), "check your mailbox") && !strings.Contains(rec.Body.String(), "Check your mailbox") {
+		t.Fatalf("sent page: %d\n%s", rec.Code, rec.Body.String())
+	}
+	e.svc.Wait()
+	link := e.mail.last(t)
+	if !strings.HasPrefix(link, "https://vod.example.pl/en/account/login/verify?token=") {
+		t.Fatalf("link = %q", link)
+	}
+	rec := e.do("POST", "/en/account/login/verify", url.Values{"token": {tokenIn(t, link)}})
+	c := cookieOf(rec, "vod_session")
+	if rec.Code != 303 || c == nil || rec.Header().Get("Location") != "/en/account" || c.Path != "/" {
+		t.Fatalf("verify: %d %q cookie=%+v", rec.Code, rec.Header().Get("Location"), c)
+	}
+	acct := e.do("GET", "/en/account", nil, c)
+	if acct.Code != 200 || !strings.Contains(acct.Body.String(), "new@example.pl") {
+		t.Fatalf("account: %d\n%s", acct.Code, acct.Body.String())
+	}
+	// a viewer session is no admin session, even if the cookie value is replayed
+	if rec := e.do("GET", "/admin/", nil, &http.Cookie{Name: "vod_admin", Value: c.Value}); rec.Code != 303 {
+		t.Fatalf("viewer session opened the admin panel: %d", rec.Code)
+	}
+	if rec := e.do("GET", "/account", nil); rec.Code != 303 || rec.Header().Get("Location") != "/account/login" {
+		t.Fatalf("account without session: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := e.do("POST", "/en/account/logout", url.Values{}, c); rec.Code != 303 {
+		t.Fatalf("logout: %d", rec.Code)
+	}
+	if rec := e.do("GET", "/en/account", nil, c); rec.Code != 303 {
+		t.Fatalf("session alive after logout: %d", rec.Code)
+	}
+}
+
+func TestAdminStaticAndListing(t *testing.T) {
+	e := setup(t, false)
+	if rec := e.do("GET", "/admin/static/admin.css", nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), "--c-primary") {
+		t.Fatalf("css: %d", rec.Code)
+	}
+	if rec := e.do("GET", "/admin/static/vendor/alpine.min.js", nil); rec.Code != 200 {
+		t.Fatalf("alpine: %d", rec.Code)
+	}
+	if rec := e.do("GET", "/admin/static/", nil); rec.Code != 404 {
+		t.Fatalf("listing: %d", rec.Code)
+	}
+}
+

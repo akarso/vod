@@ -1,0 +1,19 @@
+:root { --c-primary: #1f3a5f; --c-text: #1b1b1b; --c-bg: #ffffff; --c-muted: #595959; --c-error: #9b1c1c; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--c-text); background: var(--c-bg); line-height: 1.5; }
+.skip-link { position: absolute; left: -999px; top: 0; background: var(--c-bg); padding: .5rem 1rem; }
+.skip-link:focus { left: 0; z-index: 10; outline: 3px solid var(--c-primary); }
+.bar { display: flex; align-items: center; gap: 1.5rem; padding: .75rem 1.5rem; background: var(--c-primary); color: #fff; }
+.bar a, .bar button { color: #fff; }
+.brand { font-weight: 700; text-decoration: none; }
+.nav { list-style: none; display: flex; gap: 1rem; margin: 0; padding: 0; }
+.nav a[aria-current="page"] { text-decoration: underline; }
+.logout { margin-left: auto; display: flex; align-items: center; gap: .75rem; }
+.logout button { background: transparent; border: 1px solid #fff; border-radius: 4px; padding: .25rem .75rem; font: inherit; cursor: pointer; }
+main { max-width: 60rem; margin: 2rem auto; padding: 0 1.5rem; }
+a { color: var(--c-primary); }
+a:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid var(--c-text); outline-offset: 2px; }
+.stack { display: grid; gap: .5rem; max-width: 24rem; }
+input[type="email"] { padding: .5rem; font: inherit; border: 1px solid var(--c-muted); border-radius: 4px; }
+.primary { padding: .6rem 1.2rem; background: var(--c-primary); color: #fff; border: 0; border-radius: 4px; font: inherit; cursor: pointer; }
+.error { color: var(--c-error); font-weight: 600; }

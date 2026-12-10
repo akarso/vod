@@ -1,0 +1,313 @@
+// Package web is the identity module's HTTP adapter: admin sign-in and panel entry, and
+// (behind a flag) the viewer's sign-in and account pages.
+package web
+
+import (
+	"bytes"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+
+	"github.com/akarso/vod/internal/identity/app"
+	"github.com/akarso/vod/internal/identity/domain"
+	"github.com/akarso/vod/internal/platform/admin"
+	"github.com/akarso/vod/internal/platform/theme"
+)
+
+const (
+	adminCookie  = "vod_admin"
+	viewerCookie = "vod_session"
+)
+
+// Deps are what the adapter needs from the composition root.
+type Deps struct {
+	Svc            *app.Service
+	Admin          *admin.Renderer
+	AdminStatic    fs.FS                         // the /admin/static/ tree
+	Engine         func() (*theme.Engine, error) // viewer pages; may be nil when ViewerAccounts is off
+	SiteName       string
+	ViewerAccounts bool
+	BaseURL        string // https => Secure cookies
+	NotFound       http.Handler
+	Log            *slog.Logger
+}
+
+// Web registers the routes.
+type Web struct{ Deps }
+
+func New(d Deps) *Web { return &Web{d} }
+
+func (w *Web) secure() bool { return strings.HasPrefix(w.BaseURL, "https://") }
+
+// Mount registers admin routes and, when enabled, viewer routes.
+func (w *Web) Mount(r chi.Router) error {
+	r.Route("/admin", func(r chi.Router) {
+		r.Use(noStore, middleware.NoCache, frameDeny)
+		r.Handle("/static/*", http.StripPrefix("/admin/static/", noListing(http.FileServerFS(w.AdminStatic))))
+		r.Get("/login", w.adminLoginForm)
+		r.With(sameOrigin).Post("/login", w.adminLoginSubmit)
+		r.With(noReferrer).Get("/login/verify", w.adminVerifyPage)
+		r.With(sameOrigin).Post("/login/verify", w.adminVerifySubmit)
+		r.With(sameOrigin).Post("/logout", w.adminLogout)
+		r.With(w.RequireAdmin).Get("/", w.adminDashboard)
+	})
+	if !w.ViewerAccounts {
+		return nil
+	}
+	e, err := w.Engine()
+	if err != nil {
+		return err
+	}
+	for _, loc := range e.Locales() {
+		l := loc
+		login, err := e.Path(l, "login")
+		if err != nil {
+			return err
+		}
+		acct, err := e.Path(l, "account")
+		if err != nil {
+			return err
+		}
+		r.With(noStore).Get(login, w.viewerLoginForm(l))
+		r.With(sameOrigin, noStore).Post(login, w.viewerLoginSubmit(l))
+		r.With(noReferrer, noStore).Get(login+"/verify", w.viewerVerifyPage(l))
+		r.With(sameOrigin, noStore).Post(login+"/verify", w.viewerVerifySubmit(l))
+		r.With(noStore).Get(acct, w.viewerAccount(l))
+		r.With(sameOrigin, noStore).Post(acct+"/logout", w.viewerLogout(l))
+	}
+	return nil
+}
+
+// ---- middleware ---------------------------------------------------------------------
+
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(rw, r)
+	})
+}
+
+func frameDeny(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("X-Frame-Options", "DENY")
+		next.ServeHTTP(rw, r)
+	})
+}
+
+// noReferrer keeps a token in the URL from leaking through the Referer header.
+func noReferrer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(rw, r)
+	})
+}
+
+// sameOrigin rejects cross-site POSTs (CSRF) on top of SameSite=Lax cookies: the browser's
+// Sec-Fetch-Site, or else the Origin header, must say same origin. A POST without either
+// is not from a browser form and is refused.
+func sameOrigin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		ok := false
+		switch r.Header.Get("Sec-Fetch-Site") {
+		case "same-origin":
+			ok = true
+		case "":
+			if o := r.Header.Get("Origin"); o != "" {
+				if u, err := url.Parse(o); err == nil && u.Host == r.Host {
+					ok = true
+				}
+			}
+		}
+		if !ok {
+			http.Error(rw, "cross-site request refused", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(rw, r)
+	})
+}
+
+func noListing(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "" || strings.HasSuffix(r.URL.Path, "/") {
+			http.NotFound(rw, r)
+			return
+		}
+		next.ServeHTTP(rw, r)
+	})
+}
+
+// RequireAdmin lets only signed-in admins through and puts them in the context
+// (admin.PrincipalFrom). Other modules' admin routes use it.
+func (w *Web) RequireAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(adminCookie)
+		if err != nil {
+			http.Redirect(rw, r, "/admin/login", http.StatusSeeOther)
+			return
+		}
+		u, err := w.Svc.Authenticate(r.Context(), c.Value, domain.ScopeAdmin)
+		if err != nil {
+			if !errors.Is(err, domain.ErrNoSession) {
+				w.fail(rw, r, "authenticate", err)
+				return
+			}
+			w.clearCookie(rw, adminCookie, "/admin")
+			http.Redirect(rw, r, "/admin/login", http.StatusSeeOther)
+			return
+		}
+		next.ServeHTTP(rw, r.WithContext(admin.WithPrincipal(r.Context(), admin.Principal{Email: u.Email, Role: string(u.Role)})))
+	})
+}
+
+// ---- helpers ------------------------------------------------------------------------
+
+func (w *Web) fail(rw http.ResponseWriter, r *http.Request, msg string, err error) {
+	w.Log.Error(msg, "request_id", middleware.GetReqID(r.Context()), "path", r.URL.Path, "error", err)
+	http.Error(rw, "internal error", http.StatusInternalServerError)
+}
+
+func (w *Web) setCookie(rw http.ResponseWriter, name, path, value string, scope domain.Scope) {
+	http.SetCookie(rw, &http.Cookie{Name: name, Value: value, Path: path, HttpOnly: true, Secure: w.secure(),
+		SameSite: http.SameSiteLaxMode, MaxAge: int(w.Svc.SessionTTL(scope).Seconds())})
+}
+
+func (w *Web) clearCookie(rw http.ResponseWriter, name, path string) {
+	http.SetCookie(rw, &http.Cookie{Name: name, Value: "", Path: path, HttpOnly: true, Secure: w.secure(), SameSite: http.SameSiteLaxMode, MaxAge: -1})
+}
+
+// clientIP is the peer address; when the peer is a private/loopback address (the nginx in
+// front of the app) the X-Real-IP header it set is used instead.
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if a, err := netip.ParseAddr(host); err == nil && (a.IsLoopback() || a.IsPrivate()) {
+		if real := strings.TrimSpace(r.Header.Get("X-Real-IP")); real != "" {
+			if _, err := netip.ParseAddr(real); err == nil {
+				return real
+			}
+		}
+	}
+	return host
+}
+
+func (w *Web) render(rw http.ResponseWriter, r *http.Request, status int, page string, vm any) {
+	var buf bytes.Buffer
+	if err := w.Admin.Render(&buf, page, vm); err != nil {
+		w.fail(rw, r, "render admin page", err)
+		return
+	}
+	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+	rw.WriteHeader(status)
+	_, _ = rw.Write(buf.Bytes())
+}
+
+// ---- admin --------------------------------------------------------------------------
+
+type adminLoginVM struct {
+	admin.Base
+	Mode  string
+	Email string
+	Error string
+	Token string
+}
+
+func (w *Web) adminBase(title string) admin.Base {
+	return admin.Base{Title: title, SiteName: w.SiteName, Locale: w.Admin.Locale()}
+}
+
+func (w *Web) adminLogin(rw http.ResponseWriter, r *http.Request, status int, mode, email, errKey, token string) {
+	vm := adminLoginVM{Base: w.adminBase(w.Admin.T("login.title")), Mode: mode, Email: email, Token: token}
+	if errKey != "" {
+		vm.Error = w.Admin.T(errKey)
+	}
+	w.render(rw, r, status, "login", vm)
+}
+
+func (w *Web) adminLoginForm(rw http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(adminCookie); err == nil {
+		if _, err := w.Svc.Authenticate(r.Context(), c.Value, domain.ScopeAdmin); err == nil {
+			http.Redirect(rw, r, "/admin/", http.StatusSeeOther)
+			return
+		}
+	}
+	w.adminLogin(rw, r, http.StatusOK, "form", "", "", "")
+}
+
+func (w *Web) adminLoginSubmit(rw http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(rw, r.Body, 4<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(rw, "bad request", http.StatusBadRequest)
+		return
+	}
+	email := r.PostFormValue("email")
+	err := w.Svc.RequestLink(r.Context(), email, domain.ScopeAdmin, clientIP(r), app.Locale{})
+	switch {
+	case errors.Is(err, domain.ErrInvalidEmail):
+		w.adminLogin(rw, r, http.StatusUnprocessableEntity, "form", email, "login.error_email", "")
+	case err != nil:
+		w.fail(rw, r, "request link", err)
+	default:
+		w.adminLogin(rw, r, http.StatusOK, "sent", "", "", "") // same answer whether or not a mail went out
+	}
+}
+
+func (w *Web) adminVerifyPage(rw http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if token == "" {
+		w.adminLogin(rw, r, http.StatusOK, "form", "", "login.error_link", "")
+		return
+	}
+	// Opening the link only shows a button: the token is spent by the POST, so mail
+	// scanners that fetch links do not burn it.
+	w.adminLogin(rw, r, http.StatusOK, "confirm", "", "", token)
+}
+
+func (w *Web) adminVerifySubmit(rw http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(rw, r.Body, 4<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(rw, "bad request", http.StatusBadRequest)
+		return
+	}
+	session, _, err := w.Svc.ConsumeLink(r.Context(), r.PostFormValue("token"), domain.ScopeAdmin)
+	if errors.Is(err, domain.ErrInvalidLink) {
+		w.adminLogin(rw, r, http.StatusUnauthorized, "form", "", "login.error_link", "")
+		return
+	}
+	if err != nil {
+		w.fail(rw, r, "consume link", err)
+		return
+	}
+	w.setCookie(rw, adminCookie, "/admin", session, domain.ScopeAdmin)
+	http.Redirect(rw, r, "/admin/", http.StatusSeeOther)
+}
+
+func (w *Web) adminLogout(rw http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(adminCookie); err == nil {
+		if err := w.Svc.Logout(r.Context(), c.Value); err != nil {
+			w.fail(rw, r, "logout", err)
+			return
+		}
+	}
+	w.clearCookie(rw, adminCookie, "/admin")
+	http.Redirect(rw, r, "/admin/login", http.StatusSeeOther)
+}
+
+type dashboardVM struct{ admin.Base }
+
+func (w *Web) adminDashboard(rw http.ResponseWriter, r *http.Request) {
+	p, _ := admin.PrincipalFrom(r.Context())
+	b := w.adminBase(w.Admin.T("dashboard.title"))
+	b.User = p.Email
+	b.Nav = []admin.NavItem{{Label: w.Admin.T("nav.dashboard"), URL: "/admin/", Active: true}}
+	w.render(rw, r, http.StatusOK, "dashboard", dashboardVM{b})
+}
