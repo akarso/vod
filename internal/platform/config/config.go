@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -20,6 +21,8 @@ type Config struct {
 	HTTPAddr        string        `yaml:"http_addr"`
 	DatabaseURL     string        `yaml:"database_url"`
 	ThemeDir        string        `yaml:"theme_dir"`
+	MediaDir        string        `yaml:"media_dir"` // catalog images, served under /media/
+	BaseURL         string        `yaml:"base_url"`  // public origin for canonical/OG/sitemap URLs
 	SiteName        string        `yaml:"site_name"`
 	DefaultLocale   string        `yaml:"default_locale"`
 	LogLevel        string        `yaml:"log_level"`
@@ -31,6 +34,7 @@ type Config struct {
 func LoadBase(path string, getenv func(string) string) (Config, error) {
 	cfg := Config{
 		HTTPAddr:        ":8080",
+		BaseURL:         "http://localhost:8080",
 		SiteName:        "VOD",
 		DefaultLocale:   "pl",
 		LogLevel:        "info",
@@ -55,6 +59,8 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	set(&cfg.HTTPAddr, "VOD_HTTP_ADDR")
 	set(&cfg.DatabaseURL, "VOD_DATABASE_URL")
 	set(&cfg.ThemeDir, "VOD_THEME_DIR")
+	set(&cfg.MediaDir, "VOD_MEDIA_DIR")
+	set(&cfg.BaseURL, "VOD_BASE_URL")
 	set(&cfg.SiteName, "VOD_SITE_NAME")
 	set(&cfg.DefaultLocale, "VOD_DEFAULT_LOCALE")
 	set(&cfg.LogLevel, "VOD_LOG_LEVEL")
@@ -74,6 +80,9 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("config: VOD_LIVE_ASSETS: %w", err)
 		}
 		cfg.LiveAssets = b
+	}
+	if u, err := url.Parse(cfg.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.RawQuery != "" {
+		return Config{}, fmt.Errorf("config: invalid base_url %q (want http(s)://host[:port] without a path or trailing slash)", cfg.BaseURL)
 	}
 	if cfg.ShutdownTimeout > 10*time.Minute {
 		return Config{}, fmt.Errorf("config: shutdown_timeout %v is too large (maximum 10m)", cfg.ShutdownTimeout)
