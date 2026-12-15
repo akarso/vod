@@ -1,0 +1,5 @@
+name: polonia
+version: 0.1.0
+contract: 1
+extends: default
+locales: [pl, en]

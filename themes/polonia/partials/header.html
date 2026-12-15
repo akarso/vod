@@ -1,0 +1,20 @@
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="site-name" href="{{ url "home" }}">{{ .SiteName }}</a>
+    <nav aria-label="{{ t "nav.main" }}">
+      <ul class="menu">
+        <li><a href="{{ url "catalog" }}">{{ t "nav.catalog" }}</a></li>
+        {{- if .Accounts }}
+        <li><a href="{{ url "account" }}">{{ t "nav.account" }}</a></li>
+        {{- end }}
+      </ul>
+    </nav>
+    <nav aria-label="{{ t "nav.language" }}">
+      <ul class="locales">
+        {{- range .AltLocales }}
+        <li><a href="{{ .URL }}" hreflang="{{ .Locale }}" lang="{{ .Locale }}">{{ .Name }}</a></li>
+        {{- end }}
+      </ul>
+    </nav>
+  </div>
+</header>
