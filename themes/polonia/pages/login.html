@@ -1,0 +1,24 @@
+{{ define "content" }}
+<div class="wrap page">
+<div class="panel">
+<h1>{{ t "login.title" }}</h1>
+{{ if eq .Mode "sent" }}
+<p role="status">{{ t "login.sent" }}</p>
+{{ else if eq .Mode "confirm" }}
+<p>{{ t "login.confirm" }}</p>
+<form method="post" action="{{ .Action }}">
+  <input type="hidden" name="token" value="{{ .Token }}">
+  <button class="button" type="submit">{{ t "login.confirm_button" }}</button>
+</form>
+{{ else }}
+<p>{{ t "login.lead" }}</p>
+{{ if .Error }}<p class="form-error" role="alert">{{ .Error }}</p>{{ end }}
+<form method="post" action="{{ .Action }}" class="stack">
+  <label for="email">{{ t "login.email" }}</label>
+  <input id="email" name="email" type="email" autocomplete="email" required value="{{ .Email }}">
+  <button class="button" type="submit">{{ t "login.submit" }}</button>
+</form>
+{{ end }}
+</div>
+</div>
+{{ end }}

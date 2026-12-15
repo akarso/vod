@@ -109,3 +109,14 @@ func TestPreview_UsesConfiguredSiteName(t *testing.T) {
 		}
 	}
 }
+
+func TestFixture_TitleRolesAreTranslated(t *testing.T) {
+	e := engineFor(t, defaulttheme.FS)
+	vm, err := e.Fixture("title", "pl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := vm.(theme.TitleVM).Credits[0].Role; got != "Reżyseria" {
+		t.Fatalf("role = %q, want Reżyseria", got)
+	}
+}

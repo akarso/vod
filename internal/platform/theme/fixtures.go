@@ -112,7 +112,13 @@ func (e *Engine) fixtureTitle(locale, site string, ft fixtureTitle) (TitleVM, er
 		return TitleVM{}, err
 	}
 	cp, _ := e.Path(locale, "catalog")
-	vm := TitleVM{Base: b, Name: t.name, Synopsis: t.synopsis, Year: ft.year, DurationMin: ft.min, CatalogURL: cp, Credits: ft.credits}
+	vm := TitleVM{Base: b, Name: t.name, Synopsis: t.synopsis, Year: ft.year, DurationMin: ft.min, CatalogURL: cp}
+	for _, c := range ft.credits {
+		if label, ok := e.T(locale, "role."+c.Role); ok {
+			c.Role = label // as the catalog does: a known role key is shown translated
+		}
+		vm.Credits = append(vm.Credits, c)
+	}
 	for i := range 3 {
 		alt := t.name
 		if i > 0 {
