@@ -42,3 +42,26 @@ func TestIPLimiterMemoryIsBounded(t *testing.T) {
 		t.Fatal("an empty bucket must stay empty across a generation turn")
 	}
 }
+
+func TestIPLimiterGenerationTurnKeepsAPartialRefill(t *testing.T) {
+	l := newIPLimiter(1, 5, 2)
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 5; i++ { // drain x
+		l.allow("x", now)
+	}
+	now = now.Add(2500 * time.Millisecond) // 2.5 tokens back by now
+	l.allow("y", now)                      // cur = {x, y}: full
+	l.allow("z", now)                      // turn: x and y move to the old generation
+	if _, inOld := l.old["x"]; !inOld {
+		t.Fatal("x must sit in the old generation for this test")
+	}
+	ok := 0
+	for i := 0; i < 5; i++ {
+		if l.allow("x", now) {
+			ok++
+		}
+	}
+	if ok != 2 {
+		t.Fatalf("x got %d tokens after the turn, want 2 (2.5 refilled), not a fresh 5", ok)
+	}
+}

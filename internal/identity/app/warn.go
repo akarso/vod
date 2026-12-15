@@ -22,7 +22,7 @@ func (s *Service) warn(scope domain.Scope, msg string, args ...any) {
 	t := &s.warns
 	key := string(scope) + " " + msg
 	t.mu.Lock()
-	now := time.Now()
+	now := s.o.Clock()
 	if t.last == nil {
 		t.last, t.skipped = map[string]time.Time{}, map[string]int{}
 	}

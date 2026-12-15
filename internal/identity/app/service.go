@@ -129,7 +129,8 @@ func NewService(r Repository, m Mailer, o Options) *Service {
 	def(&o.GateWait, 250*time.Millisecond)
 	def(&o.LockWait, 2*time.Second)
 	o.LockWait = max(o.LockWait, time.Millisecond) // lock_timeout = 0 would mean "wait forever"
-	if o.PerIPRate == 0 {
+	// Also catches NaN and negative rates: a bucket must refill, never drain.
+	if !(o.PerIPRate > 0) {
 		o.PerIPRate = 1
 	}
 	for _, p := range []struct {
@@ -252,7 +253,7 @@ func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain
 		// The pool filled up (or shutdown began) during the check. Refusing now would tell
 		// that this address gets links, so answer as sent; the next request may mail again.
 		s.warn(scope, "sign-in mail slots filled during the limit check; no mail sent")
-		s.unsent(hash)
+		s.unsent(hash) // nobody holds this token (it was never sent); marked only to free the cooldown
 		return nil
 	}
 	link := s.o.BaseURL + loc.PathPrefix + VerifyPath(scope) + "?token=" + token
@@ -417,6 +418,9 @@ func (s *Service) ConsumeLink(ctx context.Context, token string, scope domain.Sc
 		}
 		return tx.InsertSession(ctx, shash, user.ID, scope, now, now.Add(ttl))
 	})
+	if errors.Is(err, ErrBusy) { // a deadlock with a parallel use of the same link: retry
+		return "", domain.User{}, ErrUnavailable
+	}
 	if err != nil {
 		return "", domain.User{}, err
 	}

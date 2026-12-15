@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -61,20 +62,24 @@ func TestOriginOK(t *testing.T) {
 	}
 }
 
-func TestFailIsQuietForCancelledRequests(t *testing.T) {
+func TestFailIsQuietOnlyWhenTheClientIsGone(t *testing.T) {
 	var logs bytes.Buffer
 	w := &Web{Deps{Log: slog.New(slog.NewTextHandler(&logs, nil))}}
-	for _, err := range []error{context.Canceled, fmt.Errorf("tx: %w", context.DeadlineExceeded)} {
-		rw := httptest.NewRecorder()
-		w.fail(rw, httptest.NewRequest("POST", "/admin/login", nil), "request link", err)
-		if rw.Code != 503 {
-			t.Errorf("%v: status %d, want 503", err, rw.Code)
-		}
-	}
-	if logs.Len() != 0 {
-		t.Fatalf("a cancelled request must not log an error: %s", logs.String())
-	}
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
 	rw := httptest.NewRecorder()
+	w.fail(rw, httptest.NewRequest("POST", "/admin/login", nil).WithContext(gone), "request link", fmt.Errorf("tx: %w", context.Canceled))
+	if rw.Code != 503 || logs.Len() != 0 {
+		t.Fatalf("client gone: status %d, logged %q; want a quiet 503", rw.Code, logs.String())
+	}
+	// a server-side deadline (query or pool timeout) with the client still there: a fault to see
+	rw = httptest.NewRecorder()
+	w.fail(rw, httptest.NewRequest("POST", "/admin/login", nil), "request link", fmt.Errorf("acquire: %w", context.DeadlineExceeded))
+	if rw.Code != 503 || rw.Header().Get("Retry-After") == "" || !strings.Contains(logs.String(), "deadline") {
+		t.Fatalf("server deadline: status %d, retry %q, logged %q", rw.Code, rw.Header().Get("Retry-After"), logs.String())
+	}
+	logs.Reset()
+	rw = httptest.NewRecorder()
 	w.fail(rw, httptest.NewRequest("POST", "/admin/login", nil), "request link", errors.New("boom"))
 	if rw.Code != 500 || logs.Len() == 0 {
 		t.Fatalf("a real failure: status %d, logged %q", rw.Code, logs.String())

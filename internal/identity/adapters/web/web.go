@@ -176,10 +176,17 @@ func (w *Web) RequireAdmin(next http.Handler) http.Handler {
 // ---- helpers ------------------------------------------------------------------------
 
 func (w *Web) fail(rw http.ResponseWriter, r *http.Request, msg string, err error) {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		// The client went away or the request ran out of time: not a server fault, and a
-		// flood of dropped connections must not become a flood of Error lines.
+	if r.Context().Err() != nil {
+		// The client went away: nobody reads the answer, and a flood of dropped connections
+		// must not become a flood of Error lines. A server-side deadline (a query or pool
+		// timeout) is not this: it is logged below.
 		http.Error(rw, "request cancelled", http.StatusServiceUnavailable)
+		return
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		w.Log.Error(msg, "request_id", middleware.GetReqID(r.Context()), "path", r.URL.Path, "error", err)
+		rw.Header().Set("Retry-After", "30")
+		http.Error(rw, "temporarily unavailable, try again shortly", http.StatusServiceUnavailable)
 		return
 	}
 	if errors.Is(err, app.ErrUnavailable) {
