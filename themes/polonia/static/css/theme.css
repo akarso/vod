@@ -83,10 +83,13 @@ main { min-height: 50vh; }
 .page { padding-top: 3rem; }
 
 /* strona główna: hero */
-.hero { position: relative; display: flex; align-items: flex-end; aspect-ratio: 16 / 9; max-height: 85vh; width: 100%; overflow: hidden; background: var(--surface); }
+/* bez max-height: pudełko rośnie z tekstem (krótki ekran nie ucina tytułu) */
+.hero { position: relative; display: flex; align-items: flex-end; aspect-ratio: 16 / 9; width: 100%; overflow: hidden; background: var(--surface); }
 .hero-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 35%; }
-.hero::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to top, var(--bg) 0%, rgba(18, 18, 18, .85) 30%, rgba(18, 18, 18, .2) 65%, rgba(18, 18, 18, 0) 100%); }
-.hero-body { position: relative; z-index: 1; width: 100%; padding-bottom: clamp(1.5rem, 5vw, 4rem); }
+/* pas pod tekstem: od 6rem nad tekstem w dół co najmniej 90% --bg, więc biały tekst ma
+   kontrast AA na każdym zdjęciu; wyżej łagodne przejście do zdjęcia */
+.hero-shade { position: relative; z-index: 1; width: 100%; padding-top: 6rem; background: linear-gradient(to top, var(--bg) 0%, rgba(18, 18, 18, .9) calc(100% - 6rem), rgba(18, 18, 18, 0) 100%); }
+.hero-body { padding-bottom: clamp(1.5rem, 5vw, 4rem); }
 .hero-title { font-size: clamp(2.5rem, 5vw, 4.5rem); line-height: 1.05; max-width: 18ch; margin-bottom: .4em; overflow-wrap: anywhere; }
 .hero-teaser { max-width: 60ch; font-size: 1.15rem; color: var(--text); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .hero--plain { aspect-ratio: auto; min-height: 40vh; }
@@ -95,9 +98,8 @@ main { min-height: 50vh; }
   /* na telefonie tekst pod zdjęciem, nie na nim */
   .hero { display: block; aspect-ratio: auto; max-height: none; background: var(--bg); }
   .hero-img { position: relative; aspect-ratio: 16 / 9; height: auto; }
-  .hero::after { display: none; }
-  .hero-body { padding-top: 1.5rem; }
-  .hero--plain .hero-body { padding-top: 3rem; }
+  .hero-shade { padding-top: 1.5rem; background: var(--bg); }
+  .hero--plain .hero-shade { padding-top: 3rem; }
 }
 .intro .lead { color: var(--muted); font-size: 1.2rem; max-width: 60ch; }
 

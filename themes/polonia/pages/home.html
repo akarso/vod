@@ -3,11 +3,13 @@
 {{ with .Featured }}
 <section class="hero{{ if not .Poster }} hero--plain{{ end }}" aria-labelledby="featured-name">
   {{ if .Poster }}<img class="hero-img" src="{{ .Poster }}" alt="" fetchpriority="high">{{ end }}
-  <div class="hero-body wrap">
-    <p class="kicker">{{ t "home.featured" }}</p>
-    <h1 id="featured-name" class="hero-title">{{ .Name }}</h1>
-    {{ if .Teaser }}<p class="hero-teaser">{{ .Teaser }}</p>{{ end }}
-    <p><a class="button" href="{{ .URL }}">{{ t "home.view" }}</a></p>
+  <div class="hero-shade">
+    <div class="hero-body wrap">
+      <p class="kicker">{{ t "home.featured" }}</p>
+      <h1 id="featured-name" class="hero-title">{{ .Name }}</h1>
+      {{ if .Teaser }}<p class="hero-teaser">{{ .Teaser }}</p>{{ end }}
+      <p><a class="button" href="{{ .URL }}">{{ t "home.view" }}</a></p>
+    </div>
   </div>
 </section>
 {{ end }}

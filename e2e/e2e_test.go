@@ -13,6 +13,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -282,6 +283,91 @@ func TestPoloniaTheme(t *testing.T) {
 				t.Errorf("%s: hero h1 = %q, want %q", where, h1, c.featured)
 			}
 			axe(t, ctx, "polonia "+where)
+		}
+	}
+}
+
+func mediaDir(t *testing.T, a app) string {
+	t.Helper()
+	for _, kv := range a.env {
+		if v, ok := strings.CutPrefix(kv, "VOD_MEDIA_DIR="); ok {
+			return v
+		}
+	}
+	t.Fatal("no VOD_MEDIA_DIR")
+	return ""
+}
+
+func startPolonia(t *testing.T) app {
+	t.Helper()
+	dir, err := filepath.Abs("../themes/polonia")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return startWith(t, []string{"VOD_THEME_DIR=" + dir, "VOD_SITE_NAME=Teatr Polonia"})
+}
+
+// On a short screen (phone held sideways, browser bars shown) the hero grows with its text instead of cutting off the top.
+func TestPoloniaHeroNotClippedOnShortScreen(t *testing.T) {
+	a := startPolonia(t)
+	ctx := browser(t)
+	var ok bool
+	if err := chromedp.Run(ctx,
+		chromedp.EmulateViewport(800, 250),
+		chromedp.Navigate(a.base+"/"),
+		chromedp.WaitVisible(".hero-title"),
+		chromedp.Evaluate(`(() => { const h = document.querySelector('.hero'), k = document.querySelector('.hero .kicker');
+			return k.getBoundingClientRect().top >= h.getBoundingClientRect().top && h.scrollHeight <= h.clientHeight + 1 })()`, &ok),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("hero text is clipped at 800x250")
+	}
+}
+
+// White text over a white photo stays readable: the backdrop next to every line of hero
+// text (home page and title page) is dark enough for WCAG AA (4.5:1 against #fff).
+func TestPoloniaHeroTextReadableOverBrightPhoto(t *testing.T) {
+	a := startPolonia(t)
+	writePNG(t, filepath.Join(mediaDir(t, a), "lalka.png"), color.White) // the featured title
+	ctx := browser(t)
+	lin := func(c uint32) float64 {
+		v := float64(c>>8) / 255
+		if v <= 0.04045 {
+			return v / 12.92
+		}
+		return math.Pow((v+0.055)/1.055, 2.4)
+	}
+	for page, sel := range map[string]string{"/": ".hero .kicker, .hero-title, .hero-teaser", "/catalog/lalka": ".title-hero .back, .title-hero h1, .title-hero .meta"} {
+		var shot []byte
+		var points [][2]float64
+		if err := chromedp.Run(ctx,
+			chromedp.EmulateViewport(1280, 800),
+			chromedp.Navigate(a.base+page),
+			chromedp.WaitVisible("h1"),
+			chromedp.Evaluate(`document.querySelector('.hero-img').decode().then(() =>
+				[...document.querySelectorAll('`+sel+`')].flatMap(e => {
+					const r = e.getBoundingClientRect();
+					return [[r.left - 6, r.top + 2], [r.left - 6, r.top + r.height / 2], [r.left - 6, r.bottom - 2]];
+				}))`, &points, awaitPromise),
+			chromedp.CaptureScreenshot(&shot),
+		); err != nil {
+			t.Fatalf("%s: %v", page, err)
+		}
+		if len(points) < 9 {
+			t.Fatalf("%s: found %d sample points", page, len(points))
+		}
+		img, err := png.Decode(bytes.NewReader(shot))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range points {
+			r, g, b, _ := img.At(int(p[0]), int(p[1])).RGBA()
+			l := 0.2126*lin(r) + 0.7152*lin(g) + 0.0722*lin(b)
+			if ratio := 1.05 / (l + 0.05); ratio < 4.5 {
+				t.Errorf("%s: backdrop at %v: contrast with white %.2f:1, want >= 4.5", page, p, ratio)
+			}
 		}
 	}
 }
