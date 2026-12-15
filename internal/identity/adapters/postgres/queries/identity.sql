@@ -57,7 +57,7 @@ SELECT set_config('lock_timeout', $1::text, true);
 
 -- name: RecentLoginLink :one
 SELECT EXISTS (
-  SELECT 1 FROM login_links WHERE email = $1 AND scope = $2 AND created_at > $3 AND used_at IS NULL
+  SELECT 1 FROM login_links WHERE email = $1 AND scope = $2 AND created_at > $3 AND used_at IS NULL AND send_failed_at IS NULL
 ) AS recent;
 
 -- Purge deletes by ctid = ANY(ARRAY(...)): a TID scan, where ctid IN (...) is often
@@ -75,5 +75,5 @@ DELETE FROM sessions WHERE ctid = ANY(ARRAY(
 DELETE FROM link_requests WHERE ctid = ANY(ARRAY(
   SELECT x.ctid FROM link_requests x WHERE x.created_at < $1 LIMIT $2));
 
--- name: DeleteUnusedLink :exec
-DELETE FROM login_links WHERE token_hash = $1 AND used_at IS NULL;
+-- name: MarkLinkSendFailed :exec
+UPDATE login_links SET send_failed_at = $2 WHERE token_hash = $1 AND used_at IS NULL;

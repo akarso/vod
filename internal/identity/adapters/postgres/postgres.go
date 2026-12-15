@@ -190,12 +190,14 @@ func HoldEmailLock(ctx context.Context, tx pgx.Tx, email string) error {
 	return gen.New(tx).LockLinkRequestKey(ctx, gen.LockLinkRequestKeyParams{Class: lockClassEmail, Key: email})
 }
 
-// DeleteUnusedLink removes a link that was issued but never used (its mail did not go out).
-func (r *Repo) DeleteUnusedLink(ctx context.Context, hash []byte) error {
-	return r.q.DeleteUnusedLink(ctx, hash)
+// MarkLinkSendFailed records that the mail with an unused link may not have arrived, so the
+// link no longer holds the admin cooldown. The link itself keeps working.
+func (r *Repo) MarkLinkSendFailed(ctx context.Context, hash []byte, now time.Time) error {
+	return r.q.MarkLinkSendFailed(ctx, gen.MarkLinkSendFailedParams{TokenHash: hash, SendFailedAt: pgtype.Timestamptz{Time: now, Valid: true}})
 }
 
-// RecentLink reports whether an unused link for email and scope was issued after since.
+// RecentLink reports whether an unused link for email and scope was issued after since and
+// its mail went out (as far as the sender knows).
 func (r *Repo) RecentLink(ctx context.Context, email string, scope domain.Scope, since time.Time) (bool, error) {
 	return r.q.RecentLoginLink(ctx, gen.RecentLoginLinkParams{Email: email, Scope: string(scope), CreatedAt: since})
 }

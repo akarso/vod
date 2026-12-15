@@ -67,15 +67,6 @@ func (q *Queries) DeleteSession(ctx context.Context, tokenHash []byte) error {
 	return err
 }
 
-const deleteUnusedLink = `-- name: DeleteUnusedLink :exec
-DELETE FROM login_links WHERE token_hash = $1 AND used_at IS NULL
-`
-
-func (q *Queries) DeleteUnusedLink(ctx context.Context, tokenHash []byte) error {
-	_, err := q.db.Exec(ctx, deleteUnusedLink, tokenHash)
-	return err
-}
-
 const insertLinkRequest = `-- name: InsertLinkRequest :exec
 INSERT INTO link_requests (email, ip, created_at) VALUES ($1, $2, $3)
 `
@@ -187,6 +178,20 @@ func (q *Queries) LockLinkRequestKey(ctx context.Context, arg LockLinkRequestKey
 	return err
 }
 
+const markLinkSendFailed = `-- name: MarkLinkSendFailed :exec
+UPDATE login_links SET send_failed_at = $2 WHERE token_hash = $1 AND used_at IS NULL
+`
+
+type MarkLinkSendFailedParams struct {
+	TokenHash    []byte
+	SendFailedAt pgtype.Timestamptz
+}
+
+func (q *Queries) MarkLinkSendFailed(ctx context.Context, arg MarkLinkSendFailedParams) error {
+	_, err := q.db.Exec(ctx, markLinkSendFailed, arg.TokenHash, arg.SendFailedAt)
+	return err
+}
+
 const promoteToRegistered = `-- name: PromoteToRegistered :exec
 UPDATE users SET kind = 'registered' WHERE id = $1 AND kind = 'shell'
 `
@@ -255,7 +260,7 @@ func (q *Queries) PurgeSessions(ctx context.Context, arg PurgeSessionsParams) (i
 
 const recentLoginLink = `-- name: RecentLoginLink :one
 SELECT EXISTS (
-  SELECT 1 FROM login_links WHERE email = $1 AND scope = $2 AND created_at > $3 AND used_at IS NULL
+  SELECT 1 FROM login_links WHERE email = $1 AND scope = $2 AND created_at > $3 AND used_at IS NULL AND send_failed_at IS NULL
 ) AS recent
 `
 

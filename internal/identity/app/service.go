@@ -29,7 +29,7 @@ type Repository interface {
 	RecordRequest(ctx context.Context, email, ip string, now time.Time) error
 	LockRequests(ctx context.Context, email, ip string, wait time.Duration) error
 	RecentLink(ctx context.Context, email string, scope domain.Scope, since time.Time) (bool, error)
-	DeleteUnusedLink(ctx context.Context, hash []byte) error
+	MarkLinkSendFailed(ctx context.Context, hash []byte, now time.Time) error
 	Purge(ctx context.Context, linksBefore, sessionsBefore, requestsBefore time.Time, limit int) (links, sessions, requests int64, err error)
 	// InTx runs fn in one database transaction; an error from fn rolls it back.
 	InTx(ctx context.Context, fn func(Repository) error) error
@@ -250,9 +250,9 @@ func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain
 	release, ok := s.reserve(scope)
 	if !ok {
 		// The pool filled up (or shutdown began) during the check. Refusing now would tell
-		// that this address gets links, so answer as sent and take the link back.
-		s.warn(scope, "sign-in mail slots filled during the limit check; link withdrawn")
-		s.withdraw(hash)
+		// that this address gets links, so answer as sent; the next request may mail again.
+		s.warn(scope, "sign-in mail slots filled during the limit check; no mail sent")
+		s.unsent(hash)
 		return nil
 	}
 	link := s.o.BaseURL + loc.PathPrefix + VerifyPath(scope) + "?token=" + token
@@ -262,7 +262,7 @@ func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain
 		defer cancel()
 		if err := s.mailer.SendLoginLink(sctx, email, link, scope, loc.Code); err != nil {
 			s.o.Log.Error("send login link", "scope", scope, "error", err)
-			s.withdraw(hash) // an unsent link must not hold the admin cooldown
+			s.unsent(hash) // a mail that may not have arrived must not hold the admin cooldown
 		}
 	}()
 	return nil
@@ -352,12 +352,13 @@ func (s *Service) issue(ctx context.Context, email string, scope domain.Scope, i
 	return token, hash, nil
 }
 
-// withdraw deletes a link whose mail did not go out, so the cooldown does not hide it.
-func (s *Service) withdraw(hash []byte) {
+// unsent marks a link whose mail failed (or timed out: it may still have been delivered,
+// so the link is kept), so the cooldown lets the next request send a fresh mail.
+func (s *Service) unsent(hash []byte) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := s.repo.DeleteUnusedLink(ctx, hash); err != nil {
-		s.o.Log.Error("withdraw unsent login link", "error", err)
+	if err := s.repo.MarkLinkSendFailed(ctx, hash, s.o.Clock()); err != nil {
+		s.o.Log.Error("mark login link send failed", "error", err)
 	}
 }
 

@@ -50,13 +50,14 @@ type LinkRequest struct {
 }
 
 type LoginLink struct {
-	ID        uuid.UUID
-	Email     string
-	TokenHash []byte
-	Scope     string
-	ExpiresAt time.Time
-	UsedAt    pgtype.Timestamptz
-	CreatedAt time.Time
+	ID           uuid.UUID
+	Email        string
+	TokenHash    []byte
+	Scope        string
+	ExpiresAt    time.Time
+	UsedAt       pgtype.Timestamptz
+	SendFailedAt pgtype.Timestamptz
+	CreatedAt    time.Time
 }
 
 type ProcessedEvent struct {

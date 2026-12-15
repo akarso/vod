@@ -16,9 +16,10 @@ CREATE TABLE login_links (
     scope      text        NOT NULL CHECK (scope IN ('viewer', 'admin')),
     expires_at timestamptz NOT NULL,
     used_at    timestamptz,
+    send_failed_at timestamptz,  -- the mail may not have arrived: the link stays valid, but holds no cooldown
     created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX login_links_cooldown_idx ON login_links (email, scope, created_at) WHERE used_at IS NULL;
+CREATE INDEX login_links_cooldown_idx ON login_links (email, scope, created_at) WHERE used_at IS NULL AND send_failed_at IS NULL;
 CREATE INDEX login_links_expires_idx ON login_links (expires_at);                       -- purge
 CREATE INDEX login_links_used_idx ON login_links (used_at) WHERE used_at IS NOT NULL;   -- purge
 

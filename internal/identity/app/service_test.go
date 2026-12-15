@@ -716,8 +716,8 @@ func TestFailedSendDoesNotHoldTheCooldown(t *testing.T) {
 	if n := len(m.all()); n != 2 {
 		t.Fatalf("%d send attempts, want 2: a mail that never left must not start the cooldown", n)
 	}
-	if _, _, err := s.ConsumeLink(ctx, tokenOf(t, m.all()[0].link), domain.ScopeAdmin); !errors.Is(err, domain.ErrInvalidLink) {
-		t.Fatalf("the unsent link must be withdrawn, got %v", err)
+	if _, _, err := s.ConsumeLink(ctx, tokenOf(t, m.all()[0].link), domain.ScopeAdmin); err != nil {
+		t.Fatalf("a link whose send failed may still have arrived (timeout after DATA) and must work: %v", err)
 	}
 	if _, _, err := s.ConsumeLink(ctx, tokenOf(t, m.all()[1].link), domain.ScopeAdmin); err != nil {
 		t.Fatalf("the delivered link must work: %v", err)
