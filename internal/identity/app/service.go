@@ -27,7 +27,7 @@ type Repository interface {
 	DeleteSession(ctx context.Context, hash []byte) error
 	CountRequests(ctx context.Context, email, ip string, since time.Time) (byEmail, byIP, byPair int, err error)
 	RecordRequest(ctx context.Context, email, ip string, now time.Time) error
-	LockRequests(ctx context.Context, email, ip string) error
+	LockRequests(ctx context.Context, email, ip string, wait time.Duration) error
 	RecentLink(ctx context.Context, email string, scope domain.Scope, since time.Time) (bool, error)
 	Purge(ctx context.Context, linksBefore, sessionsBefore, requestsBefore time.Time, limit int) (links, sessions, requests int64, err error)
 	// InTx runs fn in one database transaction; an error from fn rolls it back.
@@ -259,7 +259,7 @@ func (s *Service) allow(ctx context.Context, email string, scope domain.Scope, i
 	}
 	allowed := false
 	err := s.repo.InTx(ctx, func(tx Repository) error {
-		if err := tx.LockRequests(ctx, email, ip); err != nil {
+		if err := tx.LockRequests(ctx, email, ip, 2*time.Second); err != nil {
 			return err
 		}
 		byEmail, byIP, byPair, err := tx.CountRequests(ctx, email, ip, now.Add(-s.o.RateWindow))

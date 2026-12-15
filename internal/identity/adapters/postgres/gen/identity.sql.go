@@ -67,6 +67,15 @@ func (q *Queries) DeleteSession(ctx context.Context, tokenHash []byte) error {
 	return err
 }
 
+const deleteUnusedLink = `-- name: DeleteUnusedLink :exec
+DELETE FROM login_links WHERE token_hash = $1 AND used_at IS NULL
+`
+
+func (q *Queries) DeleteUnusedLink(ctx context.Context, tokenHash []byte) error {
+	_, err := q.db.Exec(ctx, deleteUnusedLink, tokenHash)
+	return err
+}
+
 const insertLinkRequest = `-- name: InsertLinkRequest :exec
 INSERT INTO link_requests (email, ip, created_at) VALUES ($1, $2, $3)
 `
@@ -164,11 +173,17 @@ func (q *Queries) InsertShellOrGet(ctx context.Context, arg InsertShellOrGetPara
 }
 
 const lockLinkRequestKey = `-- name: LockLinkRequestKey :exec
-SELECT pg_advisory_xact_lock(hashtext($1::text))
+SELECT pg_advisory_xact_lock($1::int4, hashtext($2::text))
 `
 
-func (q *Queries) LockLinkRequestKey(ctx context.Context, dollar_1 string) error {
-	_, err := q.db.Exec(ctx, lockLinkRequestKey, dollar_1)
+type LockLinkRequestKeyParams struct {
+	Class int32
+	Key   string
+}
+
+// Two-key form: the class keeps e-mail and IP keys apart, so they can never collide.
+func (q *Queries) LockLinkRequestKey(ctx context.Context, arg LockLinkRequestKeyParams) error {
+	_, err := q.db.Exec(ctx, lockLinkRequestKey, arg.Class, arg.Key)
 	return err
 }
 
@@ -182,8 +197,8 @@ func (q *Queries) PromoteToRegistered(ctx context.Context, id uuid.UUID) error {
 }
 
 const purgeLinkRequests = `-- name: PurgeLinkRequests :execrows
-DELETE FROM link_requests WHERE ctid IN (
-  SELECT x.ctid FROM link_requests x WHERE x.created_at < $1 LIMIT $2)
+DELETE FROM link_requests WHERE ctid = ANY(ARRAY(
+  SELECT x.ctid FROM link_requests x WHERE x.created_at < $1 LIMIT $2))
 `
 
 type PurgeLinkRequestsParams struct {
@@ -200,8 +215,9 @@ func (q *Queries) PurgeLinkRequests(ctx context.Context, arg PurgeLinkRequestsPa
 }
 
 const purgeLoginLinks = `-- name: PurgeLoginLinks :execrows
-DELETE FROM login_links WHERE ctid IN (
-  SELECT l.ctid FROM login_links l WHERE l.expires_at < $1 OR l.used_at < $1 LIMIT $2)
+
+DELETE FROM login_links WHERE ctid = ANY(ARRAY(
+  SELECT l.ctid FROM login_links l WHERE l.expires_at < $1 OR l.used_at < $1 LIMIT $2))
 `
 
 type PurgeLoginLinksParams struct {
@@ -209,6 +225,8 @@ type PurgeLoginLinksParams struct {
 	Limit     int32
 }
 
+// Purge deletes by ctid = ANY(ARRAY(...)): a TID scan, where ctid IN (...) is often
+// planned as a semi-join over a sequential scan of the whole table on every batch.
 func (q *Queries) PurgeLoginLinks(ctx context.Context, arg PurgeLoginLinksParams) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeLoginLinks, arg.ExpiresAt, arg.Limit)
 	if err != nil {
@@ -218,8 +236,8 @@ func (q *Queries) PurgeLoginLinks(ctx context.Context, arg PurgeLoginLinksParams
 }
 
 const purgeSessions = `-- name: PurgeSessions :execrows
-DELETE FROM sessions WHERE ctid IN (
-  SELECT x.ctid FROM sessions x WHERE x.expires_at < $1 LIMIT $2)
+DELETE FROM sessions WHERE ctid = ANY(ARRAY(
+  SELECT x.ctid FROM sessions x WHERE x.expires_at < $1 LIMIT $2))
 `
 
 type PurgeSessionsParams struct {

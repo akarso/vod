@@ -18,6 +18,9 @@ CREATE TABLE login_links (
     used_at    timestamptz,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX login_links_cooldown_idx ON login_links (email, scope, created_at) WHERE used_at IS NULL;
+CREATE INDEX login_links_expires_idx ON login_links (expires_at);                       -- purge
+CREATE INDEX login_links_used_idx ON login_links (used_at) WHERE used_at IS NOT NULL;   -- purge
 
 CREATE TABLE sessions (
     token_hash   bytea       PRIMARY KEY,
@@ -28,6 +31,7 @@ CREATE TABLE sessions (
     last_seen_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX sessions_user_idx ON sessions (user_id);
+CREATE INDEX sessions_expires_idx ON sessions (expires_at); -- purge
 
 CREATE TABLE link_requests (
     id         bigserial PRIMARY KEY,
@@ -37,6 +41,7 @@ CREATE TABLE link_requests (
 );
 CREATE INDEX link_requests_email_idx ON link_requests (email, created_at);
 CREATE INDEX link_requests_ip_idx ON link_requests (ip, created_at);
+CREATE INDEX link_requests_created_idx ON link_requests (created_at); -- purge
 
 -- +goose Down
 DROP TABLE link_requests;

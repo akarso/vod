@@ -4,6 +4,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -158,23 +159,40 @@ func (r *Repo) RecordRequest(ctx context.Context, email, ip string, now time.Tim
 	return r.q.InsertLinkRequest(ctx, gen.InsertLinkRequestParams{Email: email, Ip: ip, CreatedAt: now})
 }
 
+// Advisory-lock classes of the limit check: e-mail and IP keys live in separate spaces.
+const (
+	lockClassEmail int32 = 1
+	lockClassIP    int32 = 2
+)
+
 // LockRequests serializes limit checks that share an e-mail or an IP: two advisory locks,
-// always taken e-mail first, held to the end of the transaction. Waiting is bounded
-// (lock_timeout), after which it reports app.ErrBusy instead of holding a connection.
-func (r *Repo) LockRequests(ctx context.Context, email, ip string) error {
-	if err := r.q.SetLockTimeout(ctx, "2s"); err != nil {
+// always taken e-mail first, held to the end of the transaction. Waiting is bounded by
+// wait (lock_timeout); a timeout or a deadlock reports app.ErrBusy instead of an error.
+func (r *Repo) LockRequests(ctx context.Context, email, ip string, wait time.Duration) error {
+	if err := r.q.SetLockTimeout(ctx, fmt.Sprintf("%dms", wait.Milliseconds())); err != nil {
 		return err
 	}
-	for _, key := range []string{"identity.email:" + email, "identity.ip:" + ip} {
-		if err := r.q.LockLinkRequestKey(ctx, key); err != nil {
+	for _, k := range []gen.LockLinkRequestKeyParams{{Class: lockClassEmail, Key: email}, {Class: lockClassIP, Key: ip}} {
+		if err := r.q.LockLinkRequestKey(ctx, k); err != nil {
 			var pe *pgconn.PgError
-			if errors.As(err, &pe) && pe.Code == "55P03" { // lock_not_available
+			if errors.As(err, &pe) && (pe.Code == "55P03" || pe.Code == "40P01") { // lock_not_available, deadlock_detected
 				return app.ErrBusy
 			}
 			return err
 		}
 	}
 	return nil
+}
+
+// HoldEmailLock takes, in tx, the lock the limit check takes for email, until tx ends.
+// For tests that need a request to queue behind a slow transaction.
+func HoldEmailLock(ctx context.Context, tx pgx.Tx, email string) error {
+	return gen.New(tx).LockLinkRequestKey(ctx, gen.LockLinkRequestKeyParams{Class: lockClassEmail, Key: email})
+}
+
+// DeleteUnusedLink removes a link that was issued but never used (its mail did not go out).
+func (r *Repo) DeleteUnusedLink(ctx context.Context, hash []byte) error {
+	return r.q.DeleteUnusedLink(ctx, hash)
 }
 
 // RecentLink reports whether an unused link for email and scope was issued after since.

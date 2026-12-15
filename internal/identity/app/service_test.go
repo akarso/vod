@@ -490,7 +490,7 @@ func TestFloodDoesNotStarveTheDatabasePool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := holder.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('identity.email:victim@x.pl'))`); err != nil {
+	if err := postgres.HoldEmailLock(ctx, holder, "victim@x.pl"); err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup

@@ -49,7 +49,8 @@ SELECT count(*) FILTER (WHERE email = $1) AS by_email,
 FROM link_requests WHERE created_at > $3 AND (email = $1 OR ip = $2);
 
 -- name: LockLinkRequestKey :exec
-SELECT pg_advisory_xact_lock(hashtext($1::text));
+-- Two-key form: the class keeps e-mail and IP keys apart, so they can never collide.
+SELECT pg_advisory_xact_lock(sqlc.arg(class)::int4, hashtext(sqlc.arg(key)::text));
 
 -- name: SetLockTimeout :exec
 SELECT set_config('lock_timeout', $1::text, true);
@@ -59,14 +60,20 @@ SELECT EXISTS (
   SELECT 1 FROM login_links WHERE email = $1 AND scope = $2 AND created_at > $3 AND used_at IS NULL
 ) AS recent;
 
+-- Purge deletes by ctid = ANY(ARRAY(...)): a TID scan, where ctid IN (...) is often
+-- planned as a semi-join over a sequential scan of the whole table on every batch.
+
 -- name: PurgeLoginLinks :execrows
-DELETE FROM login_links WHERE ctid IN (
-  SELECT l.ctid FROM login_links l WHERE l.expires_at < $1 OR l.used_at < $1 LIMIT $2);
+DELETE FROM login_links WHERE ctid = ANY(ARRAY(
+  SELECT l.ctid FROM login_links l WHERE l.expires_at < $1 OR l.used_at < $1 LIMIT $2));
 
 -- name: PurgeSessions :execrows
-DELETE FROM sessions WHERE ctid IN (
-  SELECT x.ctid FROM sessions x WHERE x.expires_at < $1 LIMIT $2);
+DELETE FROM sessions WHERE ctid = ANY(ARRAY(
+  SELECT x.ctid FROM sessions x WHERE x.expires_at < $1 LIMIT $2));
 
 -- name: PurgeLinkRequests :execrows
-DELETE FROM link_requests WHERE ctid IN (
-  SELECT x.ctid FROM link_requests x WHERE x.created_at < $1 LIMIT $2);
+DELETE FROM link_requests WHERE ctid = ANY(ARRAY(
+  SELECT x.ctid FROM link_requests x WHERE x.created_at < $1 LIMIT $2));
+
+-- name: DeleteUnusedLink :exec
+DELETE FROM login_links WHERE token_hash = $1 AND used_at IS NULL;
