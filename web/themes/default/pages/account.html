@@ -1,0 +1,7 @@
+{{ define "content" }}
+<h1>{{ t "account.title" }}</h1>
+<p>{{ t "account.signed_in_as" }} <strong>{{ .Email }}</strong></p>
+<form method="post" action="{{ .LogoutURL }}">
+  <button class="button" type="submit">{{ t "account.logout" }}</button>
+</form>
+{{ end }}

@@ -3,6 +3,7 @@ locale:
 a11y:
   skip_to_content: Przejdź do treści
 nav:
+  account: Konto
   language: Wybór języka
   main: Menu główne
   catalog: Katalog
@@ -30,3 +31,26 @@ notfound:
   text: Strona, której szukasz, nie istnieje lub została przeniesiona.
 footer:
   text: Wszystkie prawa zastrzeżone.
+email:
+  login_link:
+    subject: Twój link do logowania
+    greeting: Dzień dobry,
+    body: Kliknij, aby się zalogować.
+    button: Zaloguj się
+    expires: Link jest ważny
+    minutes: min
+    ignore: Jeśli to nie Ty o niego prosiłeś, zignoruj tę wiadomość.
+login:
+  title: Logowanie
+  lead: Podaj adres e-mail, a wyślemy Ci jednorazowy link do logowania.
+  email: Adres e-mail
+  submit: Wyślij link
+  sent: Jeśli ten adres może się zalogować, wysłaliśmy na niego link. Sprawdź skrzynkę.
+  confirm: Kliknij przycisk, aby dokończyć logowanie.
+  confirm_button: Zaloguj
+  error_email: Podaj poprawny adres e-mail.
+  error_link: Link jest nieprawidłowy, już użyty lub wygasł. Poproś o nowy.
+account:
+  title: Moje konto
+  signed_in_as: Zalogowano jako
+  logout: Wyloguj

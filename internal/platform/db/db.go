@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"runtime"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -15,9 +16,27 @@ import (
 	"github.com/akarso/vod/migrations"
 )
 
-// Open creates a pool and verifies connectivity.
+// DefaultMaxConns is the pool size per process when the URL sets no pool_max_conns.
+// pgxpool's own default, max(4, NumCPU), leaves a 2-vCPU host one connection for the site
+// while the sign-in limit checks (up to 4 at once) are busy. Every process opens its own
+// pool (serve, worker, CLI commands), so size Postgres' max_connections for the sum.
+const DefaultMaxConns = 10
+
+// Open creates a pool and verifies connectivity. pool_max_conns in the URL overrides
+// DefaultMaxConns.
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
-	pool, err := pgxpool.New(ctx, url)
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("db: open: %w", err)
+	}
+	// pgxpool leaves its own default, max(4, NumCPU), when the string sets no pool_max_conns.
+	// Setting exactly that value by hand is indistinguishable, and gets DefaultMaxConns. This
+	// copies pgx's current default: TestOpen_PoolSize guards it across pgx upgrades. On
+	// hosts with more than 10 cores DefaultMaxConns is below pgx's own default; intended.
+	if cfg.MaxConns == int32(max(4, runtime.NumCPU())) {
+		cfg.MaxConns = DefaultMaxConns
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("db: open: %w", err)
 	}

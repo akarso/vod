@@ -10,7 +10,7 @@ import (
 )
 
 // PreviewHandler is Handler plus the catalog pages rendered on fixtures (no database):
-// /catalog/, /collections/sample and /catalog/sample in every locale.
+// /catalog/, /collections/sample, /catalog/sample, /account/login and /account in every locale.
 func PreviewHandler(get func() (*Engine, error), static fs.FS, siteName string, log *slog.Logger) http.Handler {
 	base := Handler(get, static, siteName, log, true)
 	e, err := get()
@@ -44,6 +44,10 @@ func PreviewHandler(get func() (*Engine, error), static fs.FS, siteName string, 
 		mux.HandleFunc("GET "+catalog+"{$}", serve("catalog", loc))
 		mux.HandleFunc("GET "+coll, serve("catalog", loc))
 		mux.HandleFunc("GET "+title, serve("title", loc))
+		login, _ := e.Path(loc, "login")
+		acct, _ := e.Path(loc, "account")
+		mux.HandleFunc("GET "+login, serve("login", loc))
+		mux.HandleFunc("GET "+acct, serve("account", loc))
 	}
 	mux.Handle("/", base)
 	return mux

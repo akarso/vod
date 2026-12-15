@@ -3,6 +3,7 @@ locale:
 a11y:
   skip_to_content: Skip to content
 nav:
+  account: Account
   language: Language
   main: Main menu
   catalog: Catalogue
@@ -30,3 +31,26 @@ notfound:
   text: The page you are looking for does not exist or has moved.
 footer:
   text: All rights reserved.
+email:
+  login_link:
+    subject: Your sign-in link
+    greeting: Hello,
+    body: Click to sign in.
+    button: Sign in
+    expires: The link is valid for
+    minutes: min
+    ignore: If you did not ask for it, ignore this message.
+login:
+  title: Sign in
+  lead: Enter your e-mail address and we will send you a one-time sign-in link.
+  email: E-mail address
+  submit: Send link
+  sent: If this address can sign in, we have sent it a link. Check your mailbox.
+  confirm: Press the button to finish signing in.
+  confirm_button: Sign in
+  error_email: Enter a valid e-mail address.
+  error_link: The link is invalid, already used or expired. Request a new one.
+account:
+  title: My account
+  signed_in_as: Signed in as
+  logout: Sign out

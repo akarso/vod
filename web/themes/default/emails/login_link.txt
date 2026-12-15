@@ -1,0 +1,10 @@
+{{ t "email.login_link.greeting" }}
+
+{{ t "email.login_link.body" }}
+
+{{ .Link }}
+
+{{ t "email.login_link.expires" }} {{ .ExpiresMinutes }} {{ t "email.login_link.minutes" }}.
+{{ t "email.login_link.ignore" }}
+
+{{ .SiteName }}

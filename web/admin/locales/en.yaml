@@ -1,0 +1,21 @@
+admin:
+  name: Admin
+a11y:
+  skip_to_content: Skip to content
+nav:
+  main: Admin menu
+  logout: Sign out
+  dashboard: Dashboard
+login:
+  title: Admin sign-in
+  lead: Enter the administrator's e-mail address and we will send a one-time link.
+  email: E-mail address
+  submit: Send link
+  sent: If this address has access to the panel, we have sent it a link. Check your mailbox.
+  confirm: Press the button to finish signing in.
+  confirm_button: Sign in
+  error_email: Enter a valid e-mail address.
+  error_link: The link is invalid, already used or expired. Request a new one.
+dashboard:
+  title: Dashboard
+  empty: The panel is empty. Sections will appear as features are added.

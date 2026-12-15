@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akarso/vod/internal/notification/adapters/smtp/smtptest"
 	"github.com/akarso/vod/internal/platform/db/testdb"
 )
 
@@ -17,12 +18,19 @@ func TestRun_ServeCatalogAfterImport(t *testing.T) {
 	pool := testdb.New(t)
 	getenv, file, _ := importEnv(t, pool.Config().ConnString())
 	addr := freeLocalAddr(t)
+	smtpSrv := smtptest.Start(t)
 	env := func(k string) string {
 		switch k {
 		case "VOD_HTTP_ADDR":
 			return addr
 		case "VOD_BASE_URL":
 			return "https://vod.example.pl"
+		case "VOD_SMTP_ADDR":
+			return smtpSrv.Addr()
+		case "VOD_SMTP_TLS":
+			return "none"
+		case "VOD_SMTP_FROM":
+			return "no-reply@vod.example.pl"
 		}
 		return getenv(k)
 	}
@@ -72,4 +80,21 @@ func freeLocalAddr(t *testing.T) string {
 	}
 	defer func() { _ = l.Close() }()
 	return l.Addr().String()
+}
+
+func TestRun_ServeRefusesNonLocalWithoutSMTP(t *testing.T) {
+	pool := testdb.New(t)
+	var errOut bytes.Buffer
+	getenv := func(k string) string {
+		switch k {
+		case "VOD_DATABASE_URL":
+			return pool.Config().ConnString()
+		case "VOD_BASE_URL":
+			return "https://vod.example.pl"
+		}
+		return ""
+	}
+	if code := run(context.Background(), []string{"serve"}, io.Discard, &errOut, getenv); code != 1 || !strings.Contains(errOut.String(), "smtp_addr is required unless") {
+		t.Fatalf("code=%d err=%q", code, errOut.String())
+	}
 }

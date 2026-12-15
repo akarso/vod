@@ -190,3 +190,74 @@ func TestLoad_InvalidBaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_IdentityDefaults(t *testing.T) {
+	cfg, err := config.LoadBase("", env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ViewerAccounts || cfg.SMTPAddr != "" || cfg.SMTPTLS != "starttls" || cfg.SMTPFrom != "" {
+		t.Fatalf("defaults: %+v", cfg)
+	}
+}
+
+func TestLoad_IdentityEnv(t *testing.T) {
+	cfg, err := config.LoadBase("", env(map[string]string{
+		"VOD_VIEWER_ACCOUNTS": "true", "VOD_SMTP_ADDR": "mailpit:1025", "VOD_SMTP_USER": "u", "VOD_SMTP_PASSWORD": "p",
+		"VOD_SMTP_FROM": "VOD <no-reply@example.pl>", "VOD_SMTP_TLS": "starttls",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.ViewerAccounts || cfg.SMTPAddr != "mailpit:1025" || cfg.SMTPUser != "u" || cfg.SMTPPassword != "p" || cfg.SMTPTLS != "starttls" || cfg.SMTPFrom != "VOD <no-reply@example.pl>" {
+		t.Fatalf("env: %+v", cfg)
+	}
+}
+
+func TestLoad_IdentityValidation(t *testing.T) {
+	cases := map[string]map[string]string{
+		"VOD_VIEWER_ACCOUNTS": {"VOD_VIEWER_ACCOUNTS": "maybe"},
+		"smtp_tls":            {"VOD_SMTP_TLS": "ssl"},
+		"smtp_from":           {"VOD_SMTP_ADDR": "h:25", "VOD_SMTP_FROM": ""},
+		"smtp_addr":           {"VOD_SMTP_ADDR": "no-port", "VOD_SMTP_FROM": "a@b.pl"},
+		"smtp_user":           {"VOD_SMTP_ADDR": "h:25", "VOD_SMTP_FROM": "a@b.pl", "VOD_SMTP_TLS": "none", "VOD_SMTP_USER": "u"},
+	}
+	for want, m := range cases {
+		if _, err := config.LoadBase("", env(m)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: err = %v, want containing %q", m, err, want)
+		}
+	}
+}
+
+func TestLoad_TrustedProxies(t *testing.T) {
+	cfg, err := config.LoadBase("", func(k string) string {
+		return map[string]string{"VOD_TRUSTED_PROXIES": "10.1.0.0/16, 2001:db8::/32"}[k]
+	})
+	if err != nil || len(cfg.TrustedProxies) != 2 || cfg.TrustedProxies[0].String() != "10.1.0.0/16" {
+		t.Fatalf("%+v %v", cfg.TrustedProxies, err)
+	}
+	if def, _ := config.LoadBase("", func(string) string { return "" }); len(def.TrustedProxies) != len(config.DefaultTrustedProxies) {
+		t.Fatalf("default = %v", def.TrustedProxies)
+	}
+	bare, err := config.LoadBase("", func(k string) string { return map[string]string{"VOD_TRUSTED_PROXIES": "10.0.0.1"}[k] })
+	if err != nil || len(bare.TrustedProxies) != 1 || bare.TrustedProxies[0].String() != "10.0.0.1/32" {
+		t.Fatalf("bare address: %v %v", bare.TrustedProxies, err)
+	}
+	for _, v := range []string{"none", "None", "NONE"} {
+		none, err := config.LoadBase("", func(k string) string { return map[string]string{"VOD_TRUSTED_PROXIES": v}[k] })
+		if err != nil || len(none.TrustedProxies) != 0 {
+			t.Fatalf("%s must trust nobody: %v %v", v, none.TrustedProxies, err)
+		}
+	}
+	if _, err := config.LoadBase("", func(k string) string { return map[string]string{"VOD_TRUSTED_PROXIES": "not-an-address"}[k] }); err == nil {
+		t.Fatal("garbage must be rejected")
+	}
+}
+
+func TestConfig_IsHTTPS(t *testing.T) {
+	for base, want := range map[string]bool{"https://a.pl": true, "HTTPS://a.pl": true, "http://a.pl": false} {
+		if got := (config.Config{BaseURL: base}).IsHTTPS(); got != want {
+			t.Errorf("%s = %v", base, got)
+		}
+	}
+}

@@ -21,6 +21,7 @@ type Base struct {
 	OGType      string       // "website" or "video.movie" etc.
 	OGImage     string       // absolute URL; empty = omitted
 	XDefault    string       // absolute URL for hreflang x-default
+	Accounts    bool         // viewer accounts are enabled: the header shows the account link
 	AltLocales  []LocaleLink // language switcher: the same page in the other locales
 	Hreflang    []LocaleLink // <link rel=alternate hreflang>: only locales with real content, including this one
 }
@@ -86,8 +87,39 @@ type NotFoundVM struct {
 	Base
 }
 
+// LoginVM is the view-model of pages/login.html. Mode selects what the page shows:
+// "form" (ask for the e-mail), "sent" (check your mailbox) or "confirm" (press to sign in).
+type LoginVM struct {
+	Base
+	Mode      string
+	Email     string // form: the address typed before an error
+	Error     string // form: translated error message, may be empty
+	Action    string // form/confirm: URL to POST to
+	Token     string // confirm: the one-time token to send back
+	LoginName string // the page is "viewer" login; reserved for themes
+}
+
+// AccountVM is the view-model of pages/account.html (the viewer's account skeleton).
+type AccountVM struct {
+	Base
+	Email     string
+	LogoutURL string
+}
+
+// EmailVM is the view-model of emails/login_link.{html,txt}.
+type EmailVM struct {
+	SiteName       string
+	Locale         string
+	Link           string
+	ExpiresMinutes int
+}
+
 // ContractPages lists the pages every theme must be able to render.
-var ContractPages = []string{"home", "catalog", "title", "notfound"}
+var ContractPages = []string{"home", "catalog", "title", "notfound", "login", "account"}
+
+// ContractEmails lists the e-mails every theme must provide (emails/<name>.html and .txt,
+// subject in the locale key email.<name>.subject).
+var ContractEmails = []string{"login_link"}
 
 // requiredFiles must exist in the (overlaid) theme.
-var requiredFiles = []string{"theme.yaml", "layouts/base.html", "pages/home.html", "pages/catalog.html", "pages/title.html", "pages/notfound.html"}
+var requiredFiles = []string{"theme.yaml", "layouts/base.html", "pages/home.html", "pages/catalog.html", "pages/title.html", "pages/notfound.html", "pages/login.html", "pages/account.html", "emails/login_link.html", "emails/login_link.txt"}

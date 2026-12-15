@@ -20,5 +20,12 @@ func Check(e *Engine) []error {
 			}
 		}
 	}
+	for _, name := range ContractEmails {
+		for _, loc := range e.Locales() {
+			if _, _, _, err := e.RenderEmail(name, loc, e.FixtureEmail(loc)); err != nil {
+				errs = append(errs, fmt.Errorf("check e-mail %s [%s]: %w", name, loc, err))
+			}
+		}
+	}
 	return errs
 }

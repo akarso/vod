@@ -10,6 +10,14 @@ x-app: &app
     VOD_THEME_DIR: /srv/vod/theme
     VOD_SITE_NAME: ${VOD_SITE_NAME:-VOD}
     VOD_MEDIA_DIR: /srv/vod/media
+    # Sign-in e-mails. Empty VOD_SMTP_ADDR = links are only logged (local dev; the app refuses it with an https base URL).
+    # Dev/staging with Mailpit: COMPOSE_PROFILES=mailpit VOD_SMTP_ADDR=mailpit:1025 VOD_SMTP_TLS=none
+    VOD_SMTP_ADDR: ${VOD_SMTP_ADDR:-}
+    VOD_SMTP_TLS: ${VOD_SMTP_TLS:-starttls}
+    VOD_SMTP_USER: ${VOD_SMTP_USER:-}
+    VOD_SMTP_PASSWORD: ${VOD_SMTP_PASSWORD:-}
+    VOD_SMTP_FROM: ${VOD_SMTP_FROM:-VOD <no-reply@vod.local>}
+    VOD_VIEWER_ACCOUNTS: ${VOD_VIEWER_ACCOUNTS:-false}
     VOD_BASE_URL: ${VOD_BASE_URL:?set VOD_BASE_URL to the public address, e.g. https://vod.example.pl (http://localhost:8080 for local use)}
   volumes:
     - ./themes:/srv/vod/theme:ro
@@ -33,6 +41,14 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+
+  # Catches all mail; its UI has no login, so it listens on loopback only (reach it over an SSH tunnel).
+  mailpit:
+    image: axllent/mailpit:v1.27
+    profiles: ["mailpit"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
 
   migrate:
     <<: *app
@@ -67,6 +83,7 @@ services:
       - "${VOD_HTTP_PORT:-8080}:80"
     volumes:
       - ../nginx/vod.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../nginx/vod-proxy.inc:/etc/nginx/vod-proxy.inc:ro
       - ./themes:/srv/vod/theme:ro
       - ./media:/srv/vod/media:ro
     depends_on:

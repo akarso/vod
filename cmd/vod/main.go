@@ -6,16 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
 	catalogpg "github.com/akarso/vod/internal/catalog/adapters/postgres"
 	catalogweb "github.com/akarso/vod/internal/catalog/adapters/web"
 	catalogapp "github.com/akarso/vod/internal/catalog/app"
+	identitypg "github.com/akarso/vod/internal/identity/adapters/postgres"
+	identityweb "github.com/akarso/vod/internal/identity/adapters/web"
+	identityapp "github.com/akarso/vod/internal/identity/app"
+	"github.com/akarso/vod/internal/platform/admin"
 	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/db"
 	"github.com/akarso/vod/internal/platform/doctor"
@@ -25,6 +31,9 @@ import (
 	"github.com/akarso/vod/internal/platform/theme"
 	"github.com/akarso/vod/internal/platform/version"
 	"github.com/go-chi/chi/v5"
+
+	adminweb "github.com/akarso/vod/web/admin"
+	"github.com/akarso/vod/web/vendor"
 )
 
 type env struct {
@@ -47,6 +56,7 @@ func commands() map[string]command {
 		"worker":         {needsDB: true, run: runWorker},
 		"migrate":        {needsDB: true, run: runMigrate},
 		"doctor":         {needsDB: true, run: runDoctor},
+		"admin:create":   {needsDB: true, run: runAdminCreate},
 		"media:import":   {needsDB: true, run: runMediaImport},
 		"theme:check":    {run: runThemeCheck},
 		"theme:fixtures": {run: runThemeFixtures},
@@ -115,7 +125,16 @@ func runWorker(e env) error {
 	bus.SetShutdownTimeout(e.cfg.ShutdownTimeout)
 	bus.SetLogger(logx.New(e.cfg.LogLevel))
 	// Module subscriptions are registered here as modules appear.
-	return bus.Run(e.ctx)
+	pctx, stopPurge := context.WithCancel(e.ctx)
+	purged := make(chan struct{})
+	go func() {
+		defer close(purged)
+		purgeIdentity(pctx, identityapp.NewService(identitypg.NewRepo(pool), nil, identityapp.Options{}), logx.New(e.cfg.LogLevel))
+	}()
+	err = bus.Run(e.ctx)
+	stopPurge()
+	<-purged // finish before the pool closes
+	return err
 }
 
 func runServe(e env) error {
@@ -142,8 +161,36 @@ func runServe(e env) error {
 	get := func() (*theme.Engine, error) { return engine, nil }
 	storefront := theme.Handler(get, static, e.cfg.SiteName, log, false)
 	catalogSvc := catalogapp.NewService(catalogpg.NewRepo(pool))
+	if e.cfg.SMTPAddr == "" && !isLocalBaseURL(e.cfg.BaseURL) {
+		// Without a relay sign-in links are written to the log: fine on localhost, a leak anywhere else.
+		return errors.New("smtp_addr is required unless base_url is localhost (sign-in links would end up in the log); set VOD_SMTP_ADDR")
+	}
+	mailer, err := newMailer(e.cfg, log)
+	if err != nil {
+		return err
+	}
+	adminR, err := admin.New(adminweb.FS, theme.NewStatic(adminweb.FS, vendor.FS), e.cfg.DefaultLocale)
+	if err != nil {
+		return err
+	}
+	if err := adminR.Check(); err != nil {
+		return err
+	}
+	idMail := loginMailer{engine: get, mail: mailer, ttl: 15 * time.Minute, site: e.cfg.SiteName}
+	idSvc := newIdentity(pool, e.cfg, idMail, log)
+	defer func() { // stop new sign-in mails; give those in flight a few seconds (below Docker's 10s stop grace)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		idSvc.Close(ctx)
+	}()
+	idWeb := identityweb.New(identityweb.Deps{Svc: idSvc, Admin: adminR, AdminStatic: theme.NewStatic(adminweb.FS, vendor.FS), Engine: get,
+		SiteName: e.cfg.SiteName, ViewerAccounts: e.cfg.ViewerAccounts, BaseURL: e.cfg.BaseURL, TrustedProxies: e.cfg.TrustedProxies, Log: log})
 	var mountErr error
 	router := httpx.NewRouter(httpx.Deps{Log: log, Pinger: pool, Mount: func(r chi.Router) {
+		if err := idWeb.Mount(r); err != nil {
+			mountErr = err
+			return
+		}
 		mountErr = catalogweb.Mount(r, catalogweb.Deps{Svc: catalogSvc, Engine: get, SiteName: e.cfg.SiteName, MediaDir: e.cfg.MediaDir, Log: log,
 			NotFound: theme.NotFoundHandler(get, e.cfg.SiteName, log, false)})
 		r.Handle("/*", storefront)
@@ -157,13 +204,20 @@ func runServe(e env) error {
 	return httpx.Serve(e.ctx, e.cfg.HTTPAddr, router, log)
 }
 
+// isLocalBaseURL: base_url points at this machine (localhost or a loopback address), the
+// only place where sign-in links written to the log are acceptable. A LAN or staging host
+// is not: its logs may be shipped elsewhere, and a link in them signs anyone in.
 func isLocalBaseURL(s string) bool {
 	u, err := url.Parse(s)
 	if err != nil {
 		return false
 	}
-	h := u.Hostname()
-	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+	h := strings.ToLower(u.Hostname())
+	if h == "localhost" {
+		return true
+	}
+	a, err := netip.ParseAddr(h)
+	return err == nil && a.IsLoopback()
 }
 
 func runDoctor(e env) error {
@@ -175,7 +229,7 @@ func runDoctor(e env) error {
 		p = pool
 	}
 	checks := doctor.Run(e.ctx, e.cfg, p)
-	checks = append(checks, themeCheck(e.cfg))
+	checks = append(checks, themeCheck(e.cfg), smtpCheck(e.cfg))
 	// Informational: compare with docker stop_grace_period / systemd TimeoutStopSec.
 	if e.cfg.LiveAssets {
 		checks = append(checks, doctor.Check{Name: "live_assets", OK: true, Detail: "info: enabled (development only; costs a file read and hash per asset per page view)"})

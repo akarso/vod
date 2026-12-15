@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -28,6 +30,29 @@ type Config struct {
 	LogLevel        string        `yaml:"log_level"`
 	LiveAssets      bool          `yaml:"live_assets"`      // re-hash static assets per request (dev)
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"` // worker drain time on SIGTERM
+
+	ViewerAccounts bool   `yaml:"viewer_accounts"` // expose viewer login/account routes (off: guests only)
+	SMTPAddr       string `yaml:"smtp_addr"`       // host:port; empty = log mails instead of sending (dev)
+	SMTPUser       string `yaml:"smtp_user"`
+	SMTPPassword   string `yaml:"smtp_password"`
+	SMTPFrom       string `yaml:"smtp_from"` // required with smtp_addr
+	SMTPTLS        string `yaml:"smtp_tls"`  // none | starttls | tls
+
+	// TrustedProxies are the peers whose X-Real-IP is believed (the reverse proxy in front).
+	TrustedProxies []netip.Prefix `yaml:"trusted_proxies"`
+}
+
+// DefaultTrustedProxies: loopback and private ranges (nginx on the host or in a compose network).
+var DefaultTrustedProxies = []netip.Prefix{
+	netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("fc00::/7"),
+}
+
+// IsHTTPS reports whether base_url is an https origin (the scheme is case-insensitive).
+func (c Config) IsHTTPS() bool {
+	u, err := url.Parse(c.BaseURL)
+	return err == nil && strings.EqualFold(u.Scheme, "https")
 }
 
 // LoadBase loads configuration without requiring a database (theme tools, version).
@@ -38,7 +63,9 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		SiteName:        "VOD",
 		DefaultLocale:   "pl",
 		LogLevel:        "info",
+		SMTPTLS:         "starttls",
 		ShutdownTimeout: 30 * time.Second,
+		TrustedProxies:  DefaultTrustedProxies,
 	}
 	if path != "" {
 		b, err := os.ReadFile(path)
@@ -64,6 +91,35 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	set(&cfg.SiteName, "VOD_SITE_NAME")
 	set(&cfg.DefaultLocale, "VOD_DEFAULT_LOCALE")
 	set(&cfg.LogLevel, "VOD_LOG_LEVEL")
+	set(&cfg.SMTPAddr, "VOD_SMTP_ADDR")
+	set(&cfg.SMTPUser, "VOD_SMTP_USER")
+	set(&cfg.SMTPPassword, "VOD_SMTP_PASSWORD")
+	set(&cfg.SMTPFrom, "VOD_SMTP_FROM")
+	set(&cfg.SMTPTLS, "VOD_SMTP_TLS")
+	if v := strings.TrimSpace(getenv("VOD_TRUSTED_PROXIES")); v != "" {
+		cfg.TrustedProxies = nil
+		if !strings.EqualFold(v, "none") { // "none": trust no peer, X-Real-IP is ignored
+			for _, part := range strings.Split(v, ",") {
+				part = strings.TrimSpace(part)
+				p, err := netip.ParsePrefix(part)
+				if err != nil { // a bare address means a single host
+					a, aerr := netip.ParseAddr(part)
+					if aerr != nil {
+						return Config{}, fmt.Errorf("config: VOD_TRUSTED_PROXIES: %q is neither a CIDR nor an address (use a comma-separated list, or none)", part)
+					}
+					p = netip.PrefixFrom(a, a.BitLen())
+				}
+				cfg.TrustedProxies = append(cfg.TrustedProxies, p)
+			}
+		}
+	}
+	if v := getenv("VOD_VIEWER_ACCOUNTS"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: VOD_VIEWER_ACCOUNTS: %w", err)
+		}
+		cfg.ViewerAccounts = b
+	}
 	if getenv("VOD_LOCALES") != "" {
 		return Config{}, errors.New("config: VOD_LOCALES is no longer supported; the locale list lives in the theme's theme.yaml, the default in VOD_DEFAULT_LOCALE")
 	}
@@ -89,6 +145,20 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	}
 	if cfg.ShutdownTimeout < time.Second {
 		return Config{}, fmt.Errorf("config: shutdown_timeout %v is too small (minimum 1s; use a unit, e.g. 30s — a bare number in YAML means nanoseconds)", cfg.ShutdownTimeout)
+	}
+	if cfg.SMTPTLS != "none" && cfg.SMTPTLS != "starttls" && cfg.SMTPTLS != "tls" {
+		return Config{}, fmt.Errorf("config: invalid smtp_tls %q (want none, starttls or tls)", cfg.SMTPTLS)
+	}
+	if cfg.SMTPAddr != "" {
+		if _, _, err := net.SplitHostPort(cfg.SMTPAddr); err != nil {
+			return Config{}, fmt.Errorf("config: invalid smtp_addr %q (want host:port)", cfg.SMTPAddr)
+		}
+		if cfg.SMTPUser != "" && cfg.SMTPTLS == "none" {
+			return Config{}, errors.New("config: smtp_user needs smtp_tls starttls or tls (credentials must not cross the network in clear text)")
+		}
+		if cfg.SMTPFrom == "" {
+			return Config{}, errors.New("config: smtp_from is required when smtp_addr is set")
+		}
 	}
 	var lvl slog.Level
 	if err := lvl.UnmarshalText([]byte(strings.ToLower(cfg.LogLevel))); err != nil {

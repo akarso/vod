@@ -1,0 +1,21 @@
+admin:
+  name: Panel
+a11y:
+  skip_to_content: Przejdź do treści
+nav:
+  main: Menu panelu
+  logout: Wyloguj
+  dashboard: Pulpit
+login:
+  title: Logowanie do panelu
+  lead: Podaj adres e-mail administratora, a wyślemy jednorazowy link.
+  email: Adres e-mail
+  submit: Wyślij link
+  sent: Jeśli ten adres ma dostęp do panelu, wysłaliśmy na niego link. Sprawdź skrzynkę.
+  confirm: Kliknij przycisk, aby dokończyć logowanie.
+  confirm_button: Zaloguj
+  error_email: Podaj poprawny adres e-mail.
+  error_link: Link jest nieprawidłowy, już użyty lub wygasł. Poproś o nowy.
+dashboard:
+  title: Pulpit
+  empty: Panel jest pusty. Kolejne sekcje pojawią się wraz z nowymi funkcjami.

@@ -31,3 +31,6 @@ main { max-width: 60rem; margin: 2rem auto; padding: 0 1.5rem; }
 .credits { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
 .credits dt { font-weight: 600; }
 .credits dd { margin: 0; }
+.stack { display: grid; gap: .5rem; max-width: 24rem; }
+.stack input, input[type="email"] { padding: .5rem; font: inherit; border: 1px solid #595959; border-radius: 4px; }
+.form-error { color: #9b1c1c; font-weight: 600; }
