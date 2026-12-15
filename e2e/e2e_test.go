@@ -246,3 +246,42 @@ func TestUnknownTitleShowsAccessible404(t *testing.T) {
 	}
 	axe(t, ctx, "404")
 }
+
+// TestPoloniaTheme runs the storefront with the client theme: accessible pages, its own
+// fonts loaded from this server, nothing fetched from other hosts.
+func TestPoloniaTheme(t *testing.T) {
+	dir, err := filepath.Abs("../themes/polonia")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, []string{"VOD_THEME_DIR=" + dir, "VOD_SITE_NAME=Teatr Polonia"})
+	ctx := browser(t)
+	for _, c := range []struct{ prefix, featured string }{{"", "Lalka"}, {"/en", "The Doll"}} {
+		for _, page := range []string{"/", "/catalog/", "/catalog/wesele"} {
+			where := c.prefix + page
+			var h1, font string
+			var external int
+			var fontOK bool
+			if err := chromedp.Run(ctx,
+				chromedp.Navigate(a.base+c.prefix+page),
+				chromedp.WaitVisible("h1"),
+				chromedp.Text("h1", &h1),
+				chromedp.Evaluate(`getComputedStyle(document.querySelector('h1')).fontFamily`, &font),
+				chromedp.Evaluate(`document.fonts.ready.then(() => document.fonts.check('700 1em "PT Serif"'))`, &fontOK, awaitPromise),
+				chromedp.Evaluate(`performance.getEntriesByType('resource').filter(r => !r.name.startsWith(location.origin)).length`, &external),
+			); err != nil {
+				t.Fatalf("%s: %v", where, err)
+			}
+			if !strings.Contains(font, "PT Serif") || !fontOK {
+				t.Errorf("%s: h1 font %q loaded=%v", where, font, fontOK)
+			}
+			if external != 0 {
+				t.Errorf("%s: %d resources from other hosts", where, external)
+			}
+			if page == "/" && h1 != c.featured {
+				t.Errorf("%s: hero h1 = %q, want %q", where, h1, c.featured)
+			}
+			axe(t, ctx, "polonia "+where)
+		}
+	}
+}

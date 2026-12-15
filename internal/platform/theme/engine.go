@@ -302,7 +302,9 @@ func (e *Engine) NotFoundVM(locale, siteName string) NotFoundVM {
 }
 
 // Fixture returns an example view-model for a contract page.
-func (e *Engine) Fixture(page, locale string) (any, error) { return e.fixture(page, locale, previewSite) }
+func (e *Engine) Fixture(page, locale string) (any, error) {
+	return e.fixture(page, locale, previewSite)
+}
 
 // fixture is Fixture with the site name shown in the header.
 func (e *Engine) fixture(page, locale, site string) (any, error) {
