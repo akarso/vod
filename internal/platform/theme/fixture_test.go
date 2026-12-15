@@ -97,3 +97,15 @@ func TestPreview_HomeUsesFixture(t *testing.T) {
 		t.Fatalf("placeholder: %d %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
 }
+
+func TestPreview_UsesConfiguredSiteName(t *testing.T) {
+	e := engineFor(t, defaulttheme.FS)
+	h := theme.PreviewHandler(func() (*theme.Engine, error) { return e, nil }, theme.NewStatic(defaulttheme.FS, vendor.FS), "Teatr Polonia", slog.New(slog.DiscardHandler))
+	for _, path := range []string{"/", "/catalog/", "/catalog/krzeslo", "/collections/dramat", "/account/login"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if !strings.Contains(rec.Body.String(), "Teatr Polonia</a>") {
+			t.Errorf("%s: header lacks the site name", path)
+		}
+	}
+}
