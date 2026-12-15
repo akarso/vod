@@ -1,0 +1,10 @@
+<li class="card">
+  <a class="card-link" href="{{ .URL }}">
+    <span class="card-media">
+      {{- if .Poster }}<img src="{{ .Poster }}" alt="" loading="lazy" decoding="async">{{ else }}<span class="card-empty" aria-hidden="true">{{ .Name }}</span>{{ end -}}
+    </span>
+    <span class="card-name">{{ .Name }}</span>
+  </a>
+  {{ if .Teaser }}<p class="card-teaser">{{ .Teaser }}</p>{{ end }}
+  {{ if or .Year .DurationMin }}<p class="card-meta">{{ if .Year }}{{ .Year }}{{ end }}{{ if and .Year .DurationMin }} · {{ end }}{{ if .DurationMin }}{{ .DurationMin }} {{ t "title.minutes" }}{{ end }}</p>{{ end }}
+</li>
