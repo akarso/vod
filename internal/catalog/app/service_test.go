@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/akarso/vod/internal/catalog/app"
@@ -80,5 +81,61 @@ func TestService_Sitemap(t *testing.T) {
 	got, err := s.Sitemap(context.Background())
 	if err != nil || len(got) != 1 || got[0].Slug != "a" || len(got[0].Locales) != 1 {
 		t.Fatalf("got %+v err=%v", got, err)
+	}
+}
+
+func titlesIn(prefix string, n int, cols ...domain.Collection) []domain.Title {
+	var out []domain.Title
+	for i := range n {
+		out = append(out, domain.Title{Slug: fmt.Sprintf("%s-%d", prefix, i), Collections: cols})
+	}
+	return out
+}
+
+func TestHome_RowsPerCollectionCappedAt6(t *testing.T) {
+	dramat, komedia := domain.Collection{Slug: "dramat"}, domain.Collection{Slug: "komedia"}
+	titles := append(titlesIn("d", 8, dramat), titlesIn("k", 2, komedia)...)
+	s := app.NewService(fakeRepo{titles: titles, collections: []domain.Collection{dramat, komedia}})
+	h, err := s.Home(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h.Rows) != 2 || h.Rows[0].Collection == nil || h.Rows[0].Collection.Slug != "dramat" {
+		t.Fatalf("rows = %+v", h.Rows)
+	}
+	if len(h.Rows[0].Titles) != app.HomeRowSize || app.HomeRowSize != 6 || len(h.Rows[1].Titles) != 2 {
+		t.Fatalf("row sizes %d, %d", len(h.Rows[0].Titles), len(h.Rows[1].Titles))
+	}
+}
+
+func TestHome_SkipsCollectionWithoutTitles(t *testing.T) {
+	dramat := domain.Collection{Slug: "dramat"}
+	s := app.NewService(fakeRepo{titles: titlesIn("d", 2, dramat), collections: []domain.Collection{{Slug: "pusta"}, dramat}})
+	h, err := s.Home(context.Background())
+	if err != nil || len(h.Rows) != 1 || h.Rows[0].Collection.Slug != "dramat" {
+		t.Fatalf("rows = %+v err=%v", h.Rows, err)
+	}
+}
+
+func TestHome_NoCollectionsGivesAllTitlesRow(t *testing.T) {
+	s := app.NewService(fakeRepo{titles: titlesIn("t", 3)})
+	h, err := s.Home(context.Background())
+	if err != nil || len(h.Rows) != 1 || h.Rows[0].Collection != nil || len(h.Rows[0].Titles) != 3 {
+		t.Fatalf("rows = %+v err=%v", h.Rows, err)
+	}
+}
+
+func TestHome_EmptyCatalog(t *testing.T) {
+	h, err := app.NewService(fakeRepo{}).Home(context.Background())
+	if err != nil || h.Featured != nil || len(h.Rows) != 0 {
+		t.Fatalf("home = %+v err=%v", h, err)
+	}
+}
+
+func TestHome_FeaturedFollowsDomainRule(t *testing.T) {
+	s := app.NewService(fakeRepo{titles: []domain.Title{{Slug: "a"}, {Slug: "b", Images: []string{"b.jpg"}}}})
+	h, err := s.Home(context.Background())
+	if err != nil || h.Featured == nil || h.Featured.Slug != "b" {
+		t.Fatalf("featured = %+v err=%v", h.Featured, err)
 	}
 }

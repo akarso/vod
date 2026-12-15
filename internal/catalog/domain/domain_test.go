@@ -32,3 +32,23 @@ func TestCollectionLabel_Fallback(t *testing.T) {
 		t.Fatalf("no names -> slug, got %q", got)
 	}
 }
+
+func TestFeatured_FirstWithImage(t *testing.T) {
+	got, ok := domain.Featured([]domain.Title{{Slug: "a"}, {Slug: "b", Images: []string{"b.jpg"}}, {Slug: "c", Images: []string{"c.jpg"}}})
+	if !ok || got.Slug != "b" {
+		t.Fatalf("got %q ok=%v, want b", got.Slug, ok)
+	}
+}
+
+func TestFeatured_NoImagesTakesFirst(t *testing.T) {
+	got, ok := domain.Featured([]domain.Title{{Slug: "a"}, {Slug: "b"}})
+	if !ok || got.Slug != "a" {
+		t.Fatalf("got %q ok=%v, want a", got.Slug, ok)
+	}
+}
+
+func TestFeatured_Empty(t *testing.T) {
+	if _, ok := domain.Featured(nil); ok {
+		t.Fatal("want ok=false for an empty catalog")
+	}
+}
