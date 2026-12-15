@@ -1,6 +1,11 @@
 package web
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http/httptest"
 	"net/netip"
 	"testing"
@@ -53,5 +58,25 @@ func TestOriginOK(t *testing.T) {
 	}
 	if w.originOK("http://internal:8080", "internal:8080") {
 		t.Error("a plain-http origin must not pass for an https site")
+	}
+}
+
+func TestFailIsQuietForCancelledRequests(t *testing.T) {
+	var logs bytes.Buffer
+	w := &Web{Deps{Log: slog.New(slog.NewTextHandler(&logs, nil))}}
+	for _, err := range []error{context.Canceled, fmt.Errorf("tx: %w", context.DeadlineExceeded)} {
+		rw := httptest.NewRecorder()
+		w.fail(rw, httptest.NewRequest("POST", "/admin/login", nil), "request link", err)
+		if rw.Code != 503 {
+			t.Errorf("%v: status %d, want 503", err, rw.Code)
+		}
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("a cancelled request must not log an error: %s", logs.String())
+	}
+	rw := httptest.NewRecorder()
+	w.fail(rw, httptest.NewRequest("POST", "/admin/login", nil), "request link", errors.New("boom"))
+	if rw.Code != 500 || logs.Len() == 0 {
+		t.Fatalf("a real failure: status %d, logged %q", rw.Code, logs.String())
 	}
 }

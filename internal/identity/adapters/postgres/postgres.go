@@ -37,9 +37,19 @@ func (r *Repo) InTx(ctx context.Context, fn func(app.Repository) error) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
 	if err := fn(&Repo{q: r.q.WithTx(tx)}); err != nil {
-		return err
+		return busy(err)
 	}
-	return tx.Commit(ctx)
+	return busy(tx.Commit(ctx))
+}
+
+// busy maps a lock timeout (lock_timeout covers every statement of the transaction) and
+// a deadlock to app.ErrBusy; other errors pass through.
+func busy(err error) error {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && (pe.Code == "55P03" || pe.Code == "40P01") { // lock_not_available, deadlock_detected
+		return app.ErrBusy
+	}
+	return err
 }
 
 func user(id uuid.UUID, email, kind string, role pgtype.Text, disabled bool) domain.User {
@@ -167,18 +177,15 @@ const (
 
 // LockRequests serializes limit checks that share an e-mail or an IP: two advisory locks,
 // always taken e-mail first, held to the end of the transaction. Waiting is bounded by
-// wait (lock_timeout); a timeout or a deadlock reports app.ErrBusy instead of an error.
+// wait (lock_timeout, which then holds for the rest of the transaction); a timeout or a
+// deadlock reports app.ErrBusy, here and from InTx.
 func (r *Repo) LockRequests(ctx context.Context, email, ip string, wait time.Duration) error {
 	if err := r.q.SetLockTimeout(ctx, fmt.Sprintf("%dms", wait.Milliseconds())); err != nil {
 		return err
 	}
 	for _, k := range []gen.LockLinkRequestKeyParams{{Class: lockClassEmail, Key: email}, {Class: lockClassIP, Key: ip}} {
 		if err := r.q.LockLinkRequestKey(ctx, k); err != nil {
-			var pe *pgconn.PgError
-			if errors.As(err, &pe) && (pe.Code == "55P03" || pe.Code == "40P01") { // lock_not_available, deadlock_detected
-				return app.ErrBusy
-			}
-			return err
+			return busy(err)
 		}
 	}
 	return nil
