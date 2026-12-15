@@ -1,0 +1,52 @@
+{{ define "content" }}
+<article class="title-page">
+  {{ if .Images }}
+  <header class="title-hero">
+    {{ with index .Images 0 }}<img class="hero-img" src="{{ .URL }}" alt="{{ .Alt }}" fetchpriority="high">{{ end }}
+    <div class="title-hero-body wrap">
+      <p class="back"><a href="{{ .CatalogURL }}"><span aria-hidden="true">←</span> {{ t "nav.catalog" }}</a></p>
+      <h1>{{ .Name }}</h1>
+      {{ template "title-meta" . }}
+    </div>
+  </header>
+  {{ else }}
+  <header class="wrap page">
+    <p class="back"><a href="{{ .CatalogURL }}"><span aria-hidden="true">←</span> {{ t "nav.catalog" }}</a></p>
+    <h1>{{ .Name }}</h1>
+    {{ template "title-meta" . }}
+  </header>
+  {{ end }}
+  <div class="wrap title-body">
+    {{ if .Synopsis }}<p class="synopsis">{{ .Synopsis }}</p>{{ end }}
+    {{ if .Credits }}
+    <section class="credits-block">
+      <h2>{{ t "title.credits" }}</h2>
+      <dl class="credits">
+        {{- range .Credits }}
+        <div><dt>{{ .Role }}</dt><dd>{{ .Name }}</dd></div>
+        {{- end }}
+      </dl>
+    </section>
+    {{ end }}
+    {{ if gt (len .Images) 1 }}
+    <div class="gallery">
+      {{- range slice .Images 1 }}
+      <img src="{{ .URL }}" alt="{{ .Alt }}" loading="lazy" decoding="async">
+      {{- end }}
+    </div>
+    {{ end }}
+    {{ if .Collections }}
+    <section>
+      <h2>{{ t "title.collections" }}</h2>
+      <ul class="chips">
+        {{- range .Collections }}
+        <li><a href="{{ .URL }}">{{ .Name }}</a></li>
+        {{- end }}
+      </ul>
+    </section>
+    {{ end }}
+  </div>
+</article>
+{{ end }}
+
+{{ define "title-meta" }}{{ if or .Year .DurationMin }}<p class="meta">{{ if .Year }}{{ .Year }}{{ end }}{{ if and .Year .DurationMin }} · {{ end }}{{ if .DurationMin }}{{ .DurationMin }} {{ t "title.minutes" }}{{ end }}</p>{{ end }}{{ end }}
