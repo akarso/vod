@@ -30,7 +30,9 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("db: open: %w", err)
 	}
 	// pgxpool leaves its own default, max(4, NumCPU), when the string sets no pool_max_conns.
-	// Setting exactly that value by hand is indistinguishable, and gets DefaultMaxConns.
+	// Setting exactly that value by hand is indistinguishable, and gets DefaultMaxConns. This
+	// copies pgx's current default: TestOpen_PoolSize guards it across pgx upgrades. On
+	// hosts with more than 10 cores DefaultMaxConns is below pgx's own default; intended.
 	if cfg.MaxConns == int32(max(4, runtime.NumCPU())) {
 		cfg.MaxConns = DefaultMaxConns
 	}

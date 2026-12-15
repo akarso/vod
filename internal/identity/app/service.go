@@ -82,7 +82,7 @@ type Options struct {
 	// In-memory budget per client IP and scope, spent before the gate: a flood from one
 	// address is turned away (503) without queuing in front of everyone else. The admin
 	// budget is much stricter: a real admin asks for a link a few times an hour.
-	PerIPBurst      int     // viewers: 5 requests at once; negative turns both budgets off
+	PerIPBurst      int     // viewers: 5 requests at once; negative turns the viewer budget off
 	PerIPRate       float64 // viewers: 1 request per second after the burst
 	PerIPBurstAdmin int     // admin: 3 at once; negative turns the admin budget off
 	PerIPRateAdmin  float64 // admin: 1 per minute (1/60 per second) after the burst
@@ -151,9 +151,9 @@ func NewService(r Repository, m Mailer, o Options) *Service {
 	perIP := map[domain.Scope]*ipLimiter{}
 	if o.PerIPBurst > 0 {
 		perIP[domain.ScopeViewer] = newIPLimiter(o.PerIPRate, o.PerIPBurst, 10000)
-		if o.PerIPBurstAdmin > 0 {
-			perIP[domain.ScopeAdmin] = newIPLimiter(o.PerIPRateAdmin, o.PerIPBurstAdmin, 10000)
-		}
+	}
+	if o.PerIPBurstAdmin > 0 {
+		perIP[domain.ScopeAdmin] = newIPLimiter(o.PerIPRateAdmin, o.PerIPBurstAdmin, 10000)
 	}
 	return &Service{repo: r, mailer: m, o: o, perIP: perIP, warns: &logx.Throttle{Every: 10 * time.Second, Clock: o.Clock},
 		viewer: make(chan struct{}, o.MaxInFlight),

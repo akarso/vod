@@ -1,5 +1,7 @@
 # Shared by every location that proxies to the app (included from vod.conf). The app's
-# per-IP sign-in limits trust X-Real-IP, so keep these lines in one place.
+# per-IP sign-in limits trust X-Real-IP, so keep these lines in one place. Named .inc,
+# not .conf: copied into conf.d/ or sites-enabled/ it would be read at http level and
+# nginx would refuse to start ("proxy_pass" directive is not allowed here).
 proxy_pass http://vod_app;
 proxy_http_version 1.1;
 proxy_set_header Connection "";

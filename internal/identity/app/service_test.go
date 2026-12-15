@@ -194,7 +194,7 @@ func TestViewerSelfRegistrationBehindFlag(t *testing.T) {
 
 func TestRateLimits(t *testing.T) {
 	ctx := context.Background()
-	s, m, c := newSvc(t, func(o *app.Options) { o.PerIPBurst = -1 /* the database limits are under test */ })
+	s, m, c := newSvc(t, func(o *app.Options) { o.PerIPBurst, o.PerIPBurstAdmin = -1, -1 /* the database limits are under test */ })
 	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
 	for i := 0; i < 8; i++ {
 		if err := s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "9.9.9.9", app.Locale{}); err != nil {
@@ -216,7 +216,7 @@ func TestRateLimits(t *testing.T) {
 
 func TestIPRateLimitAcrossEmails(t *testing.T) {
 	ctx := context.Background()
-	s, m, _ := newSvc(t, func(o *app.Options) { o.PerIPBurst = -1 /* the database limits are under test */ })
+	s, m, _ := newSvc(t, func(o *app.Options) { o.PerIPBurst, o.PerIPBurstAdmin = -1, -1 /* the database limits are under test */ })
 	for i := 0; i < 25; i++ {
 		addr := "u" + strings.Repeat("a", i) + "@x.pl"
 		_, _, _ = s.CreateAdmin(ctx, addr, domain.RoleAdmin)
@@ -326,7 +326,7 @@ func TestOverLimitRequestsAreNotRecorded(t *testing.T) {
 	ctx := context.Background()
 	pool := testdb.New(t)
 	m := &fakeMailer{}
-	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", PerIPBurst: -1, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", PerIPBurst: -1, PerIPBurstAdmin: -1, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
 	for i := 0; i < 50; i++ {
 		_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "1.1.1.1", app.Locale{})
@@ -592,7 +592,7 @@ func TestAdminCooldownHoldsUnderConcurrency(t *testing.T) {
 	ctx := context.Background()
 	pool := testdb.New(t)
 	m := &fakeMailer{}
-	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", GateWait: 10 * time.Second, MaxLimitChecksAdmin: 4, PerIPBurst: -1,
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", GateWait: 10 * time.Second, MaxLimitChecksAdmin: 4, PerIPBurst: -1, PerIPBurstAdmin: -1,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	_, _, _ = s.CreateAdmin(ctx, "boss@x.pl", domain.RoleAdmin)
 	// Queue the burst behind a held lock, then let it go at once.
@@ -671,6 +671,23 @@ func TestAdminBudgetPerIPIsStrict(t *testing.T) {
 	c.now = c.now.Add(31 * time.Second)
 	if err := s.RequestLink(ctx, "a9@x.pl", domain.ScopeAdmin, "6.6.6.6", app.Locale{}); err != nil {
 		t.Fatalf("after a minute one more is allowed: %v", err)
+	}
+	s.Wait()
+}
+
+func TestViewerBudgetSwitchLeavesTheAdminBudget(t *testing.T) {
+	ctx := context.Background()
+	s, _, _ := newSvc(t, func(o *app.Options) { o.PerIPBurst, o.ViewerAccounts = -1, true })
+	for i := 0; i < 8; i++ { // no viewer budget: past the usual burst of 5
+		if err := s.RequestLink(ctx, fmt.Sprintf("v%d@x.pl", i), domain.ScopeViewer, "6.6.6.6", app.Locale{}); err != nil {
+			t.Fatalf("viewer request %d: %v", i, err)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		_ = s.RequestLink(ctx, fmt.Sprintf("a%d@x.pl", i), domain.ScopeAdmin, "6.6.6.6", app.Locale{})
+	}
+	if err := s.RequestLink(ctx, "a9@x.pl", domain.ScopeAdmin, "6.6.6.6", app.Locale{}); !errors.Is(err, app.ErrUnavailable) {
+		t.Fatalf("turning the viewer budget off must not turn off the admin one: %v", err)
 	}
 	s.Wait()
 }
@@ -754,7 +771,7 @@ func TestParallelRequestsCannotOverrunTheLimit(t *testing.T) {
 	ctx := context.Background()
 	pool := testdb.New(t)
 	m := &fakeMailer{}
-	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", PerIPBurst: -1, ViewerAccounts: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", PerIPBurst: -1, PerIPBurstAdmin: -1, ViewerAccounts: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	var wg sync.WaitGroup
 	for i := 0; i < 40; i++ {
 		wg.Add(1)
@@ -864,7 +881,9 @@ func TestPurgeWorksThroughABacklogInBatches(t *testing.T) {
 	}
 }
 
-// busyRepo is a Repository whose transactions always hit a lock timeout or deadlock.
+// busyRepo is a Repository whose transactions always hit a lock timeout or deadlock. Only
+// InTx is implemented: ConsumeLink reaches nothing else first (any other call panics on
+// the nil embedded Repository).
 type busyRepo struct{ app.Repository }
 
 func (busyRepo) InTx(context.Context, func(app.Repository) error) error { return app.ErrBusy }
