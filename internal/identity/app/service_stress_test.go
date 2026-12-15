@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -26,6 +27,9 @@ import (
 // the gate far past GateWait and the admin gets 503. That is a CPU-capacity limit, which
 // nginx's limit_req is there to keep away; no in-process budget can fix it.
 func TestAFloodAtTheAdminEndpointCannotStarveTheAdmin(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 2 {
+		t.Skip("needs >= 2 cores: see the comment above")
+	}
 	ctx := context.Background()
 	pool := testdb.New(t)
 	m := &fakeMailer{}

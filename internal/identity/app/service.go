@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/akarso/vod/internal/identity/domain"
+	"github.com/akarso/vod/internal/platform/logx"
 )
 
 // Repository is the persistence the use cases need.
@@ -79,9 +80,12 @@ type Options struct {
 	GateWait            time.Duration // 250ms: how long a request waits for a limit-check place before 503 (short: a deep queue only delays everyone)
 	LockWait            time.Duration // 2s: how long the limit check waits for its locks before 503; at least 1ms
 	// In-memory budget per client IP and scope, spent before the gate: a flood from one
-	// address is turned away (503) without queuing in front of everyone else.
-	PerIPBurst int     // 5 requests at once; negative turns the budget off
-	PerIPRate  float64 // 1 request per second after the burst
+	// address is turned away (503) without queuing in front of everyone else. The admin
+	// budget is much stricter: a real admin asks for a link a few times an hour.
+	PerIPBurst      int     // viewers: 5 requests at once; negative turns both budgets off
+	PerIPRate       float64 // viewers: 1 request per second after the burst
+	PerIPBurstAdmin int     // admin: 3 at once; negative turns the admin budget off
+	PerIPRateAdmin  float64 // admin: 1 per minute (1/60 per second) after the burst
 }
 
 // Service is the identity module's application service.
@@ -95,8 +99,8 @@ type Service struct {
 	viewer chan struct{} // in-flight mail slots per scope
 	admin  chan struct{}
 	gates  map[domain.Scope]chan struct{} // concurrent rate-limit transactions per scope
-	perIP  *ipLimiter                     // nil when PerIPBurst < 0
-	warns  warnThrottle
+	perIP  map[domain.Scope]*ipLimiter    // a scope without an entry has no budget
+	warns  *logx.Throttle
 }
 
 func NewService(r Repository, m Mailer, o Options) *Service {
@@ -133,20 +137,27 @@ func NewService(r Repository, m Mailer, o Options) *Service {
 	if !(o.PerIPRate > 0) {
 		o.PerIPRate = 1
 	}
+	if !(o.PerIPRateAdmin > 0) {
+		o.PerIPRateAdmin = 1.0 / 60
+	}
 	for _, p := range []struct {
 		v *int
 		d int
-	}{{&o.MaxInFlight, 32}, {&o.MaxInFlightAdmin, 8}, {&o.MaxLimitChecks, 2}, {&o.MaxLimitChecksAdmin, 2}, {&o.PerIPBurst, 5}} {
+	}{{&o.MaxInFlight, 32}, {&o.MaxInFlightAdmin, 8}, {&o.MaxLimitChecks, 2}, {&o.MaxLimitChecksAdmin, 2}, {&o.PerIPBurst, 5}, {&o.PerIPBurstAdmin, 3}} {
 		if *p.v == 0 {
 			*p.v = p.d
 		}
 	}
-	var perIP *ipLimiter
+	perIP := map[domain.Scope]*ipLimiter{}
 	if o.PerIPBurst > 0 {
-		perIP = newIPLimiter(o.PerIPRate, o.PerIPBurst, 10000)
+		perIP[domain.ScopeViewer] = newIPLimiter(o.PerIPRate, o.PerIPBurst, 10000)
+		if o.PerIPBurstAdmin > 0 {
+			perIP[domain.ScopeAdmin] = newIPLimiter(o.PerIPRateAdmin, o.PerIPBurstAdmin, 10000)
+		}
 	}
-	return &Service{repo: r, mailer: m, o: o, perIP: perIP, viewer: make(chan struct{}, o.MaxInFlight),
-		admin: make(chan struct{}, o.MaxInFlightAdmin),
+	return &Service{repo: r, mailer: m, o: o, perIP: perIP, warns: &logx.Throttle{Every: 10 * time.Second, Clock: o.Clock},
+		viewer: make(chan struct{}, o.MaxInFlight),
+		admin:  make(chan struct{}, o.MaxInFlightAdmin),
 		gates: map[domain.Scope]chan struct{}{
 			domain.ScopeViewer: make(chan struct{}, o.MaxLimitChecks),
 			domain.ScopeAdmin:  make(chan struct{}, o.MaxLimitChecksAdmin),
@@ -240,7 +251,7 @@ func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain
 	if !s.hasRoom(scope) {
 		return ErrUnavailable
 	}
-	if s.perIP != nil && !s.perIP.allow(string(scope)+" "+ip, s.o.Clock()) {
+	if l := s.perIP[scope]; l != nil && !l.allow(ip, s.o.Clock()) {
 		s.warn(scope, "login link requests over the per-IP budget; answering 503")
 		return ErrUnavailable
 	}

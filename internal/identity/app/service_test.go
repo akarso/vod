@@ -653,6 +653,28 @@ func TestARequestBeingCheckedHoldsNoMailSlot(t *testing.T) {
 	}
 }
 
+func TestAdminBudgetPerIPIsStrict(t *testing.T) {
+	ctx := context.Background()
+	s, _, c := newSvc(t, nil)
+	for i := 0; i < 3; i++ { // the admin burst
+		if err := s.RequestLink(ctx, fmt.Sprintf("a%d@x.pl", i), domain.ScopeAdmin, "6.6.6.6", app.Locale{}); err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+	}
+	if err := s.RequestLink(ctx, "a9@x.pl", domain.ScopeAdmin, "6.6.6.6", app.Locale{}); !errors.Is(err, app.ErrUnavailable) {
+		t.Fatalf("4th admin request from one IP: %v, want ErrUnavailable", err)
+	}
+	c.now = c.now.Add(30 * time.Second)
+	if err := s.RequestLink(ctx, "a9@x.pl", domain.ScopeAdmin, "6.6.6.6", app.Locale{}); !errors.Is(err, app.ErrUnavailable) {
+		t.Fatalf("after 30 s: %v, want still refused (1 per minute)", err)
+	}
+	c.now = c.now.Add(31 * time.Second)
+	if err := s.RequestLink(ctx, "a9@x.pl", domain.ScopeAdmin, "6.6.6.6", app.Locale{}); err != nil {
+		t.Fatalf("after a minute one more is allowed: %v", err)
+	}
+	s.Wait()
+}
+
 func TestFailedSendDoesNotHoldTheCooldown(t *testing.T) {
 	ctx := context.Background()
 	s, m, _ := newSvc(t, nil)
@@ -839,5 +861,17 @@ func TestPurgeWorksThroughABacklogInBatches(t *testing.T) {
 	}
 	if _, _, r, err := s.Purge(ctx); err != nil || r != 2500 {
 		t.Fatalf("purged %d requests (err %v), want all 2500 over several batches", r, err)
+	}
+}
+
+// busyRepo is a Repository whose transactions always hit a lock timeout or deadlock.
+type busyRepo struct{ app.Repository }
+
+func (busyRepo) InTx(context.Context, func(app.Repository) error) error { return app.ErrBusy }
+
+func TestConsumeLinkTurnsBusyIntoUnavailable(t *testing.T) {
+	s := app.NewService(busyRepo{}, &fakeMailer{}, app.Options{BaseURL: "https://x", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if _, _, err := s.ConsumeLink(context.Background(), "token", domain.ScopeAdmin); !errors.Is(err, app.ErrUnavailable) {
+		t.Fatalf("err = %v, want ErrUnavailable (503, retry), not a raw ErrBusy (500)", err)
 	}
 }
