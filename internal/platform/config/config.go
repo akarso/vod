@@ -98,7 +98,7 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	set(&cfg.SMTPTLS, "VOD_SMTP_TLS")
 	if v := strings.TrimSpace(getenv("VOD_TRUSTED_PROXIES")); v != "" {
 		cfg.TrustedProxies = nil
-		if v != "none" { // "none": trust no peer, X-Real-IP is ignored
+		if !strings.EqualFold(v, "none") { // "none": trust no peer, X-Real-IP is ignored
 			for _, part := range strings.Split(v, ",") {
 				part = strings.TrimSpace(part)
 				p, err := netip.ParsePrefix(part)

@@ -243,9 +243,11 @@ func TestLoad_TrustedProxies(t *testing.T) {
 	if err != nil || len(bare.TrustedProxies) != 1 || bare.TrustedProxies[0].String() != "10.0.0.1/32" {
 		t.Fatalf("bare address: %v %v", bare.TrustedProxies, err)
 	}
-	none, err := config.LoadBase("", func(k string) string { return map[string]string{"VOD_TRUSTED_PROXIES": "none"}[k] })
-	if err != nil || len(none.TrustedProxies) != 0 {
-		t.Fatalf("none must trust nobody: %v %v", none.TrustedProxies, err)
+	for _, v := range []string{"none", "None", "NONE"} {
+		none, err := config.LoadBase("", func(k string) string { return map[string]string{"VOD_TRUSTED_PROXIES": v}[k] })
+		if err != nil || len(none.TrustedProxies) != 0 {
+			t.Fatalf("%s must trust nobody: %v %v", v, none.TrustedProxies, err)
+		}
 	}
 	if _, err := config.LoadBase("", func(k string) string { return map[string]string{"VOD_TRUSTED_PROXIES": "not-an-address"}[k] }); err == nil {
 		t.Fatal("garbage must be rejected")

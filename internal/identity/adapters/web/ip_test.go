@@ -18,9 +18,9 @@ func TestClientIP(t *testing.T) {
 		{"127.0.0.1:80", "::ffff:198.51.100.7", "198.51.100.7"},
 		{"[2001:db8:1:2:aaaa:bbbb:cccc:dddd]:80", "", "2001:db8:1:2::/64"},
 		{"[2001:db8:1:2:1111:2222:3333:4444]:80", "", "2001:db8:1:2::/64"}, // same /64, same bucket
-		{"[fe80::1%eth0]:80", "", "fe80::/64"},
+		{"[fe80::1%eth0]:80", "", "fe80::/64"},                             // zone stripped
 		{"garbage", "", "unknown"},
-		{"also-garbage", "", "unknown"}, // zone stripped
+		{"also-garbage", "", "unknown"}, // every unparsable peer shares one bucket
 	}
 	for _, c := range cases {
 		r := httptest.NewRequest("GET", "/", nil)
