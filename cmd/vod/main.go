@@ -204,19 +204,20 @@ func runServe(e env) error {
 	return httpx.Serve(e.ctx, e.cfg.HTTPAddr, router, log)
 }
 
-// isLocalBaseURL: a development address (loopback, private network, .local/.localhost/.test),
-// where sign-in links written to the log are acceptable.
+// isLocalBaseURL: base_url points at this machine (localhost or a loopback address), the
+// only place where sign-in links written to the log are acceptable. A LAN or staging host
+// is not: its logs may be shipped elsewhere, and a link in them signs anyone in.
 func isLocalBaseURL(s string) bool {
 	u, err := url.Parse(s)
 	if err != nil {
 		return false
 	}
 	h := strings.ToLower(u.Hostname())
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".test") {
+	if h == "localhost" {
 		return true
 	}
 	a, err := netip.ParseAddr(h)
-	return err == nil && (a.IsLoopback() || a.IsPrivate())
+	return err == nil && a.IsLoopback()
 }
 
 func runDoctor(e env) error {
