@@ -3,12 +3,15 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/akarso/vod/internal/identity/adapters/postgres"
 	"github.com/akarso/vod/internal/identity/app"
@@ -470,38 +473,64 @@ func TestFullSlotsGiveTheSameAnswerForEveryAddress(t *testing.T) {
 	s.Wait()
 }
 
-func TestFlagOffOrNotAnAdminCostsNoSlotAfterwards(t *testing.T) {
-	ctx := context.Background()
-	pool := testdb.New(t)
-	s := app.NewService(postgres.NewRepo(pool), &fakeMailer{}, app.Options{BaseURL: "https://x", MaxInFlight: 1, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	for i := 0; i < 5; i++ { // ineligible requests must give the slot back at once
-		if err := s.RequestLink(ctx, "nobody@x.pl", domain.ScopeViewer, "ip"+string(rune('a'+i)), app.Locale{}); err != nil {
-			t.Fatalf("request %d: %v", i, err)
+// smallPool is a pool of n connections on the database of pool: the smallest pool pgxpool
+// opens by default is 4, and the limit checks must leave room in it for the rest of the site.
+func smallPool(t *testing.T, pool *pgxpool.Pool, n int32) *pgxpool.Pool {
+	t.Helper()
+	cfg := pool.Config().Copy()
+	cfg.MaxConns = n
+	p, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	return p
+}
+
+// waitForLockWaiters polls pg_locks until n advisory-lock requests are waiting.
+func waitForLockWaiters(t *testing.T, pool *pgxpool.Pool, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var waiting int
+		if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`).Scan(&waiting); err != nil {
+			t.Fatal(err)
 		}
+		if waiting >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d lock waiters after 5s, want %d (or the pool had no connection free to ask)", waiting, n)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
 func TestFloodDoesNotStarveTheDatabasePool(t *testing.T) {
 	ctx := context.Background()
-	pool := testdb.New(t)
-	s := app.NewService(postgres.NewRepo(pool), &fakeMailer{}, app.Options{BaseURL: "https://x", ViewerAccounts: true, MaxInFlight: 500, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	pool := smallPool(t, testdb.New(t), 4)
+	m := &fakeMailer{}
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", ViewerAccounts: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}) // real limits
 	// Someone holds the victim's lock (a slow transaction): every request for that address queues behind it.
 	holder, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = holder.Rollback(ctx) }()
 	if err := postgres.HoldEmailLock(ctx, holder, "victim@x.pl"); err != nil {
 		t.Fatal(err)
 	}
+	const n = 150
+	errs := make(chan error, n)
 	var wg sync.WaitGroup
-	for i := 0; i < 150; i++ {
+	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = s.RequestLink(ctx, "victim@x.pl", domain.ScopeViewer, "1.2.3.4", app.Locale{})
+			errs <- s.RequestLink(ctx, "victim@x.pl", domain.ScopeViewer, "1.2.3.4", app.Locale{})
 		}()
 	}
-	time.Sleep(300 * time.Millisecond)
+	waitForLockWaiters(t, pool, 2) // the viewer gate is full of requests stuck on the lock
 	start := time.Now()
 	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -510,8 +539,137 @@ func TestFloodDoesNotStarveTheDatabasePool(t *testing.T) {
 		t.Fatalf("the rest of the app could not get a connection during the flood: %v after %v", err, time.Since(start))
 	}
 	wg.Wait() // waiters give up at the gate or at lock_timeout, never hang
+	close(errs)
+	for err := range errs {
+		if !errors.Is(err, app.ErrUnavailable) {
+			t.Fatalf("a request stuck behind the lock got %v, want ErrUnavailable (503, retry)", err)
+		}
+	}
 	_ = holder.Rollback(ctx)
 	s.Wait()
+	var recorded int
+	_ = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM link_requests) + (SELECT count(*) FROM login_links)`).Scan(&recorded)
+	if recorded != 0 || len(m.all()) != 0 {
+		t.Fatalf("refused requests left %d rows and %d mails behind", recorded, len(m.all()))
+	}
+}
+
+func TestStrangersAtTheAdminEndpointCannotStarveTheAdmin(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	m := &fakeMailer{}
+	// a single admin mail slot: requests for made-up addresses must never hold it
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", MaxInFlightAdmin: 1, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	_, _, _ = s.CreateAdmin(ctx, "boss@x.pl", domain.RoleAdmin)
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = s.RequestLink(ctx, fmt.Sprintf("nobody%d@x.pl", i), domain.ScopeAdmin, "6.6.6.6", app.Locale{})
+		}()
+	}
+	bossErr := s.RequestLink(ctx, "boss@x.pl", domain.ScopeAdmin, "1.1.1.1", app.Locale{})
+	wg.Wait()
+	s.Wait()
+	if bossErr != nil {
+		t.Fatalf("the admin was refused while strangers hit the admin endpoint: %v", bossErr)
+	}
+	if mails := m.all(); len(mails) != 1 || mails[0].to != "boss@x.pl" {
+		t.Fatalf("mails = %+v, want one to the admin", mails)
+	}
+}
+
+func TestAdminCooldownHoldsUnderConcurrency(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	m := &fakeMailer{}
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", GateWait: 10 * time.Second, MaxLimitChecksAdmin: 4,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	_, _, _ = s.CreateAdmin(ctx, "boss@x.pl", domain.RoleAdmin)
+	// Queue the burst behind a held lock, then let it go at once.
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if err := postgres.HoldEmailLock(ctx, holder, "boss@x.pl"); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 50; i++ { // 10 IPs x 5 requests
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := s.RequestLink(ctx, "boss@x.pl", domain.ScopeAdmin, fmt.Sprintf("6.6.6.%d", i%10), app.Locale{}); err != nil {
+				t.Errorf("request %d: %v", i, err)
+			}
+		}()
+	}
+	waitForLockWaiters(t, pool, 4)
+	_ = holder.Rollback(ctx)
+	wg.Wait()
+	s.Wait()
+	if n := len(m.all()); n != 1 {
+		t.Fatalf("%d mails reached the admin from a concurrent burst, want 1", n)
+	}
+}
+
+func TestARequestBeingCheckedHoldsNoMailSlot(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	m := &fakeMailer{}
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", ViewerAccounts: true, MaxInFlight: 1,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if err := postgres.HoldEmailLock(ctx, holder, "slow@x.pl"); err != nil {
+		t.Fatal(err)
+	}
+	slow := make(chan error, 1)
+	go func() { slow <- s.RequestLink(ctx, "slow@x.pl", domain.ScopeViewer, "1.1.1.1", app.Locale{}) }()
+	waitForLockWaiters(t, pool, 1) // its limit check is stuck on the lock
+	if err := s.RequestLink(ctx, "other@x.pl", domain.ScopeViewer, "2.2.2.2", app.Locale{}); err != nil {
+		t.Fatalf("the only mail slot was taken by a request still being checked: %v", err)
+	}
+	_ = holder.Rollback(ctx)
+	if err := <-slow; err != nil {
+		t.Fatal(err)
+	}
+	s.Wait()
+	if n := len(m.all()); n != 2 {
+		t.Fatalf("%d mails, want 2", n)
+	}
+}
+
+func TestFailedSendDoesNotHoldTheCooldown(t *testing.T) {
+	ctx := context.Background()
+	s, m, _ := newSvc(t, nil)
+	_, _, _ = s.CreateAdmin(ctx, "boss@x.pl", domain.RoleAdmin)
+	m.err = errors.New("smtp down")
+	if err := s.RequestLink(ctx, "boss@x.pl", domain.ScopeAdmin, "1.1.1.1", app.Locale{}); err != nil {
+		t.Fatal(err)
+	}
+	s.Wait()
+	m.mu.Lock()
+	m.err = nil
+	m.mu.Unlock()
+	if err := s.RequestLink(ctx, "boss@x.pl", domain.ScopeAdmin, "1.1.1.1", app.Locale{}); err != nil {
+		t.Fatal(err)
+	}
+	s.Wait()
+	if n := len(m.all()); n != 2 {
+		t.Fatalf("%d send attempts, want 2: a mail that never left must not start the cooldown", n)
+	}
+	if _, _, err := s.ConsumeLink(ctx, tokenOf(t, m.all()[0].link), domain.ScopeAdmin); !errors.Is(err, domain.ErrInvalidLink) {
+		t.Fatalf("the unsent link must be withdrawn, got %v", err)
+	}
+	if _, _, err := s.ConsumeLink(ctx, tokenOf(t, m.all()[1].link), domain.ScopeAdmin); err != nil {
+		t.Fatalf("the delivered link must work: %v", err)
+	}
 }
 
 func TestSignInSurvivesLastLoginFailure(t *testing.T) {
