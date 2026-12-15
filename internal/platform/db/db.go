@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -15,9 +16,22 @@ import (
 	"github.com/akarso/vod/migrations"
 )
 
-// Open creates a pool and verifies connectivity.
+// DefaultMaxConns is the pool size when the URL sets no pool_max_conns. pgxpool's own
+// default, max(4, NumCPU), leaves a 2-vCPU host one connection for the site while the
+// sign-in limit checks (up to 4 at once) are busy.
+const DefaultMaxConns = 16
+
+// Open creates a pool and verifies connectivity. pool_max_conns in the URL overrides
+// DefaultMaxConns.
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
-	pool, err := pgxpool.New(ctx, url)
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("db: open: %w", err)
+	}
+	if !strings.Contains(url, "pool_max_conns") {
+		cfg.MaxConns = DefaultMaxConns
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("db: open: %w", err)
 	}

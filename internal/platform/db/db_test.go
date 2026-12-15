@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -91,5 +92,30 @@ func TestWithTx_CommitsOnSuccess(t *testing.T) {
 	_ = pool.QueryRow(ctx, `SELECT count(*) FROM domain_events`).Scan(&n)
 	if n != 1 {
 		t.Fatalf("rows = %d, want 1", n)
+	}
+}
+
+func TestOpen_PoolSize(t *testing.T) {
+	ctx := context.Background()
+	url := testdb.New(t).Config().ConnString()
+	p, err := db.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if got := p.Config().MaxConns; got != db.DefaultMaxConns {
+		t.Fatalf("default MaxConns = %d, want %d", got, db.DefaultMaxConns)
+	}
+	sep := "?"
+	if strings.Contains(url, "?") {
+		sep = "&"
+	}
+	q, err := db.Open(ctx, url+sep+"pool_max_conns=7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if got := q.Config().MaxConns; got != 7 {
+		t.Fatalf("pool_max_conns in the URL: MaxConns = %d, want 7", got)
 	}
 }
