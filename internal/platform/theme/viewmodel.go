@@ -26,9 +26,19 @@ type Base struct {
 	Hreflang    []LocaleLink // <link rel=alternate hreflang>: only locales with real content, including this one
 }
 
-// HomeVM is the view-model of pages/home.html.
+// HomeVM is the view-model of pages/home.html. Featured and Rows are empty when the
+// catalog is (or, in a theme served without a database, appear to be) empty.
 type HomeVM struct {
 	Base
+	Featured *Card // title for the hero; nil = none
+	Rows     []HomeRow
+}
+
+// HomeRow is a row of titles on the home page.
+type HomeRow struct {
+	Heading string
+	URL     string // the collection page, or the catalog for the all-titles row
+	Titles  []Card
 }
 
 // Card is a title in a list.
@@ -36,6 +46,7 @@ type Card struct {
 	Name        string
 	URL         string
 	Poster      string // URL or ""
+	Teaser      string // the synopsis in the page language (themes shorten it); "" = none
 	Year        int    // 0 = unknown
 	DurationMin int    // 0 = unknown
 }

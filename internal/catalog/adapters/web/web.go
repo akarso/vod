@@ -69,6 +69,7 @@ func Mount(r chi.Router, d Deps) error {
 		if err != nil {
 			return fmt.Errorf("catalog routes: %w", err)
 		}
+		r.Get(e.HomePath(loc), h.home(loc))
 		r.Get(catalog, h.list(loc, false, ""))
 		r.Get(strings.TrimSuffix(catalog, "/"), func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, catalog, http.StatusMovedPermanently)
@@ -150,14 +151,55 @@ func (h handler) list(loc string, byCollection bool, prefix string) http.Handler
 			vm.Collections = append(vm.Collections, theme.CollectionLink{Name: c.Label(loc, def), URL: p, Active: byCollection && c.Slug == active.Slug})
 		}
 		for _, t := range titles {
-			p, _ := e.Path(loc, "title", t.Slug)
-			c := theme.Card{Name: t.Text(loc, def).Name, URL: p, Year: t.Year, DurationMin: t.DurationMin}
-			if len(t.Images) > 0 {
-				c.Poster = e.Media(t.Images[0])
-			}
-			vm.Titles = append(vm.Titles, c)
+			vm.Titles = append(vm.Titles, card(e, loc, def, t))
 		}
 		h.page(w, r, e, "catalog", loc, vm)
+	}
+}
+
+// card is a title in a list: its first picture is the card image.
+func card(e *theme.Engine, loc, def string, t domain.Title) theme.Card {
+	p, _ := e.Path(loc, "title", t.Slug)
+	tr := t.Text(loc, def)
+	c := theme.Card{Name: tr.Name, URL: p, Teaser: tr.Synopsis, Year: t.Year, DurationMin: t.DurationMin}
+	if len(t.Images) > 0 {
+		c.Poster = e.Media(t.Images[0])
+	}
+	return c
+}
+
+// home renders the home page: the featured title and one row per collection.
+func (h handler) home(loc string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		e, err := h.Engine()
+		if err != nil {
+			h.fail(w, r, "theme error", err)
+			return
+		}
+		home, err := h.Svc.Home(r.Context())
+		if err != nil {
+			h.fail(w, r, "catalog error", err)
+			return
+		}
+		def := e.DefaultLocale()
+		vm := e.HomeVM(loc, h.SiteName)
+		if home.Featured != nil {
+			c := card(e, loc, def, *home.Featured)
+			vm.Featured = &c
+		}
+		for _, row := range home.Rows {
+			hr := theme.HomeRow{Heading: e.MustT(loc, "home.all_titles")}
+			hr.URL, _ = e.Path(loc, "catalog")
+			if row.Collection != nil {
+				hr.Heading = row.Collection.Label(loc, def)
+				hr.URL, _ = e.Path(loc, "collection", row.Collection.Slug)
+			}
+			for _, t := range row.Titles {
+				hr.Titles = append(hr.Titles, card(e, loc, def, t))
+			}
+			vm.Rows = append(vm.Rows, hr)
+		}
+		h.page(w, r, e, "home", loc, vm)
 	}
 }
 
