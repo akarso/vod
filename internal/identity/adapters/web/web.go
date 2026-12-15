@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -20,6 +21,7 @@ import (
 	"github.com/akarso/vod/internal/identity/app"
 	"github.com/akarso/vod/internal/identity/domain"
 	"github.com/akarso/vod/internal/platform/admin"
+	"github.com/akarso/vod/internal/platform/logx"
 	"github.com/akarso/vod/internal/platform/theme"
 )
 
@@ -43,9 +45,12 @@ type Deps struct {
 }
 
 // Web registers the routes.
-type Web struct{ Deps }
+type Web struct {
+	Deps
+	errs *logx.Throttle // server-side deadlines: one Error line per 10 s, not one per request
+}
 
-func New(d Deps) *Web { return &Web{d} }
+func New(d Deps) *Web { return &Web{Deps: d, errs: &logx.Throttle{Every: 10 * time.Second}} }
 
 func (w *Web) secure() bool {
 	u, err := url.Parse(w.BaseURL)
@@ -184,7 +189,9 @@ func (w *Web) fail(rw http.ResponseWriter, r *http.Request, msg string, err erro
 		return
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		w.Log.Error(msg, "request_id", middleware.GetReqID(r.Context()), "path", r.URL.Path, "error", err)
+		if ok, skipped := w.errs.Allow(msg); ok {
+			w.Log.Error(msg, "request_id", middleware.GetReqID(r.Context()), "path", r.URL.Path, "error", err, "not_logged_since_last", skipped)
+		}
 		rw.Header().Set("Retry-After", "30")
 		http.Error(rw, "temporarily unavailable, try again shortly", http.StatusServiceUnavailable)
 		return

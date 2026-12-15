@@ -13,7 +13,7 @@ import (
 )
 
 func TestClientIP(t *testing.T) {
-	w := &Web{Deps{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("10.0.0.0/8")}}}
+	w := New(Deps{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("10.0.0.0/8")}})
 	cases := []struct{ remote, realIP, want string }{
 		{"203.0.113.9:1234", "", "203.0.113.9"},
 		{"203.0.113.9:1234", "6.6.6.6", "203.0.113.9"},    // untrusted peer: header is forged, ignored
@@ -41,7 +41,7 @@ func TestClientIP(t *testing.T) {
 }
 
 func TestOriginOK(t *testing.T) {
-	w := &Web{Deps{BaseURL: "https://Vod.Example.pl"}}
+	w := New(Deps{BaseURL: "https://Vod.Example.pl"})
 	for origin, want := range map[string]bool{
 		"https://vod.example.pl":      true,
 		"HTTPS://VOD.EXAMPLE.PL":      true,
@@ -64,7 +64,7 @@ func TestOriginOK(t *testing.T) {
 
 func TestFailIsQuietOnlyWhenTheClientIsGone(t *testing.T) {
 	var logs bytes.Buffer
-	w := &Web{Deps{Log: slog.New(slog.NewTextHandler(&logs, nil))}}
+	w := New(Deps{Log: slog.New(slog.NewTextHandler(&logs, nil))})
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
 	rw := httptest.NewRecorder()
