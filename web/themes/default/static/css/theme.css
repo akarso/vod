@@ -26,6 +26,8 @@ main { max-width: 60rem; margin: 2rem auto; padding: 0 1.5rem; }
 .card img, .poster-empty { display: block; width: 100%; aspect-ratio: 2 / 3; object-fit: cover; background: #e8e8e8; border-radius: 4px; }
 .card-name { display: block; margin-top: .5rem; font-weight: 600; color: var(--color-primary); }
 .meta { color: #595959; margin: .25rem 0; }
+.teaser { color: #595959; margin: .25rem 0; }
+.featured { margin-bottom: 2rem; }
 .gallery { display: flex; gap: 1rem; flex-wrap: wrap; margin: 1rem 0; }
 .gallery img { max-width: 100%; max-height: 24rem; border-radius: 4px; }
 .credits { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }

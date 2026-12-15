@@ -60,9 +60,9 @@ func TestFixturesRenderWithSEO(t *testing.T) {
 		`<link rel="alternate" hreflang="pl" href="https://vod.example.pl/catalog/sample">`,
 		`<link rel="alternate" hreflang="en" href="https://vod.example.pl/en/catalog/sample">`,
 		`<link rel="alternate" hreflang="x-default" href="https://vod.example.pl/catalog/sample">`,
-		`<meta name="description" content="Sample synopsis.">`,
+		`<meta name="description" content="Three siblings return to a house that must be sold by the end of summer.`,
 		`<meta property="og:type" content="video.movie">`,
-		`<h1>Sample title</h1>`,
+		`<h1>The Garden at Dusk</h1>`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %s in\n%s", want, out)

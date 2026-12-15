@@ -13,14 +13,7 @@
 {{ if .Titles }}
 <ul class="cards">
   {{- range .Titles }}
-  <li class="card">
-    <a href="{{ .URL }}">
-      {{ if .Poster }}<img src="{{ .Poster }}" alt="" loading="lazy">{{ else }}<span class="poster-empty" aria-hidden="true"></span>{{ end }}
-      <span class="card-name">{{ .Name }}</span>
-    </a>
-    {{ if .Teaser }}<p class="teaser">{{ .Teaser }}</p>{{ end }}
-    {{ if or .Year .DurationMin }}<p class="meta">{{ if .Year }}{{ .Year }}{{ end }}{{ if and .Year .DurationMin }} · {{ end }}{{ if .DurationMin }}{{ .DurationMin }} {{ t "title.minutes" }}{{ end }}</p>{{ end }}
-  </li>
+  {{ template "partials/card.html" . }}
   {{- end }}
 </ul>
 {{ else }}
