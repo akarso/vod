@@ -3,6 +3,8 @@ package app
 import (
 	"sync"
 	"time"
+
+	"github.com/akarso/vod/internal/identity/domain"
 )
 
 // warnEvery is how often one kind of refusal is logged; a flood must not become a log flood.
@@ -15,21 +17,22 @@ type warnThrottle struct {
 	skipped map[string]int
 }
 
-// warn logs msg at most once per warnEvery, with the number of occurrences not logged.
-func (s *Service) warn(msg string, args ...any) {
+// warn logs msg at most once per warnEvery and scope, with the number not logged since.
+func (s *Service) warn(scope domain.Scope, msg string, args ...any) {
 	t := &s.warns
+	key := string(scope) + " " + msg
 	t.mu.Lock()
 	now := time.Now()
 	if t.last == nil {
 		t.last, t.skipped = map[string]time.Time{}, map[string]int{}
 	}
-	if now.Sub(t.last[msg]) < warnEvery {
-		t.skipped[msg]++
+	if now.Sub(t.last[key]) < warnEvery {
+		t.skipped[key]++
 		t.mu.Unlock()
 		return
 	}
-	skipped := t.skipped[msg]
-	t.last[msg], t.skipped[msg] = now, 0
+	skipped := t.skipped[key]
+	t.last[key], t.skipped[key] = now, 0
 	t.mu.Unlock()
-	s.o.Log.Warn(msg, append(args, "not_logged_since_last", skipped)...)
+	s.o.Log.Warn(msg, append([]any{"scope", scope}, append(args, "not_logged_since_last", skipped)...)...)
 }

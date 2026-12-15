@@ -8,9 +8,11 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/akarso/vod/internal/identity/adapters/postgres"
@@ -193,7 +195,7 @@ func TestViewerSelfRegistrationBehindFlag(t *testing.T) {
 
 func TestRateLimits(t *testing.T) {
 	ctx := context.Background()
-	s, m, c := newSvc(t, nil)
+	s, m, c := newSvc(t, func(o *app.Options) { o.PerIPBurst = -1 /* the database limits are under test */ })
 	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
 	for i := 0; i < 8; i++ {
 		if err := s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "9.9.9.9", app.Locale{}); err != nil {
@@ -215,7 +217,7 @@ func TestRateLimits(t *testing.T) {
 
 func TestIPRateLimitAcrossEmails(t *testing.T) {
 	ctx := context.Background()
-	s, m, _ := newSvc(t, nil)
+	s, m, _ := newSvc(t, func(o *app.Options) { o.PerIPBurst = -1 /* the database limits are under test */ })
 	for i := 0; i < 25; i++ {
 		addr := "u" + strings.Repeat("a", i) + "@x.pl"
 		_, _, _ = s.CreateAdmin(ctx, addr, domain.RoleAdmin)
@@ -325,7 +327,7 @@ func TestOverLimitRequestsAreNotRecorded(t *testing.T) {
 	ctx := context.Background()
 	pool := testdb.New(t)
 	m := &fakeMailer{}
-	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", PerIPBurst: -1, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	_, _, _ = s.CreateAdmin(ctx, "a@x.pl", domain.RoleAdmin)
 	for i := 0; i < 50; i++ {
 		_ = s.RequestLink(ctx, "a@x.pl", domain.ScopeAdmin, "1.1.1.1", app.Locale{})
@@ -487,20 +489,27 @@ func smallPool(t *testing.T, pool *pgxpool.Pool, n int32) *pgxpool.Pool {
 	return p
 }
 
-// waitForLockWaiters polls pg_locks until n advisory-lock requests are waiting.
+// waitForLockWaiters polls pg_locks, over a connection of its own (the pool under test
+// may be full), until n advisory-lock requests are waiting.
 func waitForLockWaiters(t *testing.T, pool *pgxpool.Pool, n int) {
 	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var waiting int
-		if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`).Scan(&waiting); err != nil {
+		if err := conn.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting >= n {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("only %d lock waiters after 5s, want %d (or the pool had no connection free to ask)", waiting, n)
+			t.Fatalf("only %d lock waiters after 5s, want %d", waiting, n)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -527,7 +536,7 @@ func TestFloodDoesNotStarveTheDatabasePool(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- s.RequestLink(ctx, "victim@x.pl", domain.ScopeViewer, "1.2.3.4", app.Locale{})
+			errs <- s.RequestLink(ctx, "victim@x.pl", domain.ScopeViewer, fmt.Sprintf("10.%d.%d.1", i/250, i%250), app.Locale{}) // past the per-IP budget
 		}()
 	}
 	waitForLockWaiters(t, pool, 2) // the viewer gate is full of requests stuck on the lock
@@ -554,29 +563,72 @@ func TestFloodDoesNotStarveTheDatabasePool(t *testing.T) {
 	}
 }
 
-func TestStrangersAtTheAdminEndpointCannotStarveTheAdmin(t *testing.T) {
+func TestAFloodAtTheAdminEndpointCannotStarveTheAdmin(t *testing.T) {
 	ctx := context.Background()
 	pool := testdb.New(t)
 	m := &fakeMailer{}
-	// a single admin mail slot: requests for made-up addresses must never hold it
-	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", MaxInFlightAdmin: 1, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}) // real limits
 	_, _, _ = s.CreateAdmin(ctx, "boss@x.pl", domain.RoleAdmin)
+	// 3000 attackers on one IP (one client, many connections), each sending every 1 ms for
+	// 1.5 s. Without the per-IP budget this load slows the gate enough that the admin times
+	// out (the test fails). Paced, not a tight loop: refused requests return at once, and
+	// spinning would only starve the CPU of the test machine.
+	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	for i := 0; i < 20; i++ {
+	var sent atomic.Int64
+	for g := 0; g < 3000; g++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = s.RequestLink(ctx, fmt.Sprintf("nobody%d@x.pl", i), domain.ScopeAdmin, "6.6.6.6", app.Locale{})
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				_ = s.RequestLink(ctx, fmt.Sprintf("nobody%d-%d@x.pl", g, i), domain.ScopeAdmin, "6.6.6.6", app.Locale{})
+				sent.Add(1)
+				time.Sleep(time.Millisecond)
+			}
 		}()
 	}
+	time.Sleep(500 * time.Millisecond) // the flood is under way
 	bossErr := s.RequestLink(ctx, "boss@x.pl", domain.ScopeAdmin, "1.1.1.1", app.Locale{})
+	time.Sleep(time.Second)
+	close(stop)
 	wg.Wait()
 	s.Wait()
 	if bossErr != nil {
-		t.Fatalf("the admin was refused while strangers hit the admin endpoint: %v", bossErr)
+		t.Fatalf("the admin was refused during a flood of %d requests: %v", sent.Load(), bossErr)
 	}
 	if mails := m.all(); len(mails) != 1 || mails[0].to != "boss@x.pl" {
 		t.Fatalf("mails = %+v, want one to the admin", mails)
+	}
+}
+
+func TestPerIPBudgetTurnsAFloodAwayBeforeTheDatabase(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	s := app.NewService(postgres.NewRepo(pool), &fakeMailer{}, app.Options{BaseURL: "https://x", ViewerAccounts: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	for i := 0; i < 5; i++ { // the burst
+		if err := s.RequestLink(ctx, fmt.Sprintf("v%d@x.pl", i), domain.ScopeViewer, "6.6.6.6", app.Locale{}); err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+	}
+	if err := s.RequestLink(ctx, "v9@x.pl", domain.ScopeViewer, "6.6.6.6", app.Locale{}); !errors.Is(err, app.ErrUnavailable) {
+		t.Fatalf("over the per-IP budget: %v, want ErrUnavailable", err)
+	}
+	if err := s.RequestLink(ctx, "v9@x.pl", domain.ScopeAdmin, "6.6.6.6", app.Locale{}); err != nil {
+		t.Fatalf("the admin scope has its own budget: %v", err)
+	}
+	if err := s.RequestLink(ctx, "v9@x.pl", domain.ScopeViewer, "7.7.7.7", app.Locale{}); err != nil {
+		t.Fatalf("another IP has its own budget: %v", err)
+	}
+	s.Wait()
+	var n int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM link_requests WHERE ip = '6.6.6.6'`).Scan(&n)
+	if n != 6 { // 5 viewer + 1 admin; the refused one never reached the database
+		t.Fatalf("recorded %d requests from the flooding IP, want 6", n)
 	}
 }
 
@@ -584,7 +636,7 @@ func TestAdminCooldownHoldsUnderConcurrency(t *testing.T) {
 	ctx := context.Background()
 	pool := testdb.New(t)
 	m := &fakeMailer{}
-	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", GateWait: 10 * time.Second, MaxLimitChecksAdmin: 4,
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", GateWait: 10 * time.Second, MaxLimitChecksAdmin: 4, PerIPBurst: -1,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	_, _, _ = s.CreateAdmin(ctx, "boss@x.pl", domain.RoleAdmin)
 	// Queue the burst behind a held lock, then let it go at once.
@@ -724,7 +776,7 @@ func TestParallelRequestsCannotOverrunTheLimit(t *testing.T) {
 	ctx := context.Background()
 	pool := testdb.New(t)
 	m := &fakeMailer{}
-	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", ViewerAccounts: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	s := app.NewService(postgres.NewRepo(pool), m, app.Options{BaseURL: "https://x", PerIPBurst: -1, ViewerAccounts: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	var wg sync.WaitGroup
 	for i := 0; i < 40; i++ {
 		wg.Add(1)

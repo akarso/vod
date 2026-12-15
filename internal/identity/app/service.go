@@ -73,12 +73,15 @@ type Options struct {
 	SendTimeout      time.Duration // 8s (below Docker's default 10s stop grace)
 	MaxInFlight      int           // 32 viewer mails being sent at once
 	MaxInFlightAdmin int           // 8 admin mails at once (a separate pool: viewer traffic cannot starve admin sign-in)
-	// Rate-limit transactions at once, per scope. Together they stay below pgxpool's
-	// smallest default pool (4), so a flood of sign-in requests never takes the whole pool.
+	// Rate-limit transactions at once, per scope; size the database pool well above their sum.
 	MaxLimitChecks      int           // 2 for viewers
-	MaxLimitChecksAdmin int           // 1 for admin
-	GateWait            time.Duration // 1s: how long a request waits for a limit-check place before 503
-	LockWait            time.Duration // 2s: how long the limit check waits for its locks before 503
+	MaxLimitChecksAdmin int           // 2 for admin
+	GateWait            time.Duration // 250ms: how long a request waits for a limit-check place before 503 (short: a deep queue only delays everyone)
+	LockWait            time.Duration // 2s: how long the limit check waits for its locks before 503; at least 1ms
+	// In-memory budget per client IP and scope, spent before the gate: a flood from one
+	// address is turned away (503) without queuing in front of everyone else.
+	PerIPBurst int     // 5 requests at once; negative turns the budget off
+	PerIPRate  float64 // 1 request per second after the burst
 }
 
 // Service is the identity module's application service.
@@ -92,6 +95,7 @@ type Service struct {
 	viewer chan struct{} // in-flight mail slots per scope
 	admin  chan struct{}
 	gates  map[domain.Scope]chan struct{} // concurrent rate-limit transactions per scope
+	perIP  *ipLimiter                     // nil when PerIPBurst < 0
 	warns  warnThrottle
 }
 
@@ -122,17 +126,25 @@ func NewService(r Repository, m Mailer, o Options) *Service {
 		o.MaxPerIP = 20
 	}
 	def(&o.AdminCooldown, 2*time.Minute)
-	def(&o.GateWait, time.Second)
+	def(&o.GateWait, 250*time.Millisecond)
 	def(&o.LockWait, 2*time.Second)
+	o.LockWait = max(o.LockWait, time.Millisecond) // lock_timeout = 0 would mean "wait forever"
+	if o.PerIPRate == 0 {
+		o.PerIPRate = 1
+	}
 	for _, p := range []struct {
 		v *int
 		d int
-	}{{&o.MaxInFlight, 32}, {&o.MaxInFlightAdmin, 8}, {&o.MaxLimitChecks, 2}, {&o.MaxLimitChecksAdmin, 1}} {
+	}{{&o.MaxInFlight, 32}, {&o.MaxInFlightAdmin, 8}, {&o.MaxLimitChecks, 2}, {&o.MaxLimitChecksAdmin, 2}, {&o.PerIPBurst, 5}} {
 		if *p.v == 0 {
 			*p.v = p.d
 		}
 	}
-	return &Service{repo: r, mailer: m, o: o, viewer: make(chan struct{}, o.MaxInFlight),
+	var perIP *ipLimiter
+	if o.PerIPBurst > 0 {
+		perIP = newIPLimiter(o.PerIPRate, o.PerIPBurst, 10000)
+	}
+	return &Service{repo: r, mailer: m, o: o, perIP: perIP, viewer: make(chan struct{}, o.MaxInFlight),
 		admin: make(chan struct{}, o.MaxInFlightAdmin),
 		gates: map[domain.Scope]chan struct{}{
 			domain.ScopeViewer: make(chan struct{}, o.MaxLimitChecks),
@@ -227,12 +239,11 @@ func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain
 	if !s.hasRoom(scope) {
 		return ErrUnavailable
 	}
-	leave, err := s.enterGate(ctx, scope)
-	if err != nil {
-		return err
+	if s.perIP != nil && !s.perIP.allow(string(scope)+" "+ip, s.o.Clock()) {
+		s.warn(scope, "login link requests over the per-IP budget; answering 503")
+		return ErrUnavailable
 	}
-	token, hash, err := s.issue(ctx, email, scope, ip, s.o.Clock())
-	leave()
+	token, hash, err := s.check(ctx, email, scope, ip)
 	if err != nil || token == "" {
 		return err
 	}
@@ -240,7 +251,7 @@ func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain
 	if !ok {
 		// The pool filled up (or shutdown began) during the check. Refusing now would tell
 		// that this address gets links, so answer as sent and take the link back.
-		s.warn("sign-in mail slots filled during the limit check; link withdrawn", "scope", scope)
+		s.warn(scope, "sign-in mail slots filled during the limit check; link withdrawn")
 		s.withdraw(hash)
 		return nil
 	}
@@ -255,6 +266,16 @@ func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain
 		}
 	}()
 	return nil
+}
+
+// check runs issue inside a limit-check place of the scope, given back however issue ends.
+func (s *Service) check(ctx context.Context, email string, scope domain.Scope, ip string) (token string, hash []byte, err error) {
+	leave, err := s.enterGate(ctx, scope)
+	if err != nil {
+		return "", nil, err
+	}
+	defer leave()
+	return s.issue(ctx, email, scope, ip, s.o.Clock())
 }
 
 // enterGate waits up to GateWait for a limit-check place of the scope. A full gate is
@@ -273,7 +294,7 @@ func (s *Service) enterGate(ctx context.Context, scope domain.Scope) (leave func
 	case gate <- struct{}{}:
 		return leave, nil
 	case <-wait.C:
-		s.warn("login link rate limit check is saturated; answering 503", "scope", scope)
+		s.warn(scope, "login link rate limit check is saturated; answering 503")
 		return nil, ErrUnavailable
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -298,7 +319,7 @@ func (s *Service) issue(ctx context.Context, email string, scope domain.Scope, i
 		// and lock the admin out. Their mail volume is bounded by AdminCooldown instead.
 		overEmail := scope == domain.ScopeViewer && byEmail >= s.o.MaxPerEmail
 		if byPair >= s.o.MaxPerPair || overEmail || byIP >= s.o.MaxPerIP {
-			s.warn("login link rate limited", "scope", scope, "by_pair", byPair, "by_email", byEmail, "by_ip", byIP)
+			s.warn(scope, "login link rate limited", "by_pair", byPair, "by_email", byEmail, "by_ip", byIP)
 			return nil
 		}
 		if err := tx.RecordRequest(ctx, email, ip, now); err != nil {
@@ -322,7 +343,7 @@ func (s *Service) issue(ctx context.Context, email string, scope domain.Scope, i
 		return nil
 	})
 	if errors.Is(err, ErrBusy) {
-		s.warn("login link rate limit locks busy; answering 503", "scope", scope)
+		s.warn(scope, "login link rate limit locks busy; answering 503")
 		return "", nil, ErrUnavailable
 	}
 	if err != nil {
