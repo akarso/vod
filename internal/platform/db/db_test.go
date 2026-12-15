@@ -110,12 +110,12 @@ func TestOpen_PoolSize(t *testing.T) {
 	if strings.Contains(url, "?") {
 		sep = "&"
 	}
-	q, err := db.Open(ctx, url+sep+"pool_max_conns=7")
+	q, err := db.Open(ctx, url+sep+"pool_max_conns=3")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer q.Close()
-	if got := q.Config().MaxConns; got != 7 {
-		t.Fatalf("pool_max_conns in the URL: MaxConns = %d, want 7", got)
+	if got := q.Config().MaxConns; got != 3 { // below 4: never pgxpool's own default
+		t.Fatalf("pool_max_conns in the URL: MaxConns = %d, want 3", got)
 	}
 }

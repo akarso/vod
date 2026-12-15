@@ -5,8 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	neturl "net/url"
-	"strings"
+	"runtime"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -30,7 +29,9 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("db: open: %w", err)
 	}
-	if !setsMaxConns(url) {
+	// pgxpool leaves its own default, max(4, NumCPU), when the string sets no pool_max_conns.
+	// Setting exactly that value by hand is indistinguishable, and gets DefaultMaxConns.
+	if cfg.MaxConns == int32(max(4, runtime.NumCPU())) {
 		cfg.MaxConns = DefaultMaxConns
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -42,22 +43,6 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("db: ping: %w", err)
 	}
 	return pool, nil
-}
-
-// setsMaxConns reports whether the connection string, in URL or key=value form, has a
-// pool_max_conns parameter (a password or database name that merely contains the text
-// does not count).
-func setsMaxConns(conn string) bool {
-	if strings.HasPrefix(conn, "postgres://") || strings.HasPrefix(conn, "postgresql://") {
-		u, err := neturl.Parse(conn)
-		return err == nil && u.Query().Has("pool_max_conns")
-	}
-	for _, f := range strings.Fields(conn) {
-		if k, _, ok := strings.Cut(f, "="); ok && strings.TrimSpace(k) == "pool_max_conns" {
-			return true
-		}
-	}
-	return false
 }
 
 // Migrate applies all pending migrations.

@@ -83,6 +83,7 @@ services:
       - "${VOD_HTTP_PORT:-8080}:80"
     volumes:
       - ../nginx/vod.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../nginx/vod-proxy.conf:/etc/nginx/vod-proxy.conf:ro
       - ./themes:/srv/vod/theme:ro
       - ./media:/srv/vod/media:ro
     depends_on:
