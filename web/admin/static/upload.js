@@ -27,11 +27,12 @@ document.addEventListener('alpine:init', () => {
     // An upload left unfinished in this browser is named on page load, so the
     // editor knows to pick that same file (tus-js-client keeps it in localStorage).
     init() {
-      // Older than this, the server has swept the upload (7 days), so it is forgotten here too.
+      // Created more than this ago, it is probably swept and is not announced. The record
+      // is kept: the server sweeps by the last chunk, not by creation, so the upload may
+      // still be alive, and tus-js-client drops the record itself on the server's 404.
       const maxAge = 7 * 864e5;
       const titleId = this.$root.dataset.titleId;
       const names = [];
-      const stale = [];
       try {
         for (let i = 0; i < localStorage.length; i++) {
           const key = localStorage.key(i);
@@ -40,10 +41,9 @@ document.addEventListener('alpine:init', () => {
           const m = u && u.metadata;
           if (!m || m.title_id !== titleId || !m.filename) continue;
           const created = Date.parse(u.creationTime);
-          if (!(Date.now() - created < maxAge)) { stale.push(key); continue; }
+          if (!(Date.now() - created < maxAge)) continue;
           if (!names.includes(m.filename)) names.push(m.filename);
         }
-        stale.forEach((k) => localStorage.removeItem(k));
       } catch (_) { /* storage unavailable: nothing to show */ }
       if (names.length) this.msg = fill(this.t('Unfinished'), { name: names.join(', ') });
     },
