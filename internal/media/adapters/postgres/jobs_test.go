@@ -122,6 +122,29 @@ func TestRepo_InsertQueuesJob(t *testing.T) {
 	}
 }
 
+// Pins today's rule (S4 PR3): a new upload replaces an encoded recording
+// at once, and Finish deletes its encoding. PR4 keeps a ready recording
+// until the new one is ready: this test changes with it.
+func TestRepo_InsertSupersedesEncodedAsset(t *testing.T) {
+	r, _, pool := newJobs(t)
+	ctx := context.Background()
+	title := mustTitle(t, pool, "wesele")
+	first := asset(title, "up1", t0)
+	if _, _, err := r.Insert(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE assets SET state = 'encoded' WHERE id = $1`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, old, err := r.Insert(ctx, asset(title, "up2", t0.Add(time.Minute)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(old) != 1 || old[0].ID != first.ID || old[0].State != domain.StateSuperseded {
+		t.Fatalf("superseded = %+v, want the encoded asset", old)
+	}
+}
+
 func TestRepo_InsertCancelsActiveJobs(t *testing.T) {
 	r, js, pool := newJobs(t)
 	ctx := context.Background()
