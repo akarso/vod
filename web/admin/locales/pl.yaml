@@ -76,6 +76,8 @@ titles:
   recording_eta: zostało ok.
   recording_job_progress: Postęp przetwarzania nagrania
   recording_encoded: Przetworzone
+  recording_ready: Gotowe do odtwarzania
+  recording_playing_previous: Widzowie oglądają poprzednie nagranie (wgrane %s).
   recording_qualities: jakości
   recording_thumb_alt: Klatka z nagrania
   recording_failed: Błąd
@@ -98,6 +100,8 @@ titles:
     ffmpeg: FFmpeg zakończył się błędem.
     output_check: Wynik przetwarzania jest niekompletny.
     stalled: Przetwarzanie stanęło na 10 minut bez postępu; spróbuj ponownie albo sprawdź plik i logi encodera.
+    packaging: Pakowanie strumienia nie powiodło się.
+    stream_check: Strumień jest niekompletny.
   recording_none: Ten tytuł nie ma jeszcze nagrania.
   recording_label: Plik nagrania
   recording_hint: "MP4, MOV, MKV, MXF, M4V, WebM lub AVI. Plik idzie kawałkami: można wstrzymać, a po zerwaniu połączenia albo odświeżeniu strony wybrać ten sam plik i wysyłanie ruszy od miejsca przerwania."

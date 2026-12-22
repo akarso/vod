@@ -79,7 +79,7 @@ func TestAdminRecordingStatusRefreshes(t *testing.T) {
 	}
 
 	exec(`UPDATE encoding_jobs SET state = 'succeeded', progress = 1, finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL WHERE id = $1`, jobID)
-	exec(`UPDATE assets SET state = 'encoded', duration_ms = 7293000, width = 1920, height = 800, has_audio = true WHERE id = $1`, assetID)
+	exec(`UPDATE assets SET state = 'ready', duration_ms = 7293000, width = 1920, height = 800, has_audio = true WHERE id = $1`, assetID)
 	exec(`INSERT INTO asset_renditions (asset_id, name, width, height, bitrate_kbps) VALUES ($1, '1080', 1920, 800, 5000), ($1, '720', 1280, 534, 2800)`, assetID)
 	if err := chromedp.Run(ctx,
 		// the page reloads itself when the state changes
@@ -88,8 +88,8 @@ func TestAdminRecordingStatusRefreshes(t *testing.T) {
 	); err != nil {
 		t.Fatalf("section did not switch to the result: %v", err)
 	}
-	if !strings.Contains(text, "2:01:33") || !strings.Contains(text, "1080p, 720p") {
-		t.Fatalf("encoded status = %q", text)
+	if !strings.Contains(text, "Gotowe do odtwarzania: 2:01:33") || !strings.Contains(text, "1080p, 720p") {
+		t.Fatalf("ready status = %q", text)
 	}
 	axe(t, ctx, "admin recording processed")
 }

@@ -350,6 +350,25 @@ func TestService_StatusEncoderDown(t *testing.T) {
 	}
 }
 
+func TestService_StatusPlaying(t *testing.T) {
+	old := domain.Asset{ID: "a0", TitleID: "t1", State: domain.StateReady, CreatedAt: t0.Add(-48 * time.Hour)}
+	cur := domain.Asset{ID: "a1", TitleID: "t1", State: domain.StateUploaded, CreatedAt: t0}
+	repo := &fakeRepo{assets: []domain.Asset{old, cur}}
+	rs, err := newService(repo, newStorage()).Status(context.Background(), "t1")
+	if err != nil || rs.Asset == nil || rs.Asset.ID != "a1" || rs.Playing == nil || rs.Playing.ID != "a0" {
+		t.Fatalf("Status = %+v, %v; want current a1, playing a0", rs, err)
+	}
+}
+
+func TestService_StatusReadyCarriesRenditions(t *testing.T) {
+	repo := &fakeRepo{assets: []domain.Asset{{ID: "a1", TitleID: "t1", State: domain.StateReady}},
+		renditions: []domain.Rendition{{Name: "360", Width: 640, Height: 360}}}
+	rs, err := newService(repo, newStorage()).Status(context.Background(), "t1")
+	if err != nil || len(rs.Renditions) != 1 || rs.Playing == nil || rs.Playing.ID != "a1" {
+		t.Fatalf("Status = %+v, %v", rs, err)
+	}
+}
+
 func TestService_StatusWithoutRecording(t *testing.T) {
 	rs, err := newService(&fakeRepo{}, newStorage()).Status(context.Background(), "t1")
 	if err != nil || rs.Asset != nil || rs.Job != nil {

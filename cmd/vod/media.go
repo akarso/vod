@@ -138,6 +138,7 @@ func (m media) recording(cfg config.Config, locale string) func(context.Context,
 		vm.Status, vm.Pct, vm.ETA, vm.Duration, vm.Qualities = v.Status, v.Pct, v.ETA, v.Duration, v.Qualities
 		vm.ErrorCode, vm.ErrorDetail, vm.ThumbURL = v.ErrorCode, v.ErrorDetail, v.ThumbURL
 		vm.CanCancel, vm.CanRetry, vm.UploadOther, vm.EncoderDown = v.CanCancel, v.CanRetry, v.UploadOther, v.EncoderDown
+		vm.PlayingSince = v.PlayingSince
 		return vm, nil
 	}
 }

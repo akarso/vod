@@ -266,6 +266,9 @@ type RecordingStatus struct {
 	Job         *domain.Job   // its latest job, nil when none
 	Renditions  []domain.Rendition
 	EncoderDown bool // a job waits and no encoder is alive
+	// Playing is the title's ready recording, the one viewers watch; it
+	// differs from Asset while a newer upload is processed (or failed).
+	Playing *domain.Asset
 }
 
 // Status describes the title's current recording.
@@ -278,10 +281,13 @@ func (s *Service) Status(ctx context.Context, titleID string) (RecordingStatus, 
 	if rs.Job, err = s.repo.LatestJob(ctx, a.ID); err != nil {
 		return RecordingStatus{}, err
 	}
-	if a.State == domain.StateEncoded {
+	if a.State == domain.StateEncoded || a.State == domain.StateReady {
 		if rs.Renditions, err = s.repo.Renditions(ctx, a.ID); err != nil {
 			return RecordingStatus{}, err
 		}
+	}
+	if rs.Playing, err = s.repo.Playing(ctx, titleID); err != nil {
+		return RecordingStatus{}, err
 	}
 	// Only encoders requeue an expired lease: with none running, a job
 	// stays "running" for good.

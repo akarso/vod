@@ -42,7 +42,7 @@ type RecordingVM struct {
 	ChunkBytes int64  // tus chunk size
 
 	// Processing of the current recording (when Has).
-	Status      string // uploaded, queued, running, encoded, failed, cancelled
+	Status      string // uploaded, queued, running, encoded, ready, failed, cancelled
 	Pct         int
 	ETA         string // "1 h 10 min"; empty when unknown
 	Duration    string // "2:01:33"
@@ -54,6 +54,9 @@ type RecordingVM struct {
 	UploadOther bool // the file was refused: another one is needed
 	EncoderDown bool
 	ThumbURL    string
+	// PlayingSince: the upload date of the recording viewers watch, when
+	// it is not the current one.
+	PlayingSince string
 }
 
 // uploadSlack is room for the multipart envelope and the other fields of the upload form.

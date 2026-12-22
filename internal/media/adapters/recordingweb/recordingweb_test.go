@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -116,6 +117,10 @@ func TestStatus_JSONEncoderDown(t *testing.T) {
 
 func TestDescribe(t *testing.T) {
 	a := &domain.Asset{ID: asset, State: domain.StateUploaded}
+	encoded := &domain.Asset{ID: asset, State: domain.StateEncoded, DurationMS: 7_293_400}
+	ready := &domain.Asset{ID: asset, State: domain.StateReady, DurationMS: 7_293_400}
+	previous := &domain.Asset{ID: "55555555-5555-5555-5555-555555555555", State: domain.StateReady,
+		CreatedAt: time.Date(2026, 12, 20, 21, 30, 0, 0, time.UTC)}
 	for name, c := range map[string]struct {
 		rs   app.RecordingStatus
 		want recordingweb.View
@@ -136,20 +141,32 @@ func TestDescribe(t *testing.T) {
 			recordingweb.View{Status: "failed", Final: true, UploadOther: true, ErrorCode: domain.CodeHDR}},
 		"cancelled": {app.RecordingStatus{Asset: a, Job: &domain.Job{State: domain.JobCancelled, ErrorCode: domain.CodeCancelled}},
 			recordingweb.View{Status: "cancelled", Final: true, CanRetry: true}},
-		"encoded": {app.RecordingStatus{
-			Asset: &domain.Asset{ID: asset, State: domain.StateEncoded, DurationMS: 7_293_400},
-			Job:   &domain.Job{State: domain.JobSucceeded},
+		"ready": {app.RecordingStatus{
+			Asset: ready, Playing: ready,
+			Job: &domain.Job{State: domain.JobSucceeded},
 			Renditions: []domain.Rendition{{Name: "1080", Width: 1920, Height: 800}, {Name: "720", Width: 1280, Height: 534},
 				{Name: "480", Width: 854, Height: 356}, {Name: "360", Width: 640, Height: 266}},
-		}, recordingweb.View{Status: "encoded", Final: true, Duration: "2:01:33", Qualities: "1080p, 720p, 480p, 360p",
+		}, recordingweb.View{Status: "ready", Final: true, Duration: "2:01:33", Qualities: "1080p, 720p, 480p, 360p",
 			ThumbURL: "/admin/recordings/" + asset + "/thumb.jpg"}},
 		// a 320x180 source is not upscaled: the panel says what it got
-		"encoded, small source": {app.RecordingStatus{
-			Asset:      &domain.Asset{ID: asset, State: domain.StateEncoded, DurationMS: 60_000},
+		"ready, small source": {app.RecordingStatus{
+			Asset:      &domain.Asset{ID: asset, State: domain.StateReady, DurationMS: 60_000},
 			Job:        &domain.Job{State: domain.JobSucceeded},
 			Renditions: []domain.Rendition{{Name: "360", Width: 320, Height: 180}},
-		}, recordingweb.View{Status: "encoded", Final: true, Duration: "0:01:00", Qualities: "180p",
+		}, recordingweb.View{Status: "ready", Final: true, Duration: "0:01:00", Qualities: "180p",
 			ThumbURL: "/admin/recordings/" + asset + "/thumb.jpg"}},
+		// encoded and packaging: still processing
+		"encoded, packaging": {app.RecordingStatus{Asset: encoded, Job: &domain.Job{State: domain.JobRunning, Progress: 0.99}},
+			recordingweb.View{Status: "running", Pct: 99, CanCancel: true}},
+		"encoded, packaging failed": {app.RecordingStatus{Asset: encoded, Job: &domain.Job{State: domain.JobFailed, ErrorCode: domain.CodePackaging, ErrorDetail: "boom"}},
+			recordingweb.View{Status: "failed", Final: true, CanRetry: true, ErrorCode: domain.CodePackaging, ErrorDetail: "boom"}},
+		"encoded, packaging cancelled": {app.RecordingStatus{Asset: encoded, Job: &domain.Job{State: domain.JobCancelled, ErrorCode: domain.CodeCancelled}},
+			recordingweb.View{Status: "cancelled", Final: true, CanRetry: true}},
+		// a new upload in progress while viewers watch the previous one
+		"new one running, previous playing": {app.RecordingStatus{Asset: a, Job: &domain.Job{State: domain.JobRunning, Progress: 0.5}, Playing: previous},
+			recordingweb.View{Status: "running", Pct: 50, CanCancel: true, PlayingSince: "20.12.2026"}},
+		"new one failed, previous playing": {app.RecordingStatus{Asset: a, Job: &domain.Job{State: domain.JobFailed, ErrorCode: domain.CodeFFmpeg}, Playing: previous},
+			recordingweb.View{Status: "failed", Final: true, CanRetry: true, ErrorCode: domain.CodeFFmpeg, PlayingSince: "20.12.2026"}},
 	} {
 		if got := recordingweb.Describe(c.rs); got != c.want {
 			t.Errorf("%s:\n got %+v\nwant %+v", name, got, c.want)
