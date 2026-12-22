@@ -2,6 +2,7 @@ package adminweb_test
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +36,7 @@ import (
 )
 
 type env struct {
+	logs   *syncBuffer
 	h      http.Handler
 	media  string
 	engine *theme.Engine
@@ -71,7 +74,8 @@ func setupWith(t *testing.T, withImages bool) env {
 		}
 		store = s
 	}
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logs := &syncBuffer{}
+	log := slog.New(slog.NewTextHandler(logs, nil))
 	get := func() (*theme.Engine, error) { return engine, nil }
 	ed := app.NewEditor(postgres.NewAdminRepo(pool, bus, time.Now), store, engine.DefaultLocale(), engine.Locales(), time.Now)
 	so := identityweb.New(identityweb.Deps{BaseURL: "https://vod.example.pl"}).SameOrigin
@@ -89,7 +93,24 @@ func setupWith(t *testing.T, withImages bool) env {
 		NotFound: theme.NotFoundHandler(get, "VOD", log, false)}); err != nil {
 		t.Fatal(err)
 	}
-	return env{h: r, media: media, engine: engine, rend: rend}
+	return env{logs: logs, h: r, media: media, engine: engine, rend: rend}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 func (e env) req(t *testing.T, req *http.Request) *httptest.ResponseRecorder {
@@ -399,5 +420,48 @@ func TestImagesDisabledMessage(t *testing.T) {
 	body := e.get(t, "/admin/titles/"+id).Body.String()
 	if !strings.Contains(body, "VOD_MEDIA_DIR") || strings.Contains(body, `name="image"`) {
 		t.Fatalf("no media dir: page must explain and hide the upload form:\n%s", body)
+	}
+}
+
+// failingBody yields the start of a multipart upload, then a read error (a full temp
+// disk or a dropped connection looks the same to the handler).
+type failingBody struct {
+	r   io.Reader
+	err error
+}
+
+func (f *failingBody) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if err == io.EOF {
+		return n, f.err
+	}
+	return n, err
+}
+
+func TestUpload_ServerSideFailureIsLoggedNotBlamedOnTheEditor(t *testing.T) {
+	e := setup(t)
+	id := e.create(t, "wesele", "Wesele")
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("version", "1")
+	part, _ := mw.CreateFormFile("image", "a.png")
+	_, _ = part.Write(append(pngHead, make([]byte, 2<<20)...)) // over the in-memory part: spills to a temp file
+	req := httptest.NewRequest("POST", "/admin/titles/"+id+"/images", &failingBody{r: bytes.NewReader(buf.Bytes()), err: errors.New("no space left on device")})
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := e.req(t, req)
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "Wybierz plik") {
+		t.Fatalf("server-side failure: %d\n%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(e.logs.String(), "no space left on device") {
+		t.Fatalf("failure not logged:\n%s", e.logs.String())
+	}
+}
+
+func TestUpload_NoFileChosen(t *testing.T) {
+	e := setup(t)
+	id := e.create(t, "wesele", "Wesele")
+	rec := e.post(t, "/admin/titles/"+id+"/images", url.Values{"version": {"1"}})
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Wybierz plik zdjęcia") {
+		t.Fatalf("no file: %d", rec.Code)
 	}
 }

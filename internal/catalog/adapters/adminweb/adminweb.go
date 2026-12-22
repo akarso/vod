@@ -475,14 +475,21 @@ func (h handlers) addImage(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &tooBig):
 		h.actionResult(w, r, t, "image_added", app.ErrImageTooLarge)
 		return
-	case err != nil:
+	case errors.Is(err, http.ErrNotMultipart), errors.Is(err, http.ErrMissingBoundary):
 		h.actionResult(w, r, t, "image_added", errNoFile)
+		return
+	case err != nil: // temp disk full, connection dropped…: not the editor's mistake
+		h.fail(w, r, "upload", err)
 		return
 	}
 	defer func() { _ = r.MultipartForm.RemoveAll() }()
 	f, _, err := r.FormFile("image")
-	if err != nil {
+	switch {
+	case errors.Is(err, http.ErrMissingFile):
 		h.actionResult(w, r, t, "image_added", errNoFile)
+		return
+	case err != nil:
+		h.fail(w, r, "upload", err)
 		return
 	}
 	defer f.Close()
