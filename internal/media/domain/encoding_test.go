@@ -69,13 +69,21 @@ func TestParseProbe(t *testing.T) {
 		name string
 		want Probe
 	}{
-		{"wide", Probe{DurationMS: 2000, Width: 1920, Height: 800, FrameRate: "24/1", HasAudio: true}},
-		{"p720", Probe{DurationMS: 2000, Width: 1280, Height: 720, FrameRate: "25/1", HasAudio: true}},
-		{"noaudio", Probe{DurationMS: 2002, Width: 640, Height: 360, FrameRate: "30000/1001"}},
-		{"surround", Probe{DurationMS: 2000, Width: 640, Height: 360, FrameRate: "25/1", HasAudio: true}},
-		{"interlaced", Probe{DurationMS: 2000, Width: 720, Height: 576, FrameRate: "25/1", Interlaced: true}},
-		{"portrait", Probe{DurationMS: 2000, Width: 1080, Height: 1920, FrameRate: "30/1"}},
-		{"hdr", Probe{DurationMS: 2000, Width: 1920, Height: 800, FrameRate: "24/1", HasAudio: true, HDR: true}},
+		{"wide", Probe{DurationMS: 2000, VideoMS: 2000, Width: 1920, Height: 800, FrameRate: "24/1", HasAudio: true}},
+		{"p720", Probe{DurationMS: 2000, VideoMS: 2000, Width: 1280, Height: 720, FrameRate: "25/1", HasAudio: true}},
+		{"noaudio", Probe{DurationMS: 2002, VideoMS: 2002, Width: 640, Height: 360, FrameRate: "30000/1001"}},
+		{"surround", Probe{DurationMS: 2000, VideoMS: 2000, Width: 640, Height: 360, FrameRate: "25/1", HasAudio: true}},
+		{"interlaced", Probe{DurationMS: 2000, VideoMS: 2000, Width: 720, Height: 576, FrameRate: "25/1", Interlaced: true}},
+		{"portrait", Probe{DurationMS: 2000, VideoMS: 2000, Width: 1080, Height: 1920, FrameRate: "30/1"}},
+		{"hdr", Probe{DurationMS: 2000, VideoMS: 2000, Width: 1920, Height: 800, FrameRate: "24/1", HasAudio: true, HDR: true}},
+		// Non-square pixels: 1440 stored, 1920 shown.
+		{"anamorphic", Probe{DurationMS: 2000, VideoMS: 2000, Width: 1920, Height: 1080, SAR: "4:3", FrameRate: "25/1", HasAudio: true}},
+		// r_frame_rate that is a time base, not a rate: avg_frame_rate wins.
+		{"timebase_rate", Probe{DurationMS: 2002, VideoMS: 2002, Width: 640, Height: 360, FrameRate: "30000/1001"}},
+		// No usable rate at all: a PAL default rather than fps=0/0.
+		{"no_rate", Probe{DurationMS: 2002, VideoMS: 2002, Width: 640, Height: 360, FrameRate: "25/1"}},
+		// Audio runs past the picture: outputs are checked against the picture.
+		{"audio_tail", Probe{DurationMS: 2000, VideoMS: 500, Width: 1920, Height: 800, FrameRate: "24/1", HasAudio: true}},
 	} {
 		got, err := ParseProbe(readProbe(t, c.name))
 		if err != nil {
@@ -91,6 +99,23 @@ func TestParseProbe(t *testing.T) {
 		var rej *Rejection
 		if !errors.As(err, &rej) || rej.Code != code {
 			t.Errorf("%s: err = %v, want rejection %s", name, err, code)
+		}
+	}
+}
+
+func TestFrameRate(t *testing.T) {
+	for _, c := range []struct{ r, avg, want string }{
+		{"25/1", "25/1", "25/1"},
+		{"60000/1001", "60000/1001", "60000/1001"},
+		{"90000/1", "30000/1001", "30000/1001"},
+		{"0/0", "24/1", "24/1"},
+		{"0/0", "0/0", "25/1"},
+		{"", "", "25/1"},
+		{"120/1", "120/1", "60/1"},
+		{"abc", "1/0", "25/1"},
+	} {
+		if got := frameRate(c.r, c.avg); got != c.want {
+			t.Errorf("frameRate(%q, %q) = %q, want %q", c.r, c.avg, got, c.want)
 		}
 	}
 }
@@ -156,6 +181,12 @@ func TestEncodeArgs(t *testing.T) {
 		t.Errorf("scale: %s", joined)
 	}
 
+	in.Probe.SAR = "4:3"
+	if j := strings.Join(EncodeArgs(in), " "); !strings.Contains(j, "fps=24/1,scale=w=trunc(iw*sar/2)*2:h=ih,setsar=1,split=4") {
+		t.Errorf("anamorphic lacks square-pixel scale: %s", j)
+	}
+	in.Probe.SAR = ""
+
 	in.Probe.Interlaced = true
 	if j := strings.Join(EncodeArgs(in), " "); !strings.Contains(j, "bwdif=mode=send_frame") {
 		t.Errorf("interlaced lacks bwdif: %s", j)
@@ -170,7 +201,7 @@ func TestThumbArgs(t *testing.T) {
 	args := ThumbArgs("/s/in.mov", "/w/thumb.jpg", 734_200)
 	for _, want := range [][]string{
 		{"-ss", "73.420", "-i", "/s/in.mov"},
-		{"-vf", "thumbnail=n=120,scale=1280:-2,setsar=1", "-frames:v", "1", "-q:v", "3"},
+		{"-vf", "thumbnail=n=120,scale=w=trunc(iw*sar/2)*2:h=ih,scale=1280:-2,setsar=1", "-frames:v", "1", "-q:v", "3"},
 	} {
 		if !contains(args, want...) {
 			t.Errorf("args lack %v: %v", want, args)

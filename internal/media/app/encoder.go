@@ -227,6 +227,10 @@ func (e *Encoder) Step(ctx context.Context) (bool, error) {
 		return false, err
 	} else if n+f > 0 {
 		e.log.Warn("encoder.expired_leases", "requeued", n, "failed", f)
+		// The dead encoder's attempt directory holds disk space we need now.
+		if err := e.SweepWork(ctx); err != nil && ctx.Err() == nil {
+			e.log.Error("encoder.sweep_failed", "error", err)
+		}
 	}
 	c, err := e.js.Claim(ctx, e.c.Owner, e.c.Lease)
 	if err != nil || c == nil {
@@ -311,6 +315,18 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 		log.Error("encoder.failed", "error", err)
 		serr = e.js.Fail(final, c.Job.ID, c.Token, domain.CodeFFmpeg, err.Error())
 	default:
+		// Publish is not fenced by the lease: confirm it is still ours.
+		frac, eta := prog.get()
+		stop, rerr := e.js.Renew(final, c.Job.ID, c.Token, frac, eta, e.c.Lease)
+		if rerr != nil {
+			log.Warn("encoder.lease_unconfirmed", "error", rerr)
+			return
+		}
+		if stop {
+			log.Info("encoder.cancelled")
+			serr = e.js.Cancel(final, c.Job.ID, c.Token)
+			break
+		}
 		if perr := e.f.Publish(workDir, c.Asset.ID); perr != nil {
 			log.Error("encoder.publish_failed", "error", perr)
 			serr = e.js.Fail(final, c.Job.ID, c.Token, domain.CodeOutputCheck, perr.Error())
@@ -332,9 +348,17 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 	}
 }
 
+// fence is how long after the last confirmed renewal the encoder gives
+// the job up: early enough that it stops before another encoder may
+// claim the expired lease.
+func (e *Encoder) fence() time.Duration {
+	return e.c.Lease - max(2*e.c.Renew, e.c.Lease/4)
+}
+
 func (e *Encoder) renew(ctx context.Context, cancel context.CancelCauseFunc, c *Claimed, prog *progress, log *slog.Logger) {
 	t := time.NewTicker(e.c.Renew)
 	defer t.Stop()
+	confirmed := time.Now() // the claim itself
 	for {
 		select {
 		case <-ctx.Done():
@@ -342,18 +366,29 @@ func (e *Encoder) renew(ctx context.Context, cancel context.CancelCauseFunc, c *
 		case <-t.C:
 		}
 		frac, eta := prog.get()
-		stop, err := e.js.Renew(ctx, c.Job.ID, c.Token, frac, eta, e.c.Lease)
+		call, done := context.WithTimeout(ctx, e.c.Renew)
+		stop, err := e.js.Renew(call, c.Job.ID, c.Token, frac, eta, e.c.Lease)
+		done()
 		switch {
 		case errors.Is(err, ErrLeaseLost):
 			cancel(errLost)
 			return
 		case err != nil:
-			if ctx.Err() == nil {
-				log.Warn("encoder.renew_failed", "error", err) // the lease outlasts a few misses
+			if ctx.Err() != nil {
+				return
 			}
-		case stop:
-			cancel(errCancelRequested)
-			return
+			if time.Since(confirmed) >= e.fence() {
+				log.Error("encoder.renew_failed_giving_up", "error", err)
+				cancel(errLost)
+				return
+			}
+			log.Warn("encoder.renew_failed", "error", err) // the lease outlasts a few misses
+		default:
+			confirmed = time.Now()
+			if stop {
+				cancel(errCancelRequested)
+				return
+			}
 		}
 	}
 }
@@ -415,6 +450,10 @@ func (e *Encoder) encode(ctx context.Context, c *Claimed, prog *progress) (Encod
 func (e *Encoder) check(ctx context.Context, dir string, p domain.Probe, rungs []domain.Rung) ([]domain.Rendition, error) {
 	bad := func(f, why string) error { return &failure{domain.CodeOutputCheck, f + ": " + why} }
 	want := float64(p.Width) / float64(p.Height)
+	length := p.VideoMS // the picture's: audio may run on past it
+	if length == 0 {
+		length = p.DurationMS
+	}
 	var out []domain.Rendition
 	for _, r := range rungs {
 		f := domain.RungFile(r)
@@ -430,8 +469,8 @@ func (e *Encoder) check(ctx context.Context, dir string, p domain.Probe, rungs [
 			return nil, bad(f, fmt.Sprintf("%dx%d does not fit %dx%d", info.Width, info.Height, r.BoxW, r.BoxH))
 		case math.Abs(float64(info.Width)/float64(info.Height)-want)/want > 0.02:
 			return nil, bad(f, fmt.Sprintf("%dx%d has not the source's shape %dx%d", info.Width, info.Height, p.Width, p.Height))
-		case info.DurationMS < p.DurationMS-1000 || info.DurationMS > p.DurationMS+1000:
-			return nil, bad(f, fmt.Sprintf("lasts %d ms, the source %d ms", info.DurationMS, p.DurationMS))
+		case info.DurationMS < length-1000 || info.DurationMS > length+1000:
+			return nil, bad(f, fmt.Sprintf("lasts %d ms, the source's picture %d ms", info.DurationMS, length))
 		}
 		out = append(out, domain.Rendition{Name: r.Name, Width: info.Width, Height: info.Height, BitrateK: r.BitrateK})
 	}

@@ -174,7 +174,9 @@ func TestDeploy_EncoderService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{"ExecStart=/usr/local/bin/vod encoder", "Nice=19", "IOSchedulingClass=idle", "TimeoutStopSec=30"} {
+	for _, line := range []string{"ExecStart=/usr/local/bin/vod encoder", "Nice=19", "IOSchedulingClass=idle", "TimeoutStopSec=30",
+		// nice works inside one cgroup only: the unit's weight is what yields to vod
+		"CPUWeight=1", "IOWeight=1"} {
 		if !regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(line) + `$`).Match(b) {
 			t.Errorf("vod-encoder.service lacks %q", line)
 		}
@@ -190,13 +192,14 @@ func TestDeploy_EncoderService(t *testing.T) {
 				Target string `yaml:"target"`
 			} `yaml:"build"`
 			StopGrace string `yaml:"stop_grace_period"`
+			CPUShares int    `yaml:"cpu_shares"`
 		} `yaml:"services"`
 	}
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
 	enc, ok := doc.Services["encoder"]
-	if !ok || !slices.Equal(enc.Command, []string{"encoder"}) || enc.Build.Target != "encoder" || enc.StopGrace != "30s" {
-		t.Errorf("compose encoder = %+v, want command [encoder], build target encoder, stop_grace_period 30s", enc)
+	if !ok || !slices.Equal(enc.Command, []string{"encoder"}) || enc.Build.Target != "encoder" || enc.StopGrace != "30s" || enc.CPUShares != 2 {
+		t.Errorf("compose encoder = %+v, want command [encoder], build target encoder, stop_grace_period 30s, cpu_shares 2", enc)
 	}
 }

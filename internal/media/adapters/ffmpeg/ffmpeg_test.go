@@ -100,6 +100,45 @@ func TestTools_RunReportsProgressAndEnds(t *testing.T) {
 	}
 }
 
+// A PAL DV source stores 720x576 with pixels 16:15 wide: it is shown
+// 768x576 (4:3), and every output must come out 4:3 with square pixels.
+func TestTools_AnamorphicComesOutSquare(t *testing.T) {
+	tl := needFFmpeg(t)
+	src := filepath.Join(t.TempDir(), "dv.mp4")
+	if out, err := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc=size=720x576:rate=25", "-t", "2", "-vf", "setsar=16/15",
+		"-c:v", "libx264", "-preset", "ultrafast", src).CombinedOutput(); err != nil {
+		t.Fatalf("make source: %v\n%s", err, out)
+	}
+	ctx := context.Background()
+	p, err := tl.Probe(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Width != 768 || p.Height != 576 || p.SAR != "16:15" {
+		t.Fatalf("Probe = %+v, want 768x576 with SAR 16:15", p)
+	}
+	out := t.TempDir()
+	rungs := domain.Ladder(p.Width, p.Height)
+	args := domain.EncodeArgs(domain.EncodeInput{Src: src, OutDir: out, Preset: "veryfast", AudioLang: "pol", Probe: p, Rungs: rungs})
+	if tail, err := tl.Run(ctx, args, nil); err != nil {
+		t.Fatalf("Run: %v\n%s", err, tail)
+	}
+	for f, want := range map[string][2]int{"v480.mp4": {640, 480}, "v360.mp4": {480, 360}} {
+		info, err := tl.Output(ctx, filepath.Join(out, f))
+		if err != nil || info.Width != want[0] || info.Height != want[1] {
+			t.Errorf("%s = %+v, %v; want %dx%d", f, info, err, want[0], want[1])
+		}
+	}
+	thumb := filepath.Join(out, "thumb.jpg")
+	if tail, err := tl.Run(ctx, domain.ThumbArgs(src, thumb, p.DurationMS), nil); err != nil {
+		t.Fatalf("thumb: %v\n%s", err, tail)
+	}
+	if info, err := tl.Output(ctx, thumb); err != nil || info.Width != 1280 || info.Height != 960 {
+		t.Errorf("thumb = %+v, %v; want 1280x960", info, err)
+	}
+}
+
 func TestTools_RunFailureReturnsStderrTail(t *testing.T) {
 	tl := needFFmpeg(t)
 	tail, err := tl.Run(context.Background(), []string{"-hide_banner", "-i", "/nonexistent/x.mov", "/tmp/never.mp4"}, nil)

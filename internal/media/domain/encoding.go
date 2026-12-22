@@ -90,8 +90,10 @@ func (r *Rejection) Error() string {
 
 // Probe is what the pipeline needs to know about a source file.
 type Probe struct {
-	DurationMS    int64
-	Width, Height int    // as displayed, after rotation
+	DurationMS    int64  // the container's, the longest stream
+	VideoMS       int64  // the picture's own; DurationMS when unknown
+	Width, Height int    // as displayed, after pixel shape and rotation
+	SAR           string // pixel shape "N:M" when not square, else ""
 	FrameRate     string // ffprobe r_frame_rate, e.g. "30000/1001"
 	Interlaced    bool
 	HasAudio      bool
@@ -107,6 +109,9 @@ type ffprobeOut struct {
 		Width         int    `json:"width"`
 		Height        int    `json:"height"`
 		RFrameRate    string `json:"r_frame_rate"`
+		AvgFrameRate  string `json:"avg_frame_rate"`
+		SAR           string `json:"sample_aspect_ratio"`
+		Duration      string `json:"duration"`
 		FieldOrder    string `json:"field_order"`
 		ColorTransfer string `json:"color_transfer"`
 		Tags          struct {
@@ -136,7 +141,13 @@ func ParseProbe(data []byte) (Probe, error) {
 				continue
 			}
 			video = true
-			p.Width, p.Height, p.FrameRate = s.Width, s.Height, s.RFrameRate
+			p.Width, p.Height = s.Width, s.Height
+			p.FrameRate = frameRate(s.RFrameRate, s.AvgFrameRate)
+			if n, d, ok := ratio(s.SAR); ok && n != d {
+				p.SAR = s.SAR
+				p.Width = int(math.Round(float64(p.Width)*n/d/2)) * 2
+			}
+			p.VideoMS = millis(s.Duration)
 			switch s.FieldOrder {
 			case "tt", "bb", "tb", "bt":
 				p.Interlaced = true
@@ -159,13 +170,52 @@ func ParseProbe(data []byte) (Probe, error) {
 	if !video {
 		return Probe{}, &Rejection{Code: CodeNoVideo}
 	}
-	if d, err := strconv.ParseFloat(out.Format.Duration, 64); err == nil && d > 0 {
-		p.DurationMS = int64(math.Round(d * 1000))
+	p.DurationMS = millis(out.Format.Duration)
+	if p.VideoMS == 0 {
+		p.VideoMS = p.DurationMS
 	}
 	return p, nil
 }
 
+func millis(sec string) int64 {
+	if d, err := strconv.ParseFloat(sec, 64); err == nil && d > 0 {
+		return int64(math.Round(d * 1000))
+	}
+	return 0
+}
+
+// ratio parses ffprobe's "N/D" or "N:D" with both parts positive.
+func ratio(s string) (n, d float64, ok bool) {
+	a, b, found := strings.Cut(strings.Replace(s, ":", "/", 1), "/")
+	if !found {
+		return 0, 0, false
+	}
+	n, err1 := strconv.ParseFloat(a, 64)
+	d, err2 := strconv.ParseFloat(b, 64)
+	if err1 != nil || err2 != nil || n <= 0 || d <= 0 {
+		return 0, 0, false
+	}
+	return n, d, true
+}
+
 // Validate rejects sources the pipeline does not encode.
+// frameRate picks the rate fed to fps=. r_frame_rate is sometimes a time
+// base (90000/1) rather than a rate; anything above 60 is capped there,
+// and a source with no usable rate gets the PAL default.
+func frameRate(r, avg string) string {
+	rn, rd, rok := ratio(r)
+	an, ad, aok := ratio(avg)
+	switch {
+	case rok && rn/rd <= 60:
+		return r
+	case aok && an/ad <= 60:
+		return avg
+	case rok || aok:
+		return "60/1"
+	}
+	return "25/1"
+}
+
 func (p Probe) Validate() error {
 	if p.DurationMS < 1000 {
 		return &Rejection{Code: CodeEmpty}
@@ -251,6 +301,10 @@ func EncodeArgs(in EncodeInput) []string {
 	if in.Probe.Interlaced {
 		pre += ",bwdif=mode=send_frame"
 	}
+	if in.Probe.SAR != "" {
+		// Make the pixels square before the boxes are fitted.
+		pre += ",scale=w=trunc(iw*sar/2)*2:h=ih"
+	}
 	var g strings.Builder
 	fmt.Fprintf(&g, "[0:v]%s,setsar=1,split=%d", pre, len(in.Rungs))
 	for i := range in.Rungs {
@@ -283,7 +337,7 @@ func EncodeArgs(in EncodeInput) []string {
 func ThumbArgs(src, out string, durationMS int64) []string {
 	at := strconv.FormatFloat(float64(durationMS)/10000, 'f', 3, 64)
 	return []string{"-hide_banner", "-nostdin", "-y", "-ss", at, "-i", src,
-		"-vf", "thumbnail=n=120,scale=1280:-2,setsar=1", "-frames:v", "1", "-q:v", "3", out}
+		"-vf", "thumbnail=n=120,scale=w=trunc(iw*sar/2)*2:h=ih,scale=1280:-2,setsar=1", "-frames:v", "1", "-q:v", "3", out}
 }
 
 // PresetAllowed reports whether p is an accepted x264 preset.

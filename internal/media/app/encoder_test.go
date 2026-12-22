@@ -32,6 +32,7 @@ type fakeStore struct {
 	result    *app.EncodeResult
 	live      map[string]bool
 	renewed   chan float64
+	expired   int // RequeueExpired reports this many requeued
 }
 
 func (s *fakeStore) add(c call) { s.mu.Lock(); s.calls = append(s.calls, c); s.mu.Unlock() }
@@ -55,7 +56,7 @@ func (s *fakeStore) last() call {
 	return s.calls[len(s.calls)-1]
 }
 
-func (s *fakeStore) RequeueExpired(context.Context) (int, int, error) { return 0, 0, nil }
+func (s *fakeStore) RequeueExpired(context.Context) (int, int, error) { return s.expired, 0, nil }
 
 func (s *fakeStore) Claim(context.Context, string, time.Duration) (*app.Claimed, error) {
 	s.mu.Lock()
@@ -147,13 +148,13 @@ func (t *fakeTools) Output(_ context.Context, path string) (app.OutputInfo, erro
 			if h > r.BoxH {
 				w, h = r.BoxH*t.probe.Width/t.probe.Height, r.BoxH
 			}
-			return app.OutputInfo{Width: w, Height: h, DurationMS: t.probe.DurationMS}, nil
+			return app.OutputInfo{Width: w, Height: h, DurationMS: t.probe.VideoMS}, nil
 		}
 	}
 	return app.OutputInfo{}, errors.New("unexpected output " + path)
 }
 
-var wide = domain.Probe{DurationMS: 120_000, Width: 1920, Height: 800, FrameRate: "24/1", HasAudio: true}
+var wide = domain.Probe{DurationMS: 120_000, VideoMS: 120_000, Width: 1920, Height: 800, FrameRate: "24/1", HasAudio: true}
 
 type rig struct {
 	enc   *app.Encoder
@@ -163,7 +164,7 @@ type rig struct {
 	st    *files.Storage
 }
 
-func newRig(t *testing.T, p domain.Probe) *rig {
+func newRig(t *testing.T, p domain.Probe, opts ...func(*app.EncoderConfig)) *rig {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := files.NewStorage(dir)
@@ -176,10 +177,14 @@ func newRig(t *testing.T, p domain.Probe) *rig {
 		Token: token,
 	}}
 	tools := &fakeTools{probe: p}
-	enc := app.NewEncoder(store, tools, st, app.EncoderConfig{
+	cfg := app.EncoderConfig{
 		Owner: "test", Preset: "veryfast", AudioLang: "pol", Concurrency: 1,
 		Poll: 10 * time.Millisecond, Renew: 10 * time.Millisecond, Lease: time.Minute,
-	}, nil)
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	enc := app.NewEncoder(store, tools, st, cfg, nil)
 	return &rig{enc: enc, store: store, tools: tools, dir: dir, st: st}
 }
 
@@ -319,6 +324,83 @@ func TestEncoder_LostLeaseWritesNothing(t *testing.T) {
 		t.Fatalf("calls after lost lease = %v, want none", got)
 	}
 	r.workEmpty(t)
+}
+
+// An encoder cut off from the database must stop before its lease runs
+// out, or a second encoder takes the job and both write.
+func TestEncoder_RenewFailingUntilLeaseEndsWritesNothing(t *testing.T) {
+	r := newRig(t, wide, func(c *app.EncoderConfig) { c.Lease = 200 * time.Millisecond })
+	r.tools.run = blockingRun
+	r.store.renew = func() (bool, error) { return false, errors.New("connection refused") }
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	r.step(t, ctx)
+	if ctx.Err() != nil {
+		t.Fatal("encoder kept running past its lease")
+	}
+	if d := time.Since(start); d >= 200*time.Millisecond {
+		t.Fatalf("stopped after %v, at or past the 200 ms lease", d)
+	}
+	if got := r.store.ops(); len(got) != 0 {
+		t.Fatalf("calls = %v, want none", got)
+	}
+	r.workEmpty(t)
+}
+
+// The lease is checked once more before the output is published.
+func TestEncoder_LeaseLostAtFinishPublishesNothing(t *testing.T) {
+	r := newRig(t, wide, func(c *app.EncoderConfig) { c.Renew = time.Hour })
+	r.store.renew = func() (bool, error) { return false, app.ErrLeaseLost }
+	r.step(t, context.Background())
+	if got := r.store.ops(); len(got) != 0 {
+		t.Fatalf("calls = %v, want none", got)
+	}
+	if r.encoded() {
+		t.Fatal("published without a lease")
+	}
+	r.workEmpty(t)
+}
+
+func TestEncoder_CancelRequestedAtFinishCancels(t *testing.T) {
+	r := newRig(t, wide, func(c *app.EncoderConfig) { c.Renew = time.Hour })
+	r.store.renew = func() (bool, error) { return true, nil }
+	r.step(t, context.Background())
+	if got := r.store.ops(); len(got) != 1 || got[0] != "cancel" {
+		t.Fatalf("calls = %v", got)
+	}
+	if r.encoded() {
+		t.Fatal("cancelled job published output")
+	}
+}
+
+// Outputs are as long as the picture, not the container: audio may run on.
+func TestEncoder_AudioLongerThanPictureSucceeds(t *testing.T) {
+	p := wide
+	p.VideoMS = 60_000
+	r := newRig(t, p)
+	r.step(t, context.Background())
+	if c := r.store.last(); c.Op != "succeed" {
+		t.Fatalf("last call = %+v", c)
+	}
+}
+
+// A job requeued from a dead encoder leaves its attempt directory: it is
+// removed at once, not at the next hourly sweep.
+func TestEncoder_StepSweepsAfterRequeue(t *testing.T) {
+	r := newRig(t, wide)
+	r.store.claim = nil
+	r.store.expired = 1
+	dead, err := r.st.NewWork(jobID, "55555555-5555-5555-5555-555555555555")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.enc.Step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dead); !os.IsNotExist(err) {
+		t.Fatal("dead attempt kept after requeue")
+	}
 }
 
 func TestEncoder_ShutdownReleases(t *testing.T) {

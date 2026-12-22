@@ -106,6 +106,9 @@ services:
       VOD_STORAGE_DIR: /srv/vod/storage
       VOD_ENCODE_PRESET: ${VOD_ENCODE_PRESET:-medium}
     cpus: ${VOD_ENCODER_CPUS:-0}
+    # lowest CPU weight (default 1024): under full load the app gets the cores
+    # first; nice inside the container does not reach across containers
+    cpu_shares: 2
     # stops ffmpeg (up to 10 s) and puts its job back in the queue (up to 10 s)
     stop_grace_period: 30s
     volumes:

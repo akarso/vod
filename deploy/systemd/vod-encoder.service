@@ -8,9 +8,13 @@ User=vod
 Group=vod
 EnvironmentFile=/etc/vod/vod.env
 ExecStart=/usr/local/bin/vod encoder
-# ffmpeg runs at the lowest CPU and I/O priority (the encoder also sets this on ffmpeg itself).
+# Lowest CPU and I/O priority. Nice only orders processes inside one cgroup;
+# the weights are what make this unit yield to vod (serve) under full load.
+# IOSchedulingClass and IOWeight act only with the BFQ I/O scheduler.
 Nice=19
 IOSchedulingClass=idle
+CPUWeight=1
+IOWeight=1
 # Leave 1–2 cores to vod (serve): with 8 cores, for example
 #AllowedCPUs=2-7
 # Stops ffmpeg (up to 10 s) and puts its job back in the queue (up to 10 s).
