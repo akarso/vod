@@ -277,6 +277,56 @@ func TestJobs_RequeueExpiredThirdTimeFails(t *testing.T) {
 	}
 }
 
+// Every encoder requeues on every beat: two at once on the same expired
+// job count one interruption. The second waits for the row lock, then
+// re-checks its WHERE on the new row (queued, no lease) and skips it.
+func TestJobs_RequeueExpiredConcurrentCountsOnce(t *testing.T) {
+	r, js, pool := newJobs(t)
+	a := uploaded(t, r, pool, "wesele")
+	ctx := context.Background()
+	c := claim(t, js)
+	expire(t, pool, c.Job.ID)
+	hold, err := pool.Begin(ctx) // both requeues queue up behind this lock
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hold.Exec(ctx, `SELECT 1 FROM encoding_jobs WHERE id = $1 FOR UPDATE`, c.Job.ID); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	requeued := make([]int, 2)
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			requeued[i], _, errs[i] = js.RequeueExpired(ctx)
+		}()
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var waiting int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("requeues waiting on the lock = %d, want 2", waiting)
+		}
+	}
+	if err := hold.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	if errs[0] != nil || errs[1] != nil || requeued[0]+requeued[1] != 1 {
+		t.Fatalf("requeued %v, errors %v; want 1 in total", requeued, errs)
+	}
+	if got := jobsOf(t, pool, a.ID); len(got) != 1 || got[0].State != "queued" || got[0].Interruptions != 1 {
+		t.Fatalf("job = %+v, want queued with 1 interruption", got)
+	}
+}
+
 func TestJobs_SucceedMarksAssetEncoded(t *testing.T) {
 	r, js, pool := newJobs(t)
 	a := uploaded(t, r, pool, "wesele")

@@ -241,6 +241,8 @@ func (e *Encoder) SweepWork(ctx context.Context) error {
 // Step requeues expired jobs, then takes and processes one job. It
 // reports whether there was a job.
 func (e *Encoder) Step(ctx context.Context) (bool, error) {
+	// Also on every beat (housekeeping); here too on purpose, so a job
+	// freed by a dead encoder can be claimed in this same step.
 	if err := e.requeueExpired(ctx); err != nil {
 		return false, err
 	}
