@@ -3,10 +3,12 @@ package ffmpeg
 import (
 	"context"
 	"errors"
+	"image/jpeg"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -92,7 +94,7 @@ func TestTools_RunReportsProgressAndEnds(t *testing.T) {
 	if err != nil || info.Width != 640 || info.Height != 360 || info.DurationMS < 2900 || info.DurationMS > 3100 {
 		t.Fatalf("Output = %+v, %v", info, err)
 	}
-	if _, err := tl.Run(ctx, domain.ThumbArgs(src, filepath.Join(out, "thumb.jpg"), p.DurationMS), nil); err != nil {
+	if _, err := tl.Run(ctx, domain.ThumbArgs(src, filepath.Join(out, "thumb.jpg"), p), nil); err != nil {
 		t.Fatal(err)
 	}
 	if st, err := os.Stat(filepath.Join(out, "thumb.jpg")); err != nil || st.Size() == 0 {
@@ -131,11 +133,126 @@ func TestTools_AnamorphicComesOutSquare(t *testing.T) {
 		}
 	}
 	thumb := filepath.Join(out, "thumb.jpg")
-	if tail, err := tl.Run(ctx, domain.ThumbArgs(src, thumb, p.DurationMS), nil); err != nil {
+	if tail, err := tl.Run(ctx, domain.ThumbArgs(src, thumb, p), nil); err != nil {
 		t.Fatalf("thumb: %v\n%s", err, tail)
 	}
-	if info, err := tl.Output(ctx, thumb); err != nil || info.Width != 1280 || info.Height != 960 {
-		t.Errorf("thumb = %+v, %v; want 1280x960", info, err)
+	if w, h := jpegSize(t, thumb); w != 768 || h != 576 { // shown size, not upscaled
+		t.Errorf("thumb = %dx%d, want 768x576", w, h)
+	}
+}
+
+// make runs ffmpeg with args, writing dst in a temp dir.
+func makeClip(t *testing.T, name string, args ...string) string {
+	t.Helper()
+	dst := filepath.Join(t.TempDir(), name)
+	full := append([]string{"-hide_banner", "-loglevel", "error", "-y"}, append(args, dst)...)
+	if out, err := exec.Command("ffmpeg", full...).CombinedOutput(); err != nil {
+		t.Fatalf("make %s: %v\n%s", name, err, out)
+	}
+	return dst
+}
+
+// encode probes src and runs the ladder and the thumbnail into a new dir.
+func encode(t *testing.T, tl *Tools, src string) (domain.Probe, string) {
+	t.Helper()
+	ctx := context.Background()
+	p, err := tl.Probe(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	args := domain.EncodeArgs(domain.EncodeInput{Src: src, OutDir: out, Preset: "veryfast", AudioLang: "pol", Probe: p, Rungs: domain.Ladder(p.Width, p.Height)})
+	if tail, err := tl.Run(ctx, args, nil); err != nil {
+		t.Fatalf("Run: %v\n%s", err, tail)
+	}
+	if tail, err := tl.Run(ctx, domain.ThumbArgs(src, filepath.Join(out, "thumb.jpg"), p), nil); err != nil {
+		t.Fatalf("thumb: %v\n%s", err, tail)
+	}
+	return p, out
+}
+
+func TestTools_SmallSourceNotUpscaled(t *testing.T) {
+	tl := needFFmpeg(t)
+	src := smallClip(t)
+	_, out := encode(t, tl, src)
+	info, err := tl.Output(context.Background(), filepath.Join(out, "v360.mp4"))
+	if err != nil || info.Width != 320 || info.Height != 180 {
+		t.Errorf("v360 = %+v, %v; want 320x180 (the source)", info, err)
+	}
+	if w, h := jpegSize(t, filepath.Join(out, "thumb.jpg")); w != 320 || h != 180 {
+		t.Errorf("thumb = %dx%d, want 320x180", w, h)
+	}
+}
+
+func jpegSize(t *testing.T, path string) (int, int) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	c, err := jpeg.DecodeConfig(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Width, c.Height
+}
+
+// ffprobe reads local files only: no network, no data: or concat: inputs.
+func TestProbeArgs_LocalFilesOnly(t *testing.T) {
+	if !slices.Contains(probeArgs("/s/in.mov"), "-protocol_whitelist") || !strings.Contains(strings.Join(probeArgs("/s/in.mov"), " "), "-protocol_whitelist file ") {
+		t.Fatalf("probeArgs = %v", probeArgs("/s/in.mov"))
+	}
+}
+
+func smallClip(t *testing.T) string {
+	return makeClip(t, "small.mp4", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=25", "-t", "2", "-c:v", "libx264", "-preset", "ultrafast")
+}
+
+// Matroska: 2 s of picture, 5 s of sound. The rungs last 2 s.
+func TestTools_MKVAudioLongerThanPicture(t *testing.T) {
+	tl := needFFmpeg(t)
+	src := makeClip(t, "tail.mkv", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=25:duration=2",
+		"-f", "lavfi", "-i", "sine=duration=5", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "libopus")
+	p, out := encode(t, tl, src)
+	if p.VideoMS < 1900 || p.VideoMS > 2100 || p.DurationMS < 4900 {
+		t.Fatalf("Probe = %+v, want VideoMS ~2000, DurationMS ~5000", p)
+	}
+	info, err := tl.Output(context.Background(), filepath.Join(out, "v360.mp4"))
+	if err != nil || info.DurationMS < p.VideoMS-1000 || info.DurationMS > p.VideoMS+1000 {
+		t.Fatalf("v360 = %+v, %v; want ~%d ms", info, err, p.VideoMS)
+	}
+}
+
+// Deinterlacing before fps= keeps 25 frames a second (no doubled frames).
+func TestTools_InterlacedEncodes(t *testing.T) {
+	tl := needFFmpeg(t)
+	src := makeClip(t, "dv.mp4", "-f", "lavfi", "-i", "testsrc=size=720x576:rate=25", "-t", "2",
+		"-vf", "setfield=tff", "-flags", "+ilme+ildct", "-c:v", "libx264", "-x264opts", "tff=1", "-preset", "ultrafast")
+	p, out := encode(t, tl, src)
+	if !p.Interlaced || p.FrameRate != "25/1" {
+		t.Fatalf("Probe = %+v, want interlaced 25/1", p)
+	}
+	n, err := exec.Command("ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+		"-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", filepath.Join(out, "v480.mp4")).Output()
+	if err != nil || strings.TrimSpace(string(n)) != "50" {
+		t.Fatalf("v480 frames = %q, %v; want 50", n, err)
+	}
+}
+
+// A playlist pointing at local files is refused, whatever it is named.
+func TestTools_PlaylistRefused(t *testing.T) {
+	tl := needFFmpeg(t)
+	seg := makeClip(t, "seg.ts", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=25", "-t", "2", "-c:v", "libx264", "-preset", "ultrafast")
+	list := filepath.Join(filepath.Dir(seg), "list.m3u8")
+	body := "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg.ts\n#EXT-X-ENDLIST\n"
+	if err := os.WriteFile(list, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := tl.Probe(context.Background(), list)
+	var rej *domain.Rejection
+	if !errors.As(err, &rej) || rej.Code != domain.CodeUnreadable {
+		t.Fatalf("Probe(playlist) = %v, want unreadable", err)
 	}
 }
 

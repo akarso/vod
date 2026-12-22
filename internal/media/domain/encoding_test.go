@@ -12,10 +12,16 @@ package domain
 //	portrait:   $F -f lavfi -i testsrc=size=1920x1080:rate=30 -t 2 -c:v libx264 tmp.mp4 && $F -display_rotation 90 -i tmp.mp4 -c copy portrait.mp4
 //	audio_only: $F -f lavfi -i sine -t 2 -c:a aac audio_only.m4a
 //
+//	anamorphic: $F -f lavfi -i testsrc=size=1440x1080:rate=25 -f lavfi -i sine -t 2 -vf setsar=4/3 -c:v libx264 -c:a aac anamorphic.mp4
+//	mkv_audio_tail: $F -f lavfi -i testsrc=size=640x360:rate=25:duration=2 -f lavfi -i sine=duration=5 -c:v libx264 -c:a libopus tail.mkv
+//	cover_art:  $F -f lavfi -i sine=duration=3 -f lavfi -i testsrc=size=500x500:rate=1 -frames:v 1 -map 0 -map 1 -c:a aac -c:v mjpeg -disposition:v:0 attached_pic cover.m4a
+//
 // hdr.json is wide.json with color_transfer smpte2084; broken.json is the
-// first half of wide.json.
+// first half of wide.json. timebase_rate and no_rate are noaudio.json with
+// other frame rates; audio_tail is wide.json with a 0.5 s video stream.
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -94,12 +100,73 @@ func TestParseProbe(t *testing.T) {
 			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
 		}
 	}
-	for name, code := range map[string]string{"audio_only": CodeNoVideo, "broken": CodeUnreadable} {
+	// Matroska keeps a stream's length in tags.DURATION only.
+	if got, err := ParseProbe(readProbe(t, "mkv_audio_tail")); err != nil || got.VideoMS != 2000 || got.DurationMS != 5008 {
+		t.Errorf("mkv_audio_tail: got %+v, %v; want VideoMS 2000, DurationMS 5008", got, err)
+	}
+	for name, code := range map[string]string{"audio_only": CodeNoVideo, "cover_art": CodeNoVideo, "broken": CodeUnreadable} {
 		_, err := ParseProbe(readProbe(t, name))
 		var rej *Rejection
 		if !errors.As(err, &rej) || rej.Code != code {
 			t.Errorf("%s: err = %v, want rejection %s", name, err, code)
 		}
+	}
+}
+
+// edit changes a fixture's JSON before parsing it.
+func edit(t *testing.T, name string, change func(format, video map[string]any)) []byte {
+	t.Helper()
+	var d map[string]any
+	if err := json.Unmarshal(readProbe(t, name), &d); err != nil {
+		t.Fatal(err)
+	}
+	var video map[string]any
+	for _, s := range d["streams"].([]any) {
+		if m := s.(map[string]any); m["codec_type"] == "video" {
+			video = m
+			break
+		}
+	}
+	change(d["format"].(map[string]any), video)
+	b, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// Only containers on the upload list are opened: a playlist or an image
+// sequence that ffprobe would follow is refused.
+func TestParseProbe_UnknownFormatRefused(t *testing.T) {
+	for _, f := range []string{"hls", "concat", "image2", "lavfi", ""} {
+		_, err := ParseProbe(edit(t, "wide", func(format, _ map[string]any) { format["format_name"] = f }))
+		var rej *Rejection
+		if !errors.As(err, &rej) || rej.Code != CodeUnreadable {
+			t.Errorf("format %q: err = %v, want unreadable", f, err)
+		}
+	}
+	for _, f := range []string{"mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm", "mxf", "avi"} {
+		if _, err := ParseProbe(edit(t, "wide", func(format, _ map[string]any) { format["format_name"] = f })); err != nil {
+			t.Errorf("format %q refused: %v", f, err)
+		}
+	}
+}
+
+// Interlaced files often give the field rate as r_frame_rate; the frame
+// rate is avg_frame_rate then, or fps= doubles every frame.
+func TestParseProbe_InterlacedFieldRate(t *testing.T) {
+	got, err := ParseProbe(edit(t, "interlaced", func(_, v map[string]any) {
+		v["r_frame_rate"], v["avg_frame_rate"] = "50/1", "25/1"
+	}))
+	if err != nil || got.FrameRate != "25/1" {
+		t.Fatalf("got %+v, %v; want FrameRate 25/1", got, err)
+	}
+	// a progressive 50 fps source keeps its rate
+	got, err = ParseProbe(edit(t, "p720", func(_, v map[string]any) {
+		v["r_frame_rate"], v["avg_frame_rate"] = "50/1", "50/1"
+	}))
+	if err != nil || got.FrameRate != "50/1" {
+		t.Fatalf("got %+v, %v; want FrameRate 50/1", got, err)
 	}
 }
 
@@ -157,7 +224,7 @@ func TestEncodeArgs(t *testing.T) {
 	args := EncodeArgs(in)
 	joined := strings.Join(args, " ")
 	for _, want := range [][]string{
-		{"-i", "/s/in.mov"},
+		{"-protocol_whitelist", "file", "-i", "/s/in.mov"},
 		{"-b:v", "5000k", "-maxrate", "5350k", "-bufsize", "10000k"},
 		{"-b:v", "600k", "-maxrate", "642k", "-bufsize", "1200k"},
 		{"-force_key_frames", "expr:gte(t,n_forced*2)", "-sc_threshold", "0"},
@@ -177,18 +244,20 @@ func TestEncodeArgs(t *testing.T) {
 	if !strings.Contains(joined, "fps=24/1") || !strings.Contains(joined, "split=4") || strings.Contains(joined, "bwdif") {
 		t.Errorf("filter: %s", joined)
 	}
-	if !strings.Contains(joined, "scale=w=1920:h=1080:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1") {
+	// never larger than the source: min() keeps a small source's size
+	if !strings.Contains(joined, `scale=w=min(1920\,iw):h=min(1080\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1`) {
 		t.Errorf("scale: %s", joined)
 	}
 
 	in.Probe.SAR = "4:3"
-	if j := strings.Join(EncodeArgs(in), " "); !strings.Contains(j, "fps=24/1,scale=w=trunc(iw*sar/2)*2:h=ih,setsar=1,split=4") {
+	if j := strings.Join(EncodeArgs(in), " "); !strings.Contains(j, "[0:v]scale=w=trunc(iw*sar/2)*2:h=ih,fps=24/1,setsar=1,split=4") {
 		t.Errorf("anamorphic lacks square-pixel scale: %s", j)
 	}
 	in.Probe.SAR = ""
 
+	// deinterlace first: fps= on still-interlaced frames mixes fields
 	in.Probe.Interlaced = true
-	if j := strings.Join(EncodeArgs(in), " "); !strings.Contains(j, "bwdif=mode=send_frame") {
+	if j := strings.Join(EncodeArgs(in), " "); !strings.Contains(j, "[0:v]bwdif=mode=send_frame,fps=24/1,setsar=1") {
 		t.Errorf("interlaced lacks bwdif: %s", j)
 	}
 	in.Probe.HasAudio = false
@@ -198,10 +267,12 @@ func TestEncodeArgs(t *testing.T) {
 }
 
 func TestThumbArgs(t *testing.T) {
-	args := ThumbArgs("/s/in.mov", "/w/thumb.jpg", 734_200)
+	p := Probe{DurationMS: 734_200, VideoMS: 734_200, Width: 1920, Height: 800, FrameRate: "24/1"}
+	args := ThumbArgs("/s/in.mov", "/w/thumb.jpg", p)
+	fit := `scale=w=trunc(iw*sar/2)*2:h=ih,scale=w=min(1280\,iw):h=min(720\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1`
 	for _, want := range [][]string{
-		{"-ss", "73.420", "-i", "/s/in.mov"},
-		{"-vf", "thumbnail=n=120,scale=w=trunc(iw*sar/2)*2:h=ih,scale=1280:-2,setsar=1", "-frames:v", "1", "-q:v", "3"},
+		{"-ss", "73.420", "-protocol_whitelist", "file", "-i", "/s/in.mov"},
+		{"-vf", "thumbnail=n=120," + fit, "-frames:v", "1", "-q:v", "3"},
 	} {
 		if !contains(args, want...) {
 			t.Errorf("args lack %v: %v", want, args)
@@ -209,6 +280,10 @@ func TestThumbArgs(t *testing.T) {
 	}
 	if args[len(args)-1] != "/w/thumb.jpg" {
 		t.Errorf("last arg = %q", args[len(args)-1])
+	}
+	p.Interlaced = true
+	if j := strings.Join(ThumbArgs("/s/in.mov", "/w/thumb.jpg", p), " "); !strings.Contains(j, "-vf bwdif=mode=send_frame,thumbnail=n=120,") {
+		t.Errorf("interlaced thumbnail not deinterlaced: %s", j)
 	}
 }
 

@@ -65,9 +65,13 @@ func (t *Tools) Version(ctx context.Context) string {
 	return line
 }
 
+func probeArgs(path string) []string {
+	return []string{"-protocol_whitelist", "file", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", path}
+}
+
 func (t *Tools) probe(ctx context.Context, path string) (domain.Probe, error) {
 	var stderr tail
-	cmd := exec.CommandContext(ctx, t.ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", path)
+	cmd := exec.CommandContext(ctx, t.ffprobe, probeArgs(path)...)
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if ctx.Err() != nil {

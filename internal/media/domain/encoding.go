@@ -102,7 +102,8 @@ type Probe struct {
 
 type ffprobeOut struct {
 	Format struct {
-		Duration string `json:"duration"`
+		Duration   string `json:"duration"`
+		FormatName string `json:"format_name"`
 	} `json:"format"`
 	Streams []struct {
 		CodecType     string `json:"codec_type"`
@@ -114,13 +115,26 @@ type ffprobeOut struct {
 		Duration      string `json:"duration"`
 		FieldOrder    string `json:"field_order"`
 		ColorTransfer string `json:"color_transfer"`
-		Tags          struct {
-			Rotate string `json:"rotate"`
+		Disposition   struct {
+			AttachedPic int `json:"attached_pic"`
+		} `json:"disposition"`
+		Tags struct {
+			Rotate   string `json:"rotate"`
+			Duration string `json:"DURATION"` // Matroska's per-stream length
 		} `json:"tags"`
 		SideData []struct {
 			Rotation *int `json:"rotation"`
 		} `json:"side_data_list"`
 	} `json:"streams"`
+}
+
+// formats are ffprobe's format_name of the containers on the upload list.
+// Anything else (a playlist, an image sequence) is not opened.
+var formats = map[string]bool{
+	"mov,mp4,m4a,3gp,3g2,mj2": true, // mp4, mov, m4v
+	"matroska,webm":           true,
+	"mxf":                     true,
+	"avi":                     true,
 }
 
 // ParseProbe reads the JSON of
@@ -130,6 +144,9 @@ func ParseProbe(data []byte) (Probe, error) {
 	if err := json.Unmarshal(data, &out); err != nil {
 		return Probe{}, &Rejection{Code: CodeUnreadable}
 	}
+	if !formats[out.Format.FormatName] {
+		return Probe{}, &Rejection{Code: CodeUnreadable, Detail: "format " + out.Format.FormatName}
+	}
 	var p Probe
 	video := false
 	for _, s := range out.Streams {
@@ -137,20 +154,29 @@ func ParseProbe(data []byte) (Probe, error) {
 		case "audio":
 			p.HasAudio = true
 		case "video":
-			if video {
+			if video || s.Disposition.AttachedPic == 1 { // cover art is not the picture
 				continue
 			}
 			video = true
 			p.Width, p.Height = s.Width, s.Height
-			p.FrameRate = frameRate(s.RFrameRate, s.AvgFrameRate)
 			if n, d, ok := ratio(s.SAR); ok && n != d {
 				p.SAR = s.SAR
 				p.Width = int(math.Round(float64(p.Width)*n/d/2)) * 2
 			}
 			p.VideoMS = millis(s.Duration)
+			if p.VideoMS == 0 {
+				p.VideoMS = clockMillis(s.Tags.Duration)
+			}
 			switch s.FieldOrder {
 			case "tt", "bb", "tb", "bt":
 				p.Interlaced = true
+			}
+			p.FrameRate = frameRate(s.RFrameRate, s.AvgFrameRate)
+			if rn, rd, ok := ratio(s.RFrameRate); ok && p.Interlaced {
+				// r_frame_rate may be the field rate: twice avg_frame_rate
+				if an, ad, ok := ratio(s.AvgFrameRate); ok && math.Abs(rn/rd-2*an/ad) < 0.01 {
+					p.FrameRate = s.AvgFrameRate
+				}
 			}
 			switch s.ColorTransfer {
 			case "smpte2084", "arib-std-b67":
@@ -184,6 +210,21 @@ func millis(sec string) int64 {
 	return 0
 }
 
+// clockMillis parses Matroska's "HH:MM:SS.nnnnnnnnn".
+func clockMillis(c string) int64 {
+	parts := strings.Split(c, ":")
+	if len(parts) != 3 {
+		return 0
+	}
+	h, err1 := strconv.Atoi(parts[0])
+	m, err2 := strconv.Atoi(parts[1])
+	sec, err3 := strconv.ParseFloat(parts[2], 64)
+	if err1 != nil || err2 != nil || err3 != nil || h < 0 || m < 0 || sec < 0 {
+		return 0
+	}
+	return int64(h)*3_600_000 + int64(m)*60_000 + int64(math.Round(sec*1000))
+}
+
 // ratio parses ffprobe's "N/D" or "N:D" with both parts positive.
 func ratio(s string) (n, d float64, ok bool) {
 	a, b, found := strings.Cut(strings.Replace(s, ":", "/", 1), "/")
@@ -198,7 +239,6 @@ func ratio(s string) (n, d float64, ok bool) {
 	return n, d, true
 }
 
-// Validate rejects sources the pipeline does not encode.
 // frameRate picks the rate fed to fps=. r_frame_rate is sometimes a time
 // base (90000/1) rather than a rate; anything above 60 is capped there,
 // and a source with no usable rate gets the PAL default.
@@ -216,6 +256,7 @@ func frameRate(r, avg string) string {
 	return "25/1"
 }
 
+// Validate rejects sources the pipeline does not encode.
 func (p Probe) Validate() error {
 	if p.DurationMS < 1000 {
 		return &Rejection{Code: CodeEmpty}
@@ -297,23 +338,15 @@ const (
 // EncodeArgs are ffmpeg's arguments (without the program name) for all
 // rungs and the audio track in one pass. Progress goes to stdout.
 func EncodeArgs(in EncodeInput) []string {
-	pre := "fps=" + in.Probe.FrameRate
-	if in.Probe.Interlaced {
-		pre += ",bwdif=mode=send_frame"
-	}
-	if in.Probe.SAR != "" {
-		// Make the pixels square before the boxes are fitted.
-		pre += ",scale=w=trunc(iw*sar/2)*2:h=ih"
-	}
 	var g strings.Builder
-	fmt.Fprintf(&g, "[0:v]%s,setsar=1,split=%d", pre, len(in.Rungs))
+	fmt.Fprintf(&g, "[0:v]%sfps=%s,setsar=1,split=%d", prepare(in.Probe), in.Probe.FrameRate, len(in.Rungs))
 	for i := range in.Rungs {
 		fmt.Fprintf(&g, "[s%d]", i)
 	}
 	for i, r := range in.Rungs {
-		fmt.Fprintf(&g, ";[s%d]scale=w=%d:h=%d:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[v%d]", i, r.BoxW, r.BoxH, i)
+		fmt.Fprintf(&g, ";[s%d]%s,setsar=1[v%d]", i, fit(r.BoxW, r.BoxH), i)
 	}
-	args := []string{"-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats", "-i", in.Src, "-filter_complex", g.String()}
+	args := []string{"-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats", "-protocol_whitelist", "file", "-i", in.Src, "-filter_complex", g.String()}
 	for i, r := range in.Rungs {
 		args = append(args,
 			"-map", fmt.Sprintf("[v%d]", i),
@@ -332,12 +365,35 @@ func EncodeArgs(in EncodeInput) []string {
 	return args
 }
 
+// prepare deinterlaces and makes the pixels square, before any frame rate
+// change or fitting; it ends with a comma when not empty.
+func prepare(p Probe) string {
+	var f string
+	if p.Interlaced {
+		f += "bwdif=mode=send_frame,"
+	}
+	if p.SAR != "" {
+		f += "scale=w=trunc(iw*sar/2)*2:h=ih,"
+	}
+	return f
+}
+
+// fit scales into a w×h box, never larger than the source. The comma in
+// min() is escaped for the filter graph.
+func fit(w, h int) string {
+	return fmt.Sprintf(`scale=w=min(%d\,iw):h=min(%d\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2`, w, h)
+}
+
 // ThumbArgs are ffmpeg's arguments for one representative frame taken
 // from 10% into the recording.
-func ThumbArgs(src, out string, durationMS int64) []string {
-	at := strconv.FormatFloat(float64(durationMS)/10000, 'f', 3, 64)
-	return []string{"-hide_banner", "-nostdin", "-y", "-ss", at, "-i", src,
-		"-vf", "thumbnail=n=120,scale=w=trunc(iw*sar/2)*2:h=ih,scale=1280:-2,setsar=1", "-frames:v", "1", "-q:v", "3", out}
+func ThumbArgs(src, out string, p Probe) []string {
+	at := strconv.FormatFloat(float64(p.DurationMS)/10000, 'f', 3, 64)
+	vf := "thumbnail=n=120,scale=w=trunc(iw*sar/2)*2:h=ih," + fit(1280, 720) + ",setsar=1"
+	if p.Interlaced {
+		vf = "bwdif=mode=send_frame," + vf
+	}
+	return []string{"-hide_banner", "-nostdin", "-y", "-ss", at, "-protocol_whitelist", "file", "-i", src,
+		"-vf", vf, "-frames:v", "1", "-q:v", "3", out}
 }
 
 // PresetAllowed reports whether p is an accepted x264 preset.

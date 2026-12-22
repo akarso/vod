@@ -433,7 +433,7 @@ func (e *Encoder) encode(ctx context.Context, c *Claimed, prog *progress) (Encod
 		}
 		return EncodeResult{}, dir, &failure{domain.CodeFFmpeg, tail}
 	}
-	if tail, err := e.t.Run(ctx, domain.ThumbArgs(src, filepath.Join(dir, domain.ThumbFile), p.DurationMS), nil); err != nil {
+	if tail, err := e.t.Run(ctx, domain.ThumbArgs(src, filepath.Join(dir, domain.ThumbFile), p), nil); err != nil {
 		if ctx.Err() != nil {
 			return EncodeResult{}, dir, ctx.Err()
 		}
