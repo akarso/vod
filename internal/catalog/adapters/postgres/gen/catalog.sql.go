@@ -509,10 +509,10 @@ func (q *Queries) UpsertContributor(ctx context.Context, arg UpsertContributorPa
 }
 
 const upsertTitle = `-- name: UpsertTitle :one
-INSERT INTO titles (id, slug, kind, year, duration_min, published)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO titles (id, slug, kind, year, duration_min, published, first_published_at)
+VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6::boolean THEN now() END)
 ON CONFLICT (slug) DO UPDATE SET kind = EXCLUDED.kind, year = EXCLUDED.year,
-  duration_min = EXCLUDED.duration_min, published = EXCLUDED.published, updated_at = now()
+  duration_min = EXCLUDED.duration_min, version = titles.version + 1, updated_at = now()
 RETURNING id
 `
 
@@ -525,6 +525,8 @@ type UpsertTitleParams struct {
 	Published   bool
 }
 
+// A new title takes published from the file; an existing one keeps its own
+// (the admin panel owns publication), and its version is bumped.
 func (q *Queries) UpsertTitle(ctx context.Context, arg UpsertTitleParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, upsertTitle,
 		arg.ID,

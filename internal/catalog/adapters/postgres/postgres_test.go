@@ -5,11 +5,15 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/akarso/vod/internal/catalog/adapters/postgres"
 	"github.com/akarso/vod/internal/catalog/adapters/seed"
 	"github.com/akarso/vod/internal/catalog/domain"
 	"github.com/akarso/vod/internal/platform/db/testdb"
+	"github.com/akarso/vod/internal/platform/eventbus"
 )
 
 const doc = `
@@ -122,10 +126,52 @@ func TestImportIsIdempotentAndReplacesChildren(t *testing.T) {
 	if len(w.Images) != 1 || w.Images[0] != "b.jpg" {
 		t.Fatalf("images not replaced: %v", w.Images)
 	}
-	if _, err := repo.GetPublished(ctx, "lalka"); !errors.Is(err, domain.ErrNotFound) {
-		t.Fatalf("unpublished title still visible: %v", err)
+	// publication of an existing title belongs to the admin panel, not the file
+	if _, err := repo.GetPublished(ctx, "lalka"); err != nil {
+		t.Fatalf("re-import with published: false unpublished an existing title: %v", err)
 	}
 }
+
+func TestImport_KeepsPublishedOfExistingTitle(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	if err := postgres.Import(ctx, pool, parse(t, doc)); err != nil {
+		t.Fatal(err)
+	}
+	admin := postgres.NewAdminRepo(pool, nopPublisher{}, time.Now)
+	list, err := admin.ListAll(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w domain.AdminTitle
+	for _, x := range list {
+		if x.Slug == "wesele" {
+			w = x
+		}
+		if x.Slug == "szkic" && (x.Published || x.FirstPublishedAt != nil) {
+			t.Fatalf("draft from file: %+v", x)
+		}
+	}
+	if !w.Published || w.FirstPublishedAt == nil {
+		t.Fatalf("new published title from file: %+v", w)
+	}
+	if err := admin.SetPublished(ctx, w.ID, w.Version, false, "u"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := admin.Get(ctx, w.ID)
+	if err := postgres.Import(ctx, pool, parse(t, doc)); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := admin.Get(ctx, w.ID)
+	if after.Published || after.Version <= before.Version {
+		t.Fatalf("after re-import: published=%v version %d -> %d", after.Published, before.Version, after.Version)
+	}
+}
+
+// nopPublisher accepts every event without storing it.
+type nopPublisher struct{}
+
+func (nopPublisher) Publish(context.Context, pgx.Tx, eventbus.Event) error { return nil }
 
 func TestImportIsAtomic(t *testing.T) {
 	ctx := context.Background()
