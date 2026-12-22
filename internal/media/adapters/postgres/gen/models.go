@@ -21,6 +21,18 @@ type Asset struct {
 	UploadID     string
 	UploadedBy   pgtype.UUID
 	CreatedAt    time.Time
+	DurationMs   pgtype.Int8
+	Width        pgtype.Int4
+	Height       pgtype.Int4
+	HasAudio     pgtype.Bool
+}
+
+type AssetRendition struct {
+	AssetID     uuid.UUID
+	Name        string
+	Width       int32
+	Height      int32
+	BitrateKbps int32
 }
 
 type Collection struct {
@@ -52,6 +64,30 @@ type DomainEvent struct {
 	Type       string
 	Payload    []byte
 	OccurredAt time.Time
+}
+
+type EncoderInstance struct {
+	Owner  string
+	SeenAt time.Time
+}
+
+type EncodingJob struct {
+	ID              uuid.UUID
+	AssetID         uuid.UUID
+	State           string
+	Progress        float32
+	EtaSeconds      pgtype.Int4
+	ErrorCode       pgtype.Text
+	ErrorDetail     pgtype.Text
+	CancelRequested bool
+	LeaseOwner      pgtype.Text
+	LeaseToken      pgtype.UUID
+	LeaseUntil      pgtype.Timestamptz
+	Interruptions   int32
+	CreatedBy       pgtype.UUID
+	CreatedAt       time.Time
+	StartedAt       pgtype.Timestamptz
+	FinishedAt      pgtype.Timestamptz
 }
 
 type LinkRequest struct {

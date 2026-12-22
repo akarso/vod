@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -35,6 +36,16 @@ type Job struct {
 	CreatedAt       time.Time
 	StartedAt       time.Time
 	FinishedAt      time.Time
+}
+
+// ErrJobState: the job is not in a state that allows the action.
+var ErrJobState = errors.New("media: job state does not allow this")
+
+// Rendition is one encoded rung of an asset.
+type Rendition struct {
+	Name          string
+	Width, Height int
+	BitrateK      int
 }
 
 // Active reports whether the job still waits or runs.

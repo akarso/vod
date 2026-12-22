@@ -23,6 +23,32 @@ type fakeRepo struct {
 	insertErr  error
 	superseded []domain.Asset
 	known      map[string]bool
+
+	jobs       map[string]*domain.Job // latest job per asset
+	seen       time.Time
+	renditions []domain.Rendition
+	cancelled  []string
+	retried    []string
+}
+
+func (r *fakeRepo) LatestJob(_ context.Context, assetID string) (*domain.Job, error) {
+	return r.jobs[assetID], nil
+}
+
+func (r *fakeRepo) RequestCancel(_ context.Context, assetID string) error {
+	r.cancelled = append(r.cancelled, assetID)
+	return nil
+}
+
+func (r *fakeRepo) Retry(_ context.Context, assetID, _ string) error {
+	r.retried = append(r.retried, assetID)
+	return nil
+}
+
+func (r *fakeRepo) EncoderSeen(context.Context) (time.Time, error) { return r.seen, nil }
+
+func (r *fakeRepo) Renditions(context.Context, string) ([]domain.Rendition, error) {
+	return r.renditions, nil
 }
 
 func (r *fakeRepo) Insert(_ context.Context, a domain.Asset) (bool, []domain.Asset, error) {

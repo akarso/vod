@@ -26,6 +26,19 @@ type Repository interface {
 	KnownKeys(ctx context.Context, keys []string) (map[string]bool, error)
 	// SavedSize is the size of the asset stored from upload uploadID, if any.
 	SavedSize(ctx context.Context, uploadID string) (size int64, ok bool, err error)
+
+	// LatestJob is the asset's newest encoding job, or nil.
+	LatestJob(ctx context.Context, assetID string) (*domain.Job, error)
+	// RequestCancel cancels a queued job at once and asks the encoder to
+	// stop a running one. Without an active job it does nothing.
+	RequestCancel(ctx context.Context, assetID string) error
+	// Retry queues a new job when the latest one failed or was cancelled
+	// and the asset is not encoded; otherwise domain.ErrJobState.
+	Retry(ctx context.Context, assetID, by string) error
+	// EncoderSeen is the last heartbeat of any encoder (zero: never).
+	EncoderSeen(ctx context.Context) (time.Time, error)
+	// Renditions are the asset's encoded rungs, largest first.
+	Renditions(ctx context.Context, assetID string) ([]domain.Rendition, error)
 }
 
 // StoredFile is one file in Storage.

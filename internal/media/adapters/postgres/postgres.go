@@ -75,6 +75,9 @@ func (r *Repo) Insert(ctx context.Context, a domain.Asset) (bool, []domain.Asset
 		if err != nil {
 			return err
 		}
+		if err := r.enqueue(ctx, tx, id, title, by, old); err != nil {
+			return err
+		}
 		payload, err := json.Marshal(map[string]any{
 			"asset_id": a.ID, "title_id": a.TitleID, "size_bytes": a.SizeBytes, "by_user_id": a.UploadedBy,
 		})
@@ -140,6 +143,9 @@ func toDomain(a gen.Asset) domain.Asset {
 	if a.UploadedBy.Valid {
 		out.UploadedBy = uuid.UUID(a.UploadedBy.Bytes).String()
 	}
+	out.DurationMS = a.DurationMs.Int64
+	out.Width, out.Height = int(a.Width.Int32), int(a.Height.Int32)
+	out.HasAudio = a.HasAudio.Bool
 	return out
 }
 
