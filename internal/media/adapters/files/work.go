@@ -1,0 +1,157 @@
+package files
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"path"
+	"path/filepath"
+
+	"github.com/google/uuid"
+)
+
+const (
+	// WorkDir holds encoding attempts in progress: work/<job_id>-<token>.
+	WorkDir = "work"
+	// EncodedDir holds finished encodings: encoded/<asset_id>.
+	EncodedDir = "encoded"
+)
+
+func validID(s string) bool {
+	u, err := uuid.Parse(s)
+	return err == nil && u.String() == s
+}
+
+func workName(jobID, token string) (string, error) {
+	if !validID(jobID) || !validID(token) {
+		return "", fmt.Errorf("storage: refused work id %q-%q", jobID, token)
+	}
+	return path.Join(WorkDir, jobID+"-"+token), nil
+}
+
+func encodedName(assetID string) (string, error) {
+	if !validID(assetID) {
+		return "", fmt.Errorf("storage: refused asset id %q", assetID)
+	}
+	return path.Join(EncodedDir, assetID), nil
+}
+
+func (s *Storage) abs(name string) string { return filepath.Join(s.dir, filepath.FromSlash(name)) }
+
+// OriginalPath is the absolute path of an original.
+func (s *Storage) OriginalPath(key string) (string, error) {
+	if err := checkKey(key); err != nil {
+		return "", err
+	}
+	return s.abs(key), nil
+}
+
+// NewWork creates the empty directory of one encoding attempt.
+func (s *Storage) NewWork(jobID, token string) (string, error) {
+	name, err := workName(jobID, token)
+	if err != nil {
+		return "", err
+	}
+	if err := s.root.RemoveAll(name); err != nil {
+		return "", fmt.Errorf("storage: %w", err)
+	}
+	if err := s.root.Mkdir(name, 0o750); err != nil {
+		return "", fmt.Errorf("storage: %w", err)
+	}
+	return s.abs(name), nil
+}
+
+// Publish renames a finished attempt to encoded/<assetID>, replacing an
+// earlier encoding of the same asset.
+func (s *Storage) Publish(workDir, assetID string) error {
+	rel, err := filepath.Rel(s.dir, workDir)
+	if err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	rel = filepath.ToSlash(rel)
+	if !fs.ValidPath(rel) || path.Dir(rel) != WorkDir {
+		return fmt.Errorf("storage: refused work dir %q", workDir)
+	}
+	dst, err := encodedName(assetID)
+	if err != nil {
+		return err
+	}
+	if err := s.root.RemoveAll(dst); err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	if err := s.root.Rename(rel, dst); err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	return nil
+}
+
+// RemoveWork deletes one attempt's directory.
+func (s *Storage) RemoveWork(jobID, token string) error {
+	name, err := workName(jobID, token)
+	if err != nil {
+		return err
+	}
+	if err := s.root.RemoveAll(name); err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	return nil
+}
+
+// WorkTokens are the lease tokens of the attempts in work/.
+func (s *Storage) WorkTokens() ([]string, error) {
+	f, err := s.root.Open(WorkDir)
+	if err != nil {
+		return nil, fmt.Errorf("storage: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, fmt.Errorf("storage: %w", err)
+	}
+	var out []string
+	for _, e := range entries {
+		if n := e.Name(); len(n) == 73 && n[36] == '-' && validID(n[:36]) && validID(n[37:]) {
+			out = append(out, n[37:])
+		}
+	}
+	return out, nil
+}
+
+// RemoveWorkToken deletes the attempt directories with token.
+func (s *Storage) RemoveWorkToken(token string) error {
+	if !validID(token) {
+		return fmt.Errorf("storage: refused token %q", token)
+	}
+	f, err := s.root.Open(WorkDir)
+	if err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	entries, err := f.ReadDir(-1)
+	_ = f.Close()
+	if err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	for _, e := range entries {
+		if n := e.Name(); len(n) == 73 && n[37:] == token {
+			if err := s.root.RemoveAll(path.Join(WorkDir, n)); err != nil {
+				return fmt.Errorf("storage: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// DeleteEncoded removes an asset's encoding; a missing one is not an error.
+func (s *Storage) DeleteEncoded(assetID string) error {
+	name, err := encodedName(assetID)
+	if err != nil {
+		return err
+	}
+	if err := s.root.RemoveAll(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("storage: %w", err)
+	}
+	return nil
+}
+
+// Free is the space an unprivileged user may still write in the storage dir.
+func (s *Storage) Free() (int64, error) { return FreeBytes(s.dir) }

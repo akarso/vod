@@ -1,0 +1,109 @@
+package files_test
+
+import (
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/akarso/vod/internal/media/adapters/files"
+	"github.com/akarso/vod/internal/media/app"
+)
+
+var _ app.WorkFiles = (*files.Storage)(nil)
+
+const (
+	job   = "11111111-1111-1111-1111-111111111111"
+	tok   = "22222222-2222-2222-2222-222222222222"
+	tok2  = "33333333-3333-3333-3333-333333333333"
+	asset = "44444444-4444-4444-4444-444444444444"
+)
+
+func TestStorage_WorkPublishAndTokens(t *testing.T) {
+	dir := t.TempDir()
+	st, err := files.NewStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := st.NewWork(job, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w != filepath.Join(dir, "work", job+"-"+tok) {
+		t.Fatalf("work dir = %s", w)
+	}
+	write(t, filepath.Join(w, "v360.mp4"), "first")
+	got, err := st.WorkTokens()
+	if err != nil || !slices.Equal(got, []string{tok}) {
+		t.Fatalf("WorkTokens = %v, %v", got, err)
+	}
+	if err := st.Publish(w, asset); err != nil {
+		t.Fatal(err)
+	}
+	if exists(w) || !exists(filepath.Join(dir, "encoded", asset, "v360.mp4")) {
+		t.Fatal("Publish did not move the directory")
+	}
+	w2, err := st.NewWork(job, tok2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(w2, "v720.mp4"), "second")
+	if err := st.Publish(w2, asset); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(dir, "encoded", asset, "v360.mp4")) || !exists(filepath.Join(dir, "encoded", asset, "v720.mp4")) {
+		t.Fatal("second Publish did not replace the first")
+	}
+	if err := st.DeleteEncoded(asset); err != nil || exists(filepath.Join(dir, "encoded", asset)) {
+		t.Fatalf("DeleteEncoded = %v", err)
+	}
+	if err := st.DeleteEncoded(asset); err != nil {
+		t.Fatalf("DeleteEncoded missing = %v", err)
+	}
+}
+
+func TestStorage_RemoveWork(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := files.NewStorage(dir)
+	w, _ := st.NewWork(job, tok)
+	write(t, filepath.Join(w, "x"), "x")
+	w2, _ := st.NewWork(job, tok2)
+	if err := st.RemoveWork(job, tok); err != nil || exists(w) {
+		t.Fatalf("RemoveWork = %v", err)
+	}
+	if err := st.RemoveWork(job, tok); err != nil {
+		t.Fatalf("RemoveWork missing = %v", err)
+	}
+	if err := st.RemoveWorkToken(tok2); err != nil || exists(w2) {
+		t.Fatalf("RemoveWorkToken = %v", err)
+	}
+}
+
+func TestStorage_WorkRefusesBadIDs(t *testing.T) {
+	st, _ := files.NewStorage(t.TempDir())
+	for _, c := range [][2]string{{"../x", tok}, {job, "../../etc"}, {"", tok}} {
+		if _, err := st.NewWork(c[0], c[1]); err == nil {
+			t.Errorf("NewWork(%q, %q) accepted", c[0], c[1])
+		}
+	}
+	if err := st.Publish("/etc", asset); err == nil {
+		t.Error("Publish outside work/ accepted")
+	}
+	if err := st.DeleteEncoded("../originals"); err == nil {
+		t.Error("DeleteEncoded(../originals) accepted")
+	}
+	if _, err := st.OriginalPath("../etc/passwd"); err == nil {
+		t.Error("OriginalPath outside originals/ accepted")
+	}
+}
+
+func TestStorage_OriginalPath(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := files.NewStorage(dir)
+	p, err := st.OriginalPath("originals/up1.mov")
+	if err != nil || p != filepath.Join(dir, "originals", "up1.mov") {
+		t.Fatalf("OriginalPath = %s, %v", p, err)
+	}
+	if f, err := st.Free(); err != nil || f <= 0 {
+		t.Fatalf("Free = %d, %v", f, err)
+	}
+}

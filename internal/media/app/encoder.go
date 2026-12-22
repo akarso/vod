@@ -49,3 +49,37 @@ type JobStore interface {
 	// Beat records that encoder owner is alive.
 	Beat(ctx context.Context, owner string) error
 }
+
+// OutputInfo describes one encoded file.
+type OutputInfo struct {
+	Width, Height int
+	DurationMS    int64
+}
+
+// Tools runs ffprobe and ffmpeg.
+type Tools interface {
+	// Probe reads the source; an unreadable file is a *domain.Rejection.
+	Probe(ctx context.Context, path string) (domain.Probe, error)
+	// Run runs ffmpeg with args until it ends or ctx is done (then it is
+	// stopped). progress gets ffmpeg's out_time and speed as they come.
+	Run(ctx context.Context, args []string, progress func(outMS int64, speed float64)) (stderrTail string, err error)
+	// Output reads an encoded video file.
+	Output(ctx context.Context, path string) (OutputInfo, error)
+}
+
+// WorkFiles is the encoder's part of storage_dir: work/ for attempts in
+// progress, encoded/ for finished ones. Paths are absolute (for ffmpeg).
+type WorkFiles interface {
+	OriginalPath(key string) (string, error)
+	// NewWork creates the attempt's empty directory work/<jobID>-<token>.
+	NewWork(jobID, token string) (dir string, err error)
+	// Publish renames workDir to encoded/<assetID>, replacing an earlier one.
+	Publish(workDir, assetID string) error
+	// RemoveWork deletes the attempt's directory; a missing one is not an error.
+	RemoveWork(jobID, token string) error
+	// WorkTokens are the lease tokens of the directories in work/.
+	WorkTokens() ([]string, error)
+	RemoveWorkToken(token string) error
+	DeleteEncoded(assetID string) error
+	Free() (int64, error)
+}
