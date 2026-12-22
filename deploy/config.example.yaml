@@ -5,6 +5,10 @@ theme_dir: /srv/vod/theme
 site_name: VOD
 base_url: https://vod.example.pl   # publiczny adres (canonical, OG, sitemap); bez końcowego /
 media_dir: /srv/vod/media          # zdjęcia katalogu, serwowane pod /media/
+storage_dir: /srv/vod/storage      # nagrania wgrane w panelu (uploads/, originals/); nigdy pod media_dir; puste = wgrywanie wyłączone
+upload_max_gb: 200       # największe przyjmowane nagranie (1–10000)
+upload_reserve_gb: 20    # tyle GB musi zostać wolne w storage_dir po wgraniu (0–10000)
+upload_chunk_mb: 32      # kawałek wysyłany przez przeglądarkę (1–32); nginx przyjmuje do 40m na żądanie
 default_locale: pl
 # Lista języków i kolejność: theme.yaml motywu; default_locale musi na niej być.
 log_level: info

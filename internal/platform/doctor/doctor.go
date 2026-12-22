@@ -50,17 +50,35 @@ func Run(ctx context.Context, cfg config.Config, db Pinger) []Check {
 	if cfg.MediaDir != "" {
 		out = append(out, mediaTitlesWritable(cfg.MediaDir))
 	}
+	if cfg.StorageDir != "" {
+		out = append(out, storageDir(cfg.StorageDir))
+	}
 	return out
 }
 
 var geteuid = os.Geteuid
 
-// mediaTitlesWritable: the admin panel stores uploaded images in <media_dir>/titles,
-// the only directory serve writes to. It only looks: run as another user it would
-// otherwise create the directory with the wrong owner and report OK.
+// mediaTitlesWritable: the admin panel stores uploaded images in <media_dir>/titles.
+// It only looks: run as another user it would otherwise create the directory
+// with the wrong owner and report OK.
 func mediaTitlesWritable(media string) Check {
-	const name = "media_titles_writable"
-	dir := filepath.Join(media, "titles")
+	return writableDir("media_titles_writable", filepath.Join(media, "titles"), "")
+}
+
+// storageDir: serve keeps uploaded recordings there (it creates uploads/ and
+// originals/ itself). Like the media check, it never creates anything.
+func storageDir(dir string) Check {
+	var st syscall.Statfs_t
+	free := ""
+	if err := syscall.Statfs(dir, &st); err == nil {
+		free = fmt.Sprintf(", %.1f GB free", float64(st.Bavail)*float64(st.Bsize)/(1<<30))
+	}
+	return writableDir("storage_dir", dir, free)
+}
+
+// writableDir checks that dir exists and the current user can write in it,
+// without creating dir. extra is appended to the detail.
+func writableDir(name, dir, extra string) Check {
 	st, err := os.Stat(dir)
 	switch {
 	case os.IsNotExist(err):
@@ -75,17 +93,17 @@ func mediaTitlesWritable(media string) Check {
 		owner = fmt.Sprintf("owner uid %d", sys.Uid)
 	}
 	if geteuid() == 0 {
-		return Check{Name: name, Detail: fmt.Sprintf("%s (%s): running as root proves nothing about the app user; run sudo -u vod vod doctor", dir, owner)}
+		return Check{Name: name, Detail: fmt.Sprintf("%s (%s%s): running as root proves nothing about the app user; run sudo -u vod vod doctor", dir, owner, extra)}
 	}
 	f, err := os.CreateTemp(dir, ".doctor-*")
 	if err != nil {
-		return Check{Name: name, Detail: fmt.Sprintf("%s (%s): %v", dir, owner, err)}
+		return Check{Name: name, Detail: fmt.Sprintf("%s (%s%s): %v", dir, owner, extra, err)}
 	}
 	_ = f.Close()
 	if err := os.Remove(f.Name()); err != nil {
 		return Check{Name: name, Detail: err.Error()}
 	}
-	return Check{Name: name, OK: true, Detail: fmt.Sprintf("%s (%s)", dir, owner)}
+	return Check{Name: name, OK: true, Detail: fmt.Sprintf("%s (%s%s)", dir, owner, extra)}
 }
 
 // AllOK reports whether every check passed.

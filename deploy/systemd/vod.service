@@ -7,17 +7,20 @@ Wants=network-online.target
 User=vod
 Group=vod
 EnvironmentFile=/etc/vod/vod.env
-# "+": runs as root without the sandbox, so the panel's image directory exists (owned by
-# vod) before the namespace for the service is set up.
+# "+": runs as root without the sandbox, so the panel's image and recording directories
+# exist (owned by vod) before the namespace for the service is set up.
 ExecStartPre=+/usr/bin/install -d -o vod -g vod -m 0755 /srv/vod/media/titles
+ExecStartPre=+/usr/bin/install -d -o vod -g vod -m 0750 /srv/vod/storage
 ExecStartPre=/usr/local/bin/vod migrate
 ExecStart=/usr/local/bin/vod serve
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
 ProtectSystem=strict
-# Images uploaded in the admin panel (media_dir/titles): the only writable path.
+# Written by the admin panel, nothing else is: images (media_dir/titles) and recordings
+# (storage_dir; set VOD_STORAGE_DIR=/srv/vod/storage in /etc/vod/vod.env).
 ReadWritePaths=/srv/vod/media/titles
+ReadWritePaths=/srv/vod/storage
 ProtectHome=true
 PrivateTmp=true
 

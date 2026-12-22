@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
@@ -69,6 +70,9 @@ func TestAdminManagesTitle(t *testing.T) {
 		chromedp.SetUploadFiles(`#image`, []string{img}, chromedp.ByQuery),
 		chromedp.Click(`form[enctype] button[type=submit]`),
 		chromedp.WaitVisible(`.images img`),
+		// thumbnails load lazily and sit below the recording section: scroll to them first
+		chromedp.ScrollIntoView(`.images img`),
+		chromedp.Poll(`(() => { const i = document.querySelector('.images img'); return i.complete && i.naturalWidth > 0 })()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		chromedp.Evaluate(`(() => { const i = document.querySelector('.images img'); return i.complete && i.naturalWidth > 0 })()`, &thumbOK),
 	); err != nil {
 		t.Fatal(err)

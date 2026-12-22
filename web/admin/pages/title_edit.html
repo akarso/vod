@@ -84,6 +84,45 @@
   {{ end }}
 </section>
 
+{{ with .Recording }}
+<section class="panel" aria-labelledby="rec-h">
+  <h2 id="rec-h">{{ t "titles.recording" }}</h2>
+  {{ if .Has }}
+  <p>{{ t "titles.recording_current" }}: <strong>{{ .Name }}</strong>, {{ .Size }}, {{ t "titles.recording_uploaded" }} {{ .UploadedAt }}; {{ t "titles.recording_waiting" }}.</p>
+  {{ else }}
+  <p>{{ t "titles.recording_none" }}</p>
+  {{ end }}
+  {{ if .Enabled }}
+  <div class="form upload" x-data="upload" data-title-id="{{ $.ID }}" data-chunk="{{ .ChunkBytes }}"
+    data-msg-progress="{{ t "titles.rec_msg.progress" }}" data-msg-eta="{{ t "titles.rec_msg.eta" }}"
+    data-msg-found="{{ t "titles.rec_msg.found" }}" data-msg-unfinished="{{ t "titles.rec_msg.unfinished" }}" data-msg-paused="{{ t "titles.rec_msg.paused" }}"
+    data-msg-saving="{{ t "titles.rec_msg.saving" }}" data-msg-done="{{ t "titles.rec_msg.done" }}"
+    data-msg-cancelled="{{ t "titles.rec_msg.cancelled" }}" data-msg-confirm-cancel="{{ t "titles.rec_msg.confirm_cancel" }}"
+    data-msg-too-large="{{ t "titles.rec_msg.too_large" }}" data-msg-file-type="{{ t "titles.rec_msg.file_type" }}"
+    data-msg-no-space="{{ t "titles.rec_msg.no_space" }}" data-msg-unknown-title="{{ t "titles.rec_msg.unknown_title" }}"
+    data-msg-session="{{ t "titles.rec_msg.session" }}" data-msg-generic="{{ t "titles.rec_msg.generic" }}">
+    <div class="field">
+      <label for="recording">{{ t "titles.recording_label" }}</label>
+      <input id="recording" type="file" accept="{{ .Accept }}" aria-describedby="recording-hint"
+        @change="pick($event.target.files[0])" :disabled="state === 'uploading' || state === 'paused' || state === 'saving'">
+      <p class="hint" id="recording-hint">{{ t "titles.recording_hint" }}{{ if .Has }} {{ t "titles.recording_replace_hint" }}{{ end }}</p>
+    </div>
+    <div class="actions" x-cloak>
+      <button type="button" class="primary" x-show="state === 'ready'" @click="send()">{{ t "titles.recording_send" }}</button>
+      <button type="button" x-show="state === 'uploading'" @click="pause()">{{ t "titles.recording_pause" }}</button>
+      <button type="button" class="primary" x-show="state === 'paused'" @click="resume()">{{ t "titles.recording_resume" }}</button>
+      <button type="button" x-show="state === 'uploading' || state === 'paused'" @click="cancel()">{{ t "titles.recording_cancel" }}</button>
+    </div>
+    <progress max="100" :value="pct" x-show="state !== 'idle' && state !== 'ready'" x-cloak aria-label="{{ t "titles.recording_progress" }}"></progress>
+    <p class="upload-status" aria-live="polite" x-text="msg"></p>
+  </div>
+  <noscript><p>{{ t "titles.recording_noscript" }}</p></noscript>
+  {{ else }}
+  <p>{{ t "titles.recording_disabled" }}</p>
+  {{ end }}
+</section>
+{{ end }}
+
 <section class="panel" aria-labelledby="img-h">
   <h2 id="img-h">{{ t "titles.images" }}</h2>
   {{ if .ImagesEnabled }}
@@ -125,5 +164,11 @@
   <p>{{ t "titles.images_disabled" }}</p>
   {{ end }}
 </section>
+
 {{ end }}
 {{ end }}
+
+{{ define "scripts" }}{{ with .Recording }}{{ if .Enabled }}
+  <script defer src="{{ asset "vendor/tus.min.js" }}"></script>
+  <script defer src="{{ asset "upload.js" }}"></script>
+{{- end }}{{ end }}{{ end }}

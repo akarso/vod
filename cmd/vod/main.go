@@ -208,7 +208,28 @@ func runServe(e env) error {
 	}()
 	idWeb := identityweb.New(identityweb.Deps{Svc: idSvc, Admin: adminR, AdminStatic: theme.NewStatic(adminweb.FS, vendor.FS), Engine: get,
 		SiteName: e.cfg.SiteName, ViewerAccounts: e.cfg.ViewerAccounts, BaseURL: e.cfg.BaseURL, TrustedProxies: e.cfg.TrustedProxies, Log: log})
-	idWeb.AdminRoutes = catalogadmin.Routes(catalogadmin.Deps{Editor: editor, Admin: adminR, SameOrigin: idWeb.SameOrigin, Engine: get, SiteName: e.cfg.SiteName, Log: log})
+	med, err := newMedia(e.cfg, pool, bus, idWeb.SameOrigin, log)
+	if err != nil {
+		return err
+	}
+	catalogRoutes := catalogadmin.Routes(catalogadmin.Deps{Editor: editor, Admin: adminR, SameOrigin: idWeb.SameOrigin, Engine: get, SiteName: e.cfg.SiteName, Log: log,
+		Recording: med.recording(e.cfg, adminR.Locale())})
+	idWeb.AdminRoutes = func(r chi.Router) {
+		catalogRoutes(r)
+		if med.uploads != nil {
+			med.uploads.Routes(r)
+		}
+	}
+	sweepCtx, stopSweep := context.WithCancel(e.ctx)
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		med.sweep(sweepCtx, log)
+	}()
+	defer func() { // before the pool closes
+		stopSweep()
+		<-swept
+	}()
 	var mountErr error
 	router := httpx.NewRouter(httpx.Deps{Log: log, Pinger: pool, Mount: func(r chi.Router) {
 		if err := idWeb.Mount(r); err != nil {

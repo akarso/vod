@@ -2,6 +2,7 @@ package adminweb_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
 	"image/png"
@@ -47,7 +48,9 @@ type env struct {
 
 func setup(t *testing.T) env { t.Helper(); return setupWith(t, true) }
 
-func setupWith(t *testing.T, withImages bool) env {
+func setupWith(t *testing.T, withImages bool) env { t.Helper(); return setupFull(t, withImages, nil) }
+
+func setupFull(t *testing.T, withImages bool, recording func(context.Context, string) (adminweb.RecordingVM, error)) env {
 	t.Helper()
 	pool := testdb.New(t)
 	media := t.TempDir()
@@ -91,7 +94,7 @@ func setupWith(t *testing.T, withImages bool) env {
 				next.ServeHTTP(w, r.WithContext(admin.WithPrincipal(r.Context(), p)))
 			})
 		})
-		adminweb.Routes(adminweb.Deps{Editor: ed, Admin: rend, SameOrigin: so, Engine: get, SiteName: "VOD", Log: log})(r)
+		adminweb.Routes(adminweb.Deps{Editor: ed, Admin: rend, SameOrigin: so, Engine: get, SiteName: "VOD", Log: log, Recording: recording})(r)
 	})
 	if err := catalogweb.Mount(r, catalogweb.Deps{Svc: app.NewService(postgres.NewRepo(pool)), Engine: get, SiteName: "VOD", MediaDir: media, Log: log,
 		NotFound: theme.NotFoundHandler(get, "VOD", log, false)}); err != nil {
@@ -543,5 +546,67 @@ func TestTitles_TakenSuggestedSlugIsShown(t *testing.T) {
 	rec := e.post(t, "/admin/titles", titleForm("", "Wesele", "2023", ""))
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `name="slug" type="text" value="wesele"`) {
 		t.Fatalf("taken suggestion: %d", rec.Code)
+	}
+}
+
+func TestTitles_RecordingSection(t *testing.T) {
+	var asked string
+	rec := adminweb.RecordingVM{Enabled: true, Has: true, Name: "Wesele-final.MOV", Size: "4,5 GB", UploadedAt: "2026-12-22 12:00",
+		Accept: ".mp4,.mov", ChunkBytes: 32 << 20}
+	e := setupFull(t, true, func(_ context.Context, id string) (adminweb.RecordingVM, error) { asked = id; return rec, nil })
+	id := e.create(t, "wesele", "Wesele")
+	body := e.get(t, "/admin/titles/"+id).Body.String()
+	if asked != id {
+		t.Fatalf("Recording asked for %q, want %q", asked, id)
+	}
+	for _, want := range []string{`aria-labelledby="rec-h"`, "Wesele-final.MOV", "4,5 GB", "2026-12-22 12:00", `id="recording"`,
+		`data-title-id="` + id + `"`, `data-chunk="33554432"`, `accept=".mp4,.mov"`, "<progress", `aria-live="polite"`,
+		"<noscript>", "vendor/tus.min.js", "upload.js", "data-msg-too-large="} {
+		if !strings.Contains(body, want) {
+			t.Errorf("edit page lacks %q", want)
+		}
+	}
+	if !strings.Contains(body, "czeka na przetwarzanie") {
+		t.Error("an uploaded recording must say it waits for processing")
+	}
+	if pub, rec, img := strings.Index(body, `action="/admin/titles/`+id+`/publish"`), strings.Index(body, `id="rec-h"`), strings.Index(body, `id="img-h"`); pub >= rec || rec >= img {
+		t.Errorf("recording section must sit between publication and images (publish %d, recording %d, images %d)", pub, rec, img)
+	}
+	if strings.Index(body, "upload.js") > strings.Index(body, "alpine.min.js") {
+		t.Error("upload.js must load before Alpine, so its alpine:init listener is in place")
+	}
+	if page := e.get(t, "/admin/titles/new").Body.String(); strings.Contains(page, `id="rec-h"`) || strings.Contains(page, "tus.min.js") {
+		t.Error("a title not saved yet has no recording section")
+	}
+
+	rec = adminweb.RecordingVM{Enabled: false}
+	body = e.get(t, "/admin/titles/"+id).Body.String()
+	if !strings.Contains(body, "VOD_STORAGE_DIR") || strings.Contains(body, `id="recording"`) || strings.Contains(body, "tus.min.js") {
+		t.Errorf("disabled uploads: want the VOD_STORAGE_DIR note and no file field\n%s", body)
+	}
+
+	rec = adminweb.RecordingVM{Enabled: true}
+	if body = e.get(t, "/admin/titles/"+id).Body.String(); !strings.Contains(body, `id="recording"`) || strings.Contains(body, "Wesele-final.MOV") {
+		t.Error("no recording yet: file field, no previous name")
+	}
+
+	e = setup(t)
+	id = e.create(t, "wesele", "Wesele")
+	if body := e.get(t, "/admin/titles/"+id).Body.String(); strings.Contains(body, `id="rec-h"`) {
+		t.Error("Recording nil: no section")
+	}
+}
+
+func TestTitles_RecordingErrorStillShowsPage(t *testing.T) {
+	e := setupFull(t, true, func(context.Context, string) (adminweb.RecordingVM, error) {
+		return adminweb.RecordingVM{}, errors.New("db down")
+	})
+	id := e.create(t, "wesele", "Wesele")
+	rec := e.get(t, "/admin/titles/"+id)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `id="recording"`) {
+		t.Fatalf("status %d; a failing recording lookup must not break the title form", rec.Code)
+	}
+	if !strings.Contains(e.logs.String(), "db down") {
+		t.Fatal("recording lookup error not logged")
 	}
 }

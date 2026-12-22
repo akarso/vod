@@ -261,3 +261,38 @@ func TestConfig_IsHTTPS(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_UploadSettings(t *testing.T) {
+	base := map[string]string{"VOD_DATABASE_URL": "postgres://x"}
+	cfg, err := config.Load("", env(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.StorageDir != "" || cfg.UploadMaxGB != 200 || cfg.UploadReserveGB != 20 || cfg.UploadChunkMB != 32 {
+		t.Fatalf("defaults = %q %d %d %d", cfg.StorageDir, cfg.UploadMaxGB, cfg.UploadReserveGB, cfg.UploadChunkMB)
+	}
+	p := writeFile(t, "database_url: postgres://x\nstorage_dir: /srv/s\nupload_max_gb: 50\nupload_reserve_gb: 0\nupload_chunk_mb: 8\n")
+	cfg, err = config.Load(p, env(nil))
+	if err != nil || cfg.StorageDir != "/srv/s" || cfg.UploadMaxGB != 50 || cfg.UploadReserveGB != 0 || cfg.UploadChunkMB != 8 {
+		t.Fatalf("file = %+v, %v", cfg, err)
+	}
+	e := map[string]string{"VOD_DATABASE_URL": "postgres://x", "VOD_STORAGE_DIR": "/st", "VOD_UPLOAD_MAX_GB": "300",
+		"VOD_UPLOAD_RESERVE_GB": "5", "VOD_UPLOAD_CHUNK_MB": "1"}
+	cfg, err = config.Load(p, env(e))
+	if err != nil || cfg.StorageDir != "/st" || cfg.UploadMaxGB != 300 || cfg.UploadReserveGB != 5 || cfg.UploadChunkMB != 1 {
+		t.Fatalf("env = %+v, %v", cfg, err)
+	}
+	for k, v := range map[string]string{
+		"VOD_UPLOAD_MAX_GB": "0", "VOD_UPLOAD_RESERVE_GB": "-1", "VOD_UPLOAD_CHUNK_MB": "33",
+	} {
+		bad := map[string]string{"VOD_DATABASE_URL": "postgres://x", k: v}
+		if _, err := config.Load("", env(bad)); err == nil || !strings.Contains(err.Error(), strings.ToLower(strings.TrimPrefix(k, "VOD_"))) {
+			t.Errorf("%s=%s: err = %v", k, v, err)
+		}
+	}
+	for k, v := range map[string]string{"VOD_UPLOAD_MAX_GB": "10001", "VOD_UPLOAD_CHUNK_MB": "abc"} {
+		if _, err := config.Load("", env(map[string]string{"VOD_DATABASE_URL": "postgres://x", k: v})); err == nil {
+			t.Errorf("%s=%s accepted", k, v)
+		}
+	}
+}

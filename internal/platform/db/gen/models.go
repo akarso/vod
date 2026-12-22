@@ -11,6 +11,18 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Asset struct {
+	ID           uuid.UUID
+	TitleID      uuid.UUID
+	State        string
+	OriginalKey  string
+	OriginalName string
+	SizeBytes    int64
+	UploadID     string
+	UploadedBy   pgtype.UUID
+	CreatedAt    time.Time
+}
+
 type Collection struct {
 	ID       uuid.UUID
 	Slug     string

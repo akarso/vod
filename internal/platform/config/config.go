@@ -38,6 +38,12 @@ type Config struct {
 	SMTPFrom       string `yaml:"smtp_from"` // required with smtp_addr
 	SMTPTLS        string `yaml:"smtp_tls"`  // none | starttls | tls
 
+	// Recordings uploaded in the admin panel. StorageDir empty = uploads off.
+	StorageDir      string `yaml:"storage_dir"`       // uploads/ and originals/; never under media_dir
+	UploadMaxGB     int    `yaml:"upload_max_gb"`     // largest accepted recording
+	UploadReserveGB int    `yaml:"upload_reserve_gb"` // free space an upload must leave in storage_dir
+	UploadChunkMB   int    `yaml:"upload_chunk_mb"`   // browser chunk size; nginx allows 40m per request
+
 	// TrustedProxies are the peers whose X-Real-IP is believed (the reverse proxy in front).
 	TrustedProxies []netip.Prefix `yaml:"trusted_proxies"`
 }
@@ -66,6 +72,9 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		SMTPTLS:         "starttls",
 		ShutdownTimeout: 30 * time.Second,
 		TrustedProxies:  DefaultTrustedProxies,
+		UploadMaxGB:     200,
+		UploadReserveGB: 20,
+		UploadChunkMB:   32,
 	}
 	if path != "" {
 		b, err := os.ReadFile(path)
@@ -96,6 +105,28 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	set(&cfg.SMTPPassword, "VOD_SMTP_PASSWORD")
 	set(&cfg.SMTPFrom, "VOD_SMTP_FROM")
 	set(&cfg.SMTPTLS, "VOD_SMTP_TLS")
+	set(&cfg.StorageDir, "VOD_STORAGE_DIR")
+	for _, n := range []struct {
+		dst      *int
+		key      string
+		min, max int
+	}{
+		{&cfg.UploadMaxGB, "upload_max_gb", 1, 10000},
+		{&cfg.UploadReserveGB, "upload_reserve_gb", 0, 10000},
+		{&cfg.UploadChunkMB, "upload_chunk_mb", 1, 32},
+	} {
+		env := "VOD_" + strings.ToUpper(n.key)
+		if v := getenv(env); v != "" {
+			i, err := strconv.Atoi(v)
+			if err != nil {
+				return Config{}, fmt.Errorf("config: %s: %w", env, err)
+			}
+			*n.dst = i
+		}
+		if *n.dst < n.min || *n.dst > n.max {
+			return Config{}, fmt.Errorf("config: %s %d is out of range (%d to %d)", n.key, *n.dst, n.min, n.max)
+		}
+	}
 	if v := strings.TrimSpace(getenv("VOD_TRUSTED_PROXIES")); v != "" {
 		cfg.TrustedProxies = nil
 		if !strings.EqualFold(v, "none") { // "none": trust no peer, X-Real-IP is ignored
