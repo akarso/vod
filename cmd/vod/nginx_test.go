@@ -1,0 +1,149 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/akarso/vod/internal/catalog/app"
+)
+
+// appStub answers like the app for the routes nginx treats specially: the upload
+// route refuses a body over the app's limit with its own page (422).
+func appStub() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if regexp.MustCompile(`^/admin/titles/[^/]+/images$`).MatchString(r.URL.Path) {
+			r.Body = http.MaxBytesReader(w, r.Body, app.MaxImageBytes+1<<20)
+			var tooBig *http.MaxBytesError
+			if err := r.ParseMultipartForm(1 << 20); errors.As(err, &tooBig) {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = io.WriteString(w, "app: file larger than 10 MB")
+				return
+			}
+			w.WriteHeader(http.StatusSeeOther)
+			return
+		}
+		_, _ = io.WriteString(w, "app")
+	})
+}
+
+// startNginx runs deploy/nginx/vod.conf in the real nginx image, proxying to stub.
+func startNginx(t *testing.T, stub http.Handler) string {
+	t.Helper()
+	srv := httptest.NewServer(stub)
+	t.Cleanup(srv.Close)
+	_, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	conf, err := os.ReadFile("../../deploy/nginx/vod.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := regexp.MustCompile(`server vod:8080;`)
+	if !upstream.Match(conf) {
+		t.Fatal("vod.conf: upstream line not found")
+	}
+	conf = upstream.ReplaceAll(conf, []byte(fmt.Sprintf("server %s:%d;", testcontainers.HostInternal, port)))
+	inc, err := os.ReadFile("../../deploy/nginx/vod-proxy.inc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := func(path string, data []byte) testcontainers.ContainerFile {
+		return testcontainers.ContainerFile{Reader: bytes.NewReader(data), ContainerFilePath: path, FileMode: 0o644}
+	}
+	ctx := context.Background()
+	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image:        "nginx:1.29-alpine",
+			ExposedPorts: []string{"80/tcp"},
+			Files: []testcontainers.ContainerFile{
+				file("/etc/nginx/conf.d/default.conf", conf),
+				file("/etc/nginx/vod-proxy.inc", inc),
+				file("/srv/vod/media/titles/x/a.png", []byte("png")),
+				file("/srv/vod/media/titles/x/a.html", []byte("<script>")),
+			},
+			HostAccessPorts: []int{port},
+			WaitingFor:      wait.ForListeningPort("80/tcp"),
+		},
+		Started: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Terminate(context.Background()) })
+	base, err := c.PortEndpoint(ctx, "80/tcp", "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base
+}
+
+func multipartBody(t *testing.T, size int) (*bytes.Buffer, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	part, err := mw.CreateFormFile("image", "big.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write(make([]byte, size))
+	_ = mw.Close()
+	return &buf, mw.FormDataContentType()
+}
+
+func TestNginx_RealConfig(t *testing.T) {
+	base := startNginx(t, appStub())
+
+	// a 12 MB photo reaches the app, which answers with its own message, not nginx's 413
+	body, ct := multipartBody(t, 12<<20)
+	resp, err := http.Post(base+"/admin/titles/abc/images", ct, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(b), "app: file larger") {
+		t.Fatalf("12 MB upload: %d %q", resp.StatusCode, b)
+	}
+
+	// other routes keep the 1 MB limit
+	resp, err = http.Post(base+"/admin/titles", "application/x-www-form-urlencoded", bytes.NewReader(make([]byte, 2<<20)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("2 MB form outside the upload route: %d", resp.StatusCode)
+	}
+
+	// panel images are served from disk with nosniff; non-images are not served
+	resp, err = http.Get(base + "/media/titles/x/a.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("panel image: %d nosniff=%q", resp.StatusCode, resp.Header.Get("X-Content-Type-Options"))
+	}
+	resp, err = http.Get(base + "/media/titles/x/a.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("html under /media/: %d", resp.StatusCode)
+	}
+}
