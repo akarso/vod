@@ -121,3 +121,14 @@ func TestStorage_EncodedDirs(t *testing.T) {
 		t.Fatalf("EncodedDirs = %+v, %v", got, err)
 	}
 }
+
+func TestStorage_ThumbPath(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := files.NewStorage(dir)
+	if p, err := st.ThumbPath(asset); err != nil || p != filepath.Join(dir, "encoded", asset, "thumb.jpg") {
+		t.Fatalf("ThumbPath = %s, %v", p, err)
+	}
+	if _, err := st.ThumbPath("../originals"); err == nil {
+		t.Fatal("bad id accepted")
+	}
+}

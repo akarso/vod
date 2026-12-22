@@ -40,6 +40,20 @@ type RecordingVM struct {
 	UploadedAt string
 	Accept     string // the file input's accept list
 	ChunkBytes int64  // tus chunk size
+
+	// Processing of the current recording (when Has).
+	Status      string // uploaded, queued, running, encoded, failed, cancelled
+	Pct         int
+	ETA         string // "1 h 10 min"; empty when unknown
+	Duration    string // "2:01:33"
+	Qualities   string // "1080p, 720p"
+	ErrorCode   string // translated as titles.recording_error.<code>
+	ErrorDetail string
+	CanCancel   bool
+	CanRetry    bool
+	UploadOther bool // the file was refused: another one is needed
+	EncoderDown bool
+	ThumbURL    string
 }
 
 // uploadSlack is room for the multipart envelope and the other fields of the upload form.

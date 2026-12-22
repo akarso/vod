@@ -183,3 +183,12 @@ func (s *Storage) EncodedDirs(context.Context) ([]app.StoredFile, error) {
 	}
 	return out, nil
 }
+
+// ThumbPath is the absolute path of an asset's thumbnail (it may not exist).
+func (s *Storage) ThumbPath(assetID string) (string, error) {
+	name, err := encodedName(assetID)
+	if err != nil {
+		return "", err
+	}
+	return s.abs(path.Join(name, "thumb.jpg")), nil
+}

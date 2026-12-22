@@ -220,6 +220,9 @@ func runServe(e env) error {
 		if med.uploads != nil {
 			med.uploads.Routes(r)
 		}
+		if med.recordings != nil {
+			med.recordings.Routes(r)
+		}
 	}
 	sweepCtx, stopSweep := context.WithCancel(e.ctx)
 	swept := make(chan struct{})

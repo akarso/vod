@@ -313,3 +313,50 @@ func TestService_SweepOriginals(t *testing.T) {
 		t.Fatalf("deleted = %v", st.deleted)
 	}
 }
+
+func TestService_StatusEncoderDown(t *testing.T) {
+	a := domain.Asset{ID: "a1", TitleID: "t1", State: domain.StateUploaded}
+	for name, c := range map[string]struct {
+		created, seen time.Time
+		state         domain.JobState
+		down          bool
+	}{
+		"queued 3 min, seen 1 min ago": {t0.Add(-3 * time.Minute), t0.Add(-time.Minute), domain.JobQueued, true},
+		"queued 3 min, seen 10 s ago":  {t0.Add(-3 * time.Minute), t0.Add(-10 * time.Second), domain.JobQueued, false},
+		"queued 1 min, never seen":     {t0.Add(-time.Minute), time.Time{}, domain.JobQueued, false},
+		"queued 3 min, never seen":     {t0.Add(-3 * time.Minute), time.Time{}, domain.JobQueued, true},
+		"running, seen 1 min ago":      {t0.Add(-3 * time.Minute), t0.Add(-time.Minute), domain.JobRunning, false},
+	} {
+		repo := &fakeRepo{assets: []domain.Asset{a}, seen: c.seen,
+			jobs: map[string]*domain.Job{"a1": {ID: "j1", AssetID: "a1", State: c.state, CreatedAt: c.created}}}
+		rs, err := newService(repo, newStorage()).Status(context.Background(), "t1")
+		if err != nil || rs.Asset == nil || rs.Job == nil || rs.EncoderDown != c.down {
+			t.Errorf("%s: Status = %+v, %v; want down %v", name, rs, err, c.down)
+		}
+	}
+}
+
+func TestService_StatusWithoutRecording(t *testing.T) {
+	rs, err := newService(&fakeRepo{}, newStorage()).Status(context.Background(), "t1")
+	if err != nil || rs.Asset != nil || rs.Job != nil {
+		t.Fatalf("Status = %+v, %v", rs, err)
+	}
+}
+
+func TestService_CancelAndRetryUseCurrentAsset(t *testing.T) {
+	repo := &fakeRepo{assets: []domain.Asset{{ID: "a1", TitleID: "t1", State: domain.StateUploaded}}}
+	svc := newService(repo, newStorage())
+	ctx := context.Background()
+	if err := svc.CancelJob(ctx, "t1"); err != nil || !slices.Equal(repo.cancelled, []string{"a1"}) {
+		t.Fatalf("CancelJob = %v, cancelled %v", err, repo.cancelled)
+	}
+	if err := svc.RetryJob(ctx, "t1", "u1"); err != nil || !slices.Equal(repo.retried, []string{"a1"}) {
+		t.Fatalf("RetryJob = %v, retried %v", err, repo.retried)
+	}
+	if err := svc.CancelJob(ctx, "nope"); err != nil {
+		t.Fatalf("CancelJob without recording = %v", err)
+	}
+	if err := svc.RetryJob(ctx, "nope", "u1"); !errors.Is(err, domain.ErrJobState) {
+		t.Fatalf("RetryJob without recording = %v", err)
+	}
+}

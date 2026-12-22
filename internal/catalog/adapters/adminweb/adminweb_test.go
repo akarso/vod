@@ -566,9 +566,6 @@ func TestTitles_RecordingSection(t *testing.T) {
 			t.Errorf("edit page lacks %q", want)
 		}
 	}
-	if !strings.Contains(body, "czeka na przetwarzanie") {
-		t.Error("an uploaded recording must say it waits for processing")
-	}
 	if pub, rec, img := strings.Index(body, `action="/admin/titles/`+id+`/publish"`), strings.Index(body, `id="rec-h"`), strings.Index(body, `id="img-h"`); pub >= rec || rec >= img {
 		t.Errorf("recording section must sit between publication and images (publish %d, recording %d, images %d)", pub, rec, img)
 	}
@@ -608,5 +605,60 @@ func TestTitles_RecordingErrorStillShowsPage(t *testing.T) {
 	}
 	if !strings.Contains(e.logs.String(), "db down") {
 		t.Fatal("recording lookup error not logged")
+	}
+}
+
+func TestTitles_RecordingStatuses(t *testing.T) {
+	var rec adminweb.RecordingVM
+	e := setupFull(t, true, func(context.Context, string) (adminweb.RecordingVM, error) { return rec, nil })
+	id := e.create(t, "wesele", "Wesele")
+	base := adminweb.RecordingVM{Enabled: true, Has: true, Name: "W.MOV", Size: "1 GB", UploadedAt: "2026-12-22 12:00"}
+	cancel, retry := `action="/admin/titles/`+id+`/recording/cancel"`, `action="/admin/titles/`+id+`/recording/retry"`
+	for name, c := range map[string]struct {
+		vm      func(*adminweb.RecordingVM)
+		want    []string
+		mustNot []string
+	}{
+		"queued": {func(v *adminweb.RecordingVM) { v.Status, v.CanCancel = "queued", true },
+			[]string{"W kolejce do przetwarzania.", cancel, `data-active="true"`, "recording.js", "<noscript><p><a href=\"/admin/titles/" + id + `">Odśwież`},
+			[]string{retry}},
+		"running": {func(v *adminweb.RecordingVM) { v.Status, v.Pct, v.ETA, v.CanCancel = "running", 42, "1 h 10 min", true },
+			[]string{"Przetwarzanie: <span x-ref=\"pct\">42</span>%", "zostało ok. <span x-ref=\"eta\">1 h 10 min</span>", `<progress max="100" value="42"`, cancel},
+			[]string{retry}},
+		"running without eta": {func(v *adminweb.RecordingVM) { v.Status, v.Pct = "running", 3 },
+			[]string{`x-ref="etaWrap" hidden`}, nil},
+		"encoded": {func(v *adminweb.RecordingVM) {
+			v.Status, v.Duration, v.Qualities, v.ThumbURL = "encoded", "2:01:33", "1080p, 720p", "/admin/recordings/a/thumb.jpg"
+		}, []string{"Przetworzone: 2:01:33, jakości 1080p, 720p.", `src="/admin/recordings/a/thumb.jpg"`, `alt="Klatka z nagrania"`},
+			[]string{cancel, retry, `data-active="true"`}},
+		"failed retryable": {func(v *adminweb.RecordingVM) {
+			v.Status, v.ErrorCode, v.ErrorDetail, v.CanRetry = "failed", "ffmpeg", "Error while decoding", true
+		}, []string{"Błąd: FFmpeg zakończył się błędem.", "<details><summary>Szczegóły</summary><pre>Error while decoding</pre>", retry},
+			[]string{cancel, "Wgraj inny plik."}},
+		"failed permanent": {func(v *adminweb.RecordingVM) { v.Status, v.ErrorCode, v.UploadOther = "failed", "hdr", true },
+			[]string{"Nagrania HDR nie są jeszcze obsługiwane. Wyeksportuj wersję SDR. Wgraj inny plik."},
+			[]string{retry, cancel, "<details>"}},
+		"cancelled": {func(v *adminweb.RecordingVM) { v.Status, v.CanRetry = "cancelled", true },
+			[]string{"Anulowano.", retry}, []string{cancel}},
+		"encoder down": {func(v *adminweb.RecordingVM) { v.Status, v.CanCancel, v.EncoderDown = "queued", true, true },
+			[]string{"Encoder nie odpowiada; sprawdź usługę vod-encoder."}, nil},
+	} {
+		rec = base
+		c.vm(&rec)
+		body := e.get(t, "/admin/titles/"+id).Body.String()
+		for _, w := range c.want {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s: page lacks %q", name, w)
+			}
+		}
+		for _, w := range c.mustNot {
+			if strings.Contains(body, w) {
+				t.Errorf("%s: page has %q", name, w)
+			}
+		}
+	}
+	rec = adminweb.RecordingVM{Enabled: true}
+	if body := e.get(t, "/admin/titles/"+id).Body.String(); strings.Contains(body, "recording.js") {
+		t.Error("no recording: no status script")
 	}
 }

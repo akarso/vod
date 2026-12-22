@@ -88,7 +88,34 @@
 <section class="panel" aria-labelledby="rec-h">
   <h2 id="rec-h">{{ t "titles.recording" }}</h2>
   {{ if .Has }}
-  <p>{{ t "titles.recording_current" }}: <strong>{{ .Name }}</strong>, {{ .Size }}, {{ t "titles.recording_uploaded" }} {{ .UploadedAt }}; {{ t "titles.recording_waiting" }}.</p>
+  <p>{{ t "titles.recording_current" }}: <strong>{{ .Name }}</strong>, {{ .Size }}, {{ t "titles.recording_uploaded" }} {{ .UploadedAt }}.</p>
+  {{ $active := or (eq .Status "queued") (eq .Status "running") }}
+  <div class="rec-status" x-data="recording" data-status-url="/admin/titles/{{ $.ID }}/recording/status"
+    data-status="{{ .Status }}"{{ if $active }} data-active="true"{{ end }}>
+    {{ if eq .Status "queued" }}
+    <p aria-live="polite">{{ t "titles.recording_queued" }}</p>
+    {{ else if eq .Status "running" }}
+    <p aria-live="polite">{{ t "titles.recording_running" }}: <span x-ref="pct">{{ .Pct }}</span>%<span x-ref="etaWrap"{{ if not .ETA }} hidden{{ end }}>, {{ t "titles.recording_eta" }} <span x-ref="eta">{{ .ETA }}</span></span>.</p>
+    <progress max="100" value="{{ .Pct }}" x-ref="bar" aria-label="{{ t "titles.recording_job_progress" }}"></progress>
+    {{ else if eq .Status "encoded" }}
+    <p>{{ t "titles.recording_encoded" }}: {{ .Duration }}, {{ t "titles.recording_qualities" }} {{ .Qualities }}.</p>
+    <img class="rec-thumb" src="{{ .ThumbURL }}" alt="{{ t "titles.recording_thumb_alt" }}" width="320" loading="lazy">
+    {{ else if eq .Status "failed" }}
+    <p class="error">{{ t "titles.recording_failed" }}: {{ t (printf "titles.recording_error.%s" .ErrorCode) }}{{ if .UploadOther }} {{ t "titles.recording_upload_other" }}{{ end }}</p>
+    {{ if .ErrorDetail }}<details><summary>{{ t "titles.recording_details" }}</summary><pre>{{ .ErrorDetail }}</pre></details>{{ end }}
+    {{ else if eq .Status "cancelled" }}
+    <p>{{ t "titles.recording_cancelled" }}</p>
+    {{ else if eq .Status "uploaded" }}
+    <p>{{ t "titles.recording_not_processed" }}</p>
+    {{ end }}
+    {{ if .EncoderDown }}<p class="error">{{ t "titles.recording_encoder_down" }}</p>{{ end }}
+    {{ if .CanCancel }}
+    <form method="post" action="/admin/titles/{{ $.ID }}/recording/cancel"><button type="submit">{{ t "titles.recording_cancel_job" }}</button></form>
+    {{ else if .CanRetry }}
+    <form method="post" action="/admin/titles/{{ $.ID }}/recording/retry"><button class="primary" type="submit">{{ t "titles.recording_retry" }}</button></form>
+    {{ end }}
+    {{ if $active }}<noscript><p><a href="/admin/titles/{{ $.ID }}">{{ t "titles.recording_refresh" }}</a></p></noscript>{{ end }}
+  </div>
   {{ else }}
   <p>{{ t "titles.recording_none" }}</p>
   {{ end }}
@@ -171,4 +198,6 @@
 {{ define "scripts" }}{{ with .Recording }}{{ if .Enabled }}
   <script defer src="{{ asset "vendor/tus.min.js" }}"></script>
   <script defer src="{{ asset "upload.js" }}"></script>
+{{- end }}{{ if .Has }}
+  <script defer src="{{ asset "recording.js" }}"></script>
 {{- end }}{{ end }}{{ end }}

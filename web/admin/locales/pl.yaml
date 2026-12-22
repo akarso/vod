@@ -71,7 +71,32 @@ titles:
   recording: Nagranie
   recording_current: Bieżące nagranie
   recording_uploaded: wgrane
-  recording_waiting: czeka na przetwarzanie
+  recording_queued: W kolejce do przetwarzania.
+  recording_running: Przetwarzanie
+  recording_eta: zostało ok.
+  recording_job_progress: Postęp przetwarzania nagrania
+  recording_encoded: Przetworzone
+  recording_qualities: jakości
+  recording_thumb_alt: Klatka z nagrania
+  recording_failed: Błąd
+  recording_upload_other: Wgraj inny plik.
+  recording_details: Szczegóły
+  recording_cancelled: Anulowano.
+  recording_not_processed: Nagranie nie zostało przetworzone.
+  recording_encoder_down: Encoder nie odpowiada; sprawdź usługę vod-encoder.
+  recording_cancel_job: Anuluj przetwarzanie
+  recording_retry: Ponów
+  recording_refresh: Odśwież
+  recording_error:
+    unreadable: Nie udało się odczytać pliku. Czy to na pewno nagranie wideo?
+    no_video: W pliku nie ma obrazu.
+    empty: Nagranie jest puste albo uszkodzone.
+    too_small: Za niska rozdzielczość.
+    hdr: Nagrania HDR nie są jeszcze obsługiwane. Wyeksportuj wersję SDR.
+    no_space: Za mało miejsca na dysku.
+    interrupted: Przetwarzanie przerwane 3 razy; sprawdź logi encodera.
+    ffmpeg: FFmpeg zakończył się błędem.
+    output_check: Wynik przetwarzania jest niekompletny.
   recording_none: Ten tytuł nie ma jeszcze nagrania.
   recording_label: Plik nagrania
   recording_hint: "MP4, MOV, MKV, MXF, M4V, WebM lub AVI. Plik idzie kawałkami: można wstrzymać, a po zerwaniu połączenia albo odświeżeniu strony wybrać ten sam plik i wysyłanie ruszy od miejsca przerwania."

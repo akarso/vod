@@ -249,3 +249,65 @@ func (s *Service) SweepEncoded(ctx context.Context) (int, error) {
 	}
 	return deleted, nil
 }
+
+// Encoder liveness, as the panel sees it: a job waiting longer than
+// queuedTooLong while no encoder beat within beatTooOld.
+const (
+	queuedTooLong = 2 * time.Minute
+	beatTooOld    = 30 * time.Second
+)
+
+// RecordingStatus is the title's current recording and its processing.
+type RecordingStatus struct {
+	Asset       *domain.Asset // nil: no recording
+	Job         *domain.Job   // its latest job, nil when none
+	Renditions  []domain.Rendition
+	EncoderDown bool // a job waits and no encoder is alive
+}
+
+// Status describes the title's current recording.
+func (s *Service) Status(ctx context.Context, titleID string) (RecordingStatus, error) {
+	a, err := s.repo.Current(ctx, titleID)
+	if err != nil || a == nil {
+		return RecordingStatus{}, err
+	}
+	rs := RecordingStatus{Asset: a}
+	if rs.Job, err = s.repo.LatestJob(ctx, a.ID); err != nil {
+		return RecordingStatus{}, err
+	}
+	if a.State == domain.StateEncoded {
+		if rs.Renditions, err = s.repo.Renditions(ctx, a.ID); err != nil {
+			return RecordingStatus{}, err
+		}
+	}
+	if rs.Job != nil && rs.Job.State == domain.JobQueued && s.now().Sub(rs.Job.CreatedAt) > queuedTooLong {
+		seen, err := s.repo.EncoderSeen(ctx)
+		if err != nil {
+			return RecordingStatus{}, err
+		}
+		rs.EncoderDown = s.now().Sub(seen) > beatTooOld
+	}
+	return rs, nil
+}
+
+// CancelJob stops the processing of the title's current recording.
+func (s *Service) CancelJob(ctx context.Context, titleID string) error {
+	a, err := s.repo.Current(ctx, titleID)
+	if err != nil || a == nil {
+		return err
+	}
+	return s.repo.RequestCancel(ctx, a.ID)
+}
+
+// RetryJob processes the title's current recording again after a failure
+// or a cancel.
+func (s *Service) RetryJob(ctx context.Context, titleID, by string) error {
+	a, err := s.repo.Current(ctx, titleID)
+	if err != nil {
+		return err
+	}
+	if a == nil {
+		return domain.ErrJobState
+	}
+	return s.repo.Retry(ctx, a.ID, by)
+}

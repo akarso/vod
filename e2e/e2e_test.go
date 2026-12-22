@@ -24,6 +24,7 @@ import (
 
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/akarso/vod/internal/notification/adapters/smtp/smtptest"
 	"github.com/akarso/vod/internal/platform/db/testdb"
@@ -37,6 +38,7 @@ type app struct {
 	bin  string
 	env  []string
 	smtp *smtptest.Server
+	db   *pgxpool.Pool // the app's database, for tests that set state directly
 }
 
 func freeAddr(t *testing.T) string {
@@ -105,7 +107,7 @@ func startWith(t *testing.T, extra []string) app {
 		if resp, err := http.Get("http://" + addr + "/readyz"); err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == 200 {
-				return app{base: "http://" + addr, bin: bin, env: env, smtp: smtpSrv}
+				return app{base: "http://" + addr, bin: bin, env: env, smtp: smtpSrv, db: pool}
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
