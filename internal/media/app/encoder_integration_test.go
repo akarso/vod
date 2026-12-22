@@ -45,7 +45,10 @@ func newInteg(t *testing.T) *integ {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tools, err := ffmpeg.New("ffmpeg", "ffprobe")
+	if _, err := exec.LookPath("packager"); err != nil {
+		t.Skip("packager not in PATH")
+	}
+	tools, err := ffmpeg.New("ffmpeg", "ffprobe", "packager")
 	if err != nil {
 		t.Fatal(err)
 	}

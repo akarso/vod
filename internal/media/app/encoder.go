@@ -62,7 +62,7 @@ type OutputInfo struct {
 	DurationMS    int64
 }
 
-// Tools runs ffprobe and ffmpeg.
+// Tools runs ffprobe, ffmpeg and Shaka Packager.
 type Tools interface {
 	// Probe reads the source; an unreadable file is a *domain.Rejection.
 	Probe(ctx context.Context, path string) (domain.Probe, error)
@@ -71,6 +71,10 @@ type Tools interface {
 	Run(ctx context.Context, args []string, progress func(outMS int64, speed float64)) (stderrTail string, err error)
 	// Output reads an encoded video file.
 	Output(ctx context.Context, path string) (OutputInfo, error)
+	// Duration is the length of any media file (also audio only), in ms.
+	Duration(ctx context.Context, path string) (int64, error)
+	// Package runs Shaka Packager with args (see domain.PackageArgs).
+	Package(ctx context.Context, args []string) (stderrTail string, err error)
 }
 
 // WorkFiles is the encoder's part of storage_dir: work/ for attempts in

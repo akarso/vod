@@ -325,3 +325,17 @@ func TestLoad_EncodePresetInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_EncoderPackager(t *testing.T) {
+	cfg, err := config.Load("", env(map[string]string{"VOD_DATABASE_URL": "postgres://x"}))
+	if err != nil || cfg.EncoderPackager != "packager" {
+		t.Fatalf("default = %q, %v", cfg.EncoderPackager, err)
+	}
+	p := writeFile(t, "database_url: postgres://x\nencoder_packager: /opt/shaka/packager\n")
+	if cfg, err = config.Load(p, env(nil)); err != nil || cfg.EncoderPackager != "/opt/shaka/packager" {
+		t.Fatalf("file = %q, %v", cfg.EncoderPackager, err)
+	}
+	if cfg, err = config.Load(p, env(map[string]string{"VOD_ENCODER_PACKAGER": "pk"})); err != nil || cfg.EncoderPackager != "pk" {
+		t.Fatalf("env = %q, %v", cfg.EncoderPackager, err)
+	}
+}

@@ -38,7 +38,7 @@ func runEncoder(e env) error {
 	if err := checkStorageDir(e.cfg); err != nil {
 		return err
 	}
-	tools, err := ffmpeg.New(e.cfg.EncoderFFmpeg, e.cfg.EncoderFFprobe)
+	tools, err := ffmpeg.New(e.cfg.EncoderFFmpeg, e.cfg.EncoderFFprobe, e.cfg.EncoderPackager)
 	if err != nil {
 		return err
 	}
@@ -75,12 +75,13 @@ func runEncoder(e env) error {
 	return err
 }
 
-// encoderCheck reports the ffmpeg this process would encode with. Only
-// vod encoder needs one, so its absence is information, not a failure.
+// encoderCheck reports the ffmpeg and packager this process would encode
+// with. Only vod encoder needs them, so their absence is information, not
+// a failure.
 func encoderCheck(ctx context.Context, cfg config.Config) doctor.Check {
-	tools, err := ffmpeg.New(cfg.EncoderFFmpeg, cfg.EncoderFFprobe)
+	tools, err := ffmpeg.New(cfg.EncoderFFmpeg, cfg.EncoderFFprobe, cfg.EncoderPackager)
 	if err != nil {
-		return doctor.Check{Name: "encoder", OK: true, Detail: "info: ffmpeg not available in this process (only vod encoder needs it): " + err.Error()}
+		return doctor.Check{Name: "encoder", OK: true, Detail: "info: ffmpeg or packager not available in this process (only vod encoder needs them): " + err.Error()}
 	}
-	return doctor.Check{Name: "encoder", OK: true, Detail: tools.Version(ctx) + ", preset " + cfg.EncodePreset}
+	return doctor.Check{Name: "encoder", OK: true, Detail: tools.Version(ctx) + ", " + tools.PackagerVersion(ctx) + ", preset " + cfg.EncodePreset}
 }

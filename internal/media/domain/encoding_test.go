@@ -360,3 +360,35 @@ func TestJobActive(t *testing.T) {
 		}
 	}
 }
+
+func TestPackageArgs(t *testing.T) {
+	in := PackageInput{InDir: "/in", OutDir: "/out", Lang: "pol", HasAudio: true,
+		Rungs: []Rendition{{Name: "1080", Width: 1920, Height: 800}, {Name: "360", Width: 640, Height: 266}}}
+	args := PackageArgs(in)
+	for _, want := range [][]string{
+		{"in=/in/v1080.mp4,stream=video,init_segment=/out/v1080/init.mp4,segment_template=/out/v1080/$Number$.m4s,playlist_name=v1080/index.m3u8"},
+		{"in=/in/v360.mp4,stream=video,init_segment=/out/v360/init.mp4,segment_template=/out/v360/$Number$.m4s,playlist_name=v360/index.m3u8"},
+		{"in=/in/audio.mp4,stream=audio,init_segment=/out/audio/init.mp4,segment_template=/out/audio/$Number$.m4s,playlist_name=audio/index.m3u8,hls_group_id=audio,hls_name=main,language=pol"},
+		{"--segment_duration", "6"},
+		{"--default_language", "pol"},
+		{"--generate_static_live_mpd"},
+		{"--hls_master_playlist_output", "/out/master.m3u8"},
+		{"--mpd_output", "/out/manifest.mpd"},
+	} {
+		if !contains(args, want...) {
+			t.Errorf("args lack %v: %v", want, args)
+		}
+	}
+	in.HasAudio = false
+	if j := strings.Join(PackageArgs(in), " "); strings.Contains(j, "stream=audio") {
+		t.Errorf("no-audio source packages audio: %s", j)
+	}
+	for _, c := range []string{CodePackaging, CodeStreamCheck} {
+		if Permanent(c) {
+			t.Errorf("%s must be retryable", c)
+		}
+	}
+	if StreamDir != "stream" {
+		t.Errorf("StreamDir = %q", StreamDir)
+	}
+}

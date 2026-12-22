@@ -162,6 +162,10 @@ func (t *fakeTools) Run(ctx context.Context, args []string, progress func(int64,
 	return "", nil
 }
 
+func (t *fakeTools) Duration(context.Context, string) (int64, error) { return t.probe.DurationMS, nil }
+
+func (t *fakeTools) Package(context.Context, []string) (string, error) { return "", nil }
+
 func (t *fakeTools) Output(_ context.Context, path string) (app.OutputInfo, error) {
 	if o, ok := t.output[filepath.Base(path)]; ok {
 		return o, nil
