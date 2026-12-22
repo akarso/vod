@@ -1,0 +1,95 @@
+package main
+
+import (
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+)
+
+const titlesMount = "./media/titles:/srv/vod/media/titles"
+
+func composeVolumes(t *testing.T) map[string][]string {
+	t.Helper()
+	raw, err := os.ReadFile("../../deploy/docker/docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Services map[string]struct {
+			Volumes []string `yaml:"volumes"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]string{}
+	for name, s := range doc.Services {
+		out[name] = s.Volumes
+	}
+	return out
+}
+
+// The admin panel writes uploaded images; only serve may write, and only to media/titles.
+func TestDeploy_OnlyServeWritesMediaTitles(t *testing.T) {
+	vols := composeVolumes(t)
+	if !slices.Contains(vols["vod"], titlesMount) {
+		t.Errorf("vod service lacks the rw mount %q: %v", titlesMount, vols["vod"])
+	}
+	for name, vs := range vols {
+		for _, v := range vs {
+			if strings.HasPrefix(v, "./") && !strings.HasSuffix(v, ":ro") && (name != "vod" || v != titlesMount) {
+				t.Errorf("service %s mounts %q writable", name, v)
+			}
+		}
+	}
+	for _, need := range []string{"./themes:/srv/vod/theme:ro", "./media:/srv/vod/media:ro", "./seed:/srv/vod/seed:ro"} {
+		if !slices.Contains(vols["vod"], need) {
+			t.Errorf("vod service lost %q", need)
+		}
+	}
+}
+
+func TestDeploy_SystemdServeWritesMediaTitles(t *testing.T) {
+	// no "-": a missing path would be skipped silently and the whole tree stay read-only;
+	// the directory is created (as root, owned by vod) before the service starts
+	re := regexp.MustCompile(`(?m)^ReadWritePaths=/srv/vod/media/titles$`)
+	b, err := os.ReadFile("../../deploy/systemd/vod.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := regexp.MustCompile(`(?m)^ExecStartPre=\+/usr/bin/install -d -o vod -g vod -m 0755 /srv/vod/media/titles$`).FindIndex(b)
+	migrate := regexp.MustCompile(`(?m)^ExecStartPre=/usr/local/bin/vod migrate$`).FindIndex(b)
+	if pre == nil || migrate == nil || pre[0] > migrate[0] {
+		t.Errorf("vod.service must create media/titles in the first ExecStartPre (+install -d -o vod ...)")
+	}
+	for file, want := range map[string]bool{"../../deploy/systemd/vod.service": true, "../../deploy/systemd/vod-worker.service": false} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := re.Match(b); got != want {
+			t.Errorf("%s: ReadWritePaths for media/titles = %v, want %v", file, got, want)
+		}
+	}
+}
+
+func TestDeploy_NginxUploadLimit(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/nginx/vod.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := string(b)
+	if !regexp.MustCompile(`(?m)^    client_max_body_size 1m;$`).MatchString(conf) {
+		t.Error("server-wide body limit must stay 1m")
+	}
+	loc := regexp.MustCompile(`location ~ "\^/admin/titles/\[\^/\]\+/images\$" \{([^}]*)\}`).FindStringSubmatch(conf)
+	// well above the app's 10 MB: a bigger photo must reach the app, which answers with
+	// its message by the image form, not nginx's bare 413 page
+	if loc == nil || !strings.Contains(loc[1], "client_max_body_size 64m;") || !strings.Contains(loc[1], "include /etc/nginx/vod-proxy.inc;") {
+		t.Fatalf("no 64m upload location for /admin/titles/<id>/images: %v", loc)
+	}
+}

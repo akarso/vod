@@ -72,3 +72,41 @@ func TestRun_MediaImportValidationError(t *testing.T) {
 		t.Fatalf("no file: code=%d err=%q", code, errOut.String())
 	}
 }
+
+func TestRun_MediaImportForceDeletesDroppedPanelFiles(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	getenv, file, media := importEnv(t, pool.Config().ConnString())
+	if code := run(ctx, []string{"media:import", file}, &bytes.Buffer{}, &bytes.Buffer{}, getenv); code != 0 {
+		t.Fatal("first import failed")
+	}
+	// the panel adds a photo to the title
+	panelFile := filepath.Join(media, "titles", "wesele", "p.jpg")
+	if err := os.MkdirAll(filepath.Dir(panelFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(panelFile, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO title_images (title_id, position, path) SELECT id, 1, 'titles/wesele/p.jpg' FROM titles WHERE slug = 'wesele'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE titles SET panel_edited_at = now() WHERE slug = 'wesele'`); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	if code := run(ctx, []string{"media:import", file}, &out, &errOut, getenv); code != 0 || !strings.Contains(out.String(), "wesele") || !strings.Contains(out.String(), "--force") {
+		t.Fatalf("plain re-import: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if _, err := os.Stat(panelFile); err != nil {
+		t.Fatalf("plain re-import touched the panel photo: %v", err)
+	}
+	out.Reset()
+	if code := run(ctx, []string{"media:import", "--force", file}, &out, &errOut, getenv); code != 0 {
+		t.Fatalf("forced import: %q", errOut.String())
+	}
+	if _, err := os.Stat(panelFile); !os.IsNotExist(err) {
+		t.Fatalf("panel photo dropped by the forced import is still on disk: %v", err)
+	}
+}

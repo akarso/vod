@@ -1,0 +1,33 @@
+{{ define "content" }}
+<div class="head">
+  <h1>{{ t "titles.title" }}</h1>
+  <a class="button primary" href="/admin/titles/new">{{ t "titles.new" }}</a>
+</div>
+{{ if .Flash }}<p class="flash" role="status">{{ .Flash }}</p>{{ end }}
+{{ if .Titles }}
+<table class="list">
+  <thead>
+    <tr>
+      <th scope="col">{{ t "titles.col_name" }}</th>
+      <th scope="col">{{ t "titles.col_slug" }}</th>
+      <th scope="col">{{ t "titles.col_year" }}</th>
+      <th scope="col">{{ t "titles.col_status" }}</th>
+      <th scope="col">{{ t "titles.col_updated" }}</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{- range .Titles }}
+    <tr>
+      <td><a href="/admin/titles/{{ .ID }}">{{ .Name }}</a></td>
+      <td><code>{{ .Slug }}</code></td>
+      <td>{{ if .Year }}{{ .Year }}{{ end }}</td>
+      <td>{{ if .Published }}<span class="badge live">{{ t "titles.status.published" }}</span>{{ else }}<span class="badge">{{ t "titles.status.draft" }}</span>{{ end }}</td>
+      <td>{{ .Updated }}</td>
+    </tr>
+    {{- end }}
+  </tbody>
+</table>
+{{ else }}
+<p>{{ t "titles.empty" }}</p>
+{{ end }}
+{{ end }}

@@ -42,6 +42,9 @@ type Deps struct {
 	NotFound       http.Handler
 	TrustedProxies []netip.Prefix // peers whose X-Real-IP is believed
 	Log            *slog.Logger
+	// AdminRoutes registers other modules' panel pages under /admin, behind
+	// RequireAdmin and the panel's cache headers. POST routes add SameOrigin.
+	AdminRoutes func(r chi.Router)
 }
 
 // Web registers the routes.
@@ -63,11 +66,17 @@ func (w *Web) Mount(r chi.Router) error {
 		r.Use(noStore, middleware.NoCache, frameDeny)
 		r.Handle("/static/*", http.StripPrefix("/admin/static/", noListing(http.FileServerFS(w.AdminStatic))))
 		r.Get("/login", w.adminLoginForm)
-		r.With(w.sameOrigin).Post("/login", w.adminLoginSubmit)
+		r.With(w.SameOrigin).Post("/login", w.adminLoginSubmit)
 		r.With(noReferrer).Get("/login/verify", w.adminVerifyPage)
-		r.With(w.sameOrigin).Post("/login/verify", w.adminVerifySubmit)
-		r.With(w.sameOrigin).Post("/logout", w.adminLogout)
+		r.With(w.SameOrigin).Post("/login/verify", w.adminVerifySubmit)
+		r.With(w.SameOrigin).Post("/logout", w.adminLogout)
 		r.With(w.RequireAdmin).Get("/", w.adminDashboard)
+		if w.AdminRoutes != nil {
+			r.Group(func(r chi.Router) {
+				r.Use(w.RequireAdmin)
+				w.AdminRoutes(r)
+			})
+		}
 	})
 	if !w.ViewerAccounts {
 		return nil
@@ -87,11 +96,11 @@ func (w *Web) Mount(r chi.Router) error {
 			return err
 		}
 		r.With(noStore).Get(login, w.viewerLoginForm(l))
-		r.With(w.sameOrigin, noStore).Post(login, w.viewerLoginSubmit(l))
+		r.With(w.SameOrigin, noStore).Post(login, w.viewerLoginSubmit(l))
 		r.With(noReferrer, noStore).Get(login+"/verify", w.viewerVerifyPage(l))
-		r.With(w.sameOrigin, noStore).Post(login+"/verify", w.viewerVerifySubmit(l))
+		r.With(w.SameOrigin, noStore).Post(login+"/verify", w.viewerVerifySubmit(l))
 		r.With(noStore).Get(acct, w.viewerAccount(l))
-		r.With(w.sameOrigin, noStore).Post(acct+"/logout", w.viewerLogout(l))
+		r.With(w.SameOrigin, noStore).Post(acct+"/logout", w.viewerLogout(l))
 	}
 	return nil
 }
@@ -120,11 +129,12 @@ func noReferrer(next http.Handler) http.Handler {
 	})
 }
 
-// sameOrigin rejects cross-site POSTs (CSRF) on top of SameSite=Lax cookies: the browser's
+// SameOrigin rejects cross-site POSTs (CSRF) on top of SameSite=Lax cookies: the browser's
 // Sec-Fetch-Site, or else the Origin header, must say same origin. Origin matches when it
 // equals the configured public origin (scheme, host and port) or the request's own Host.
 // A POST without either header is not from a browser form and is refused.
-func (w *Web) sameOrigin(next http.Handler) http.Handler {
+// Other modules' panel POST routes use it too.
+func (w *Web) SameOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		ok := false
 		switch r.Header.Get("Sec-Fetch-Site") {
@@ -357,7 +367,7 @@ func (w *Web) adminDashboard(rw http.ResponseWriter, r *http.Request) {
 	p, _ := admin.PrincipalFrom(r.Context())
 	b := w.adminBase(w.Admin.T("dashboard.title"))
 	b.User = p.Email
-	b.Nav = []admin.NavItem{{Label: w.Admin.T("nav.dashboard"), URL: "/admin/", Active: true}}
+	b.Nav = w.Admin.Nav(r.URL.Path)
 	w.render(rw, r, http.StatusOK, "dashboard", dashboardVM{b})
 }
 

@@ -59,6 +59,13 @@ services:
     <<: *app
     command: ["serve"]
     restart: unless-stopped
+    # Images uploaded in the admin panel: the only directory the app writes to. Create it
+    # owned by the image's user first: mkdir -p media/titles && sudo chown 65532:65532 media/titles
+    volumes:
+      - ./themes:/srv/vod/theme:ro
+      - ./media:/srv/vod/media:ro
+      - ./media/titles:/srv/vod/media/titles
+      - ./seed:/srv/vod/seed:ro
     depends_on:
       postgres:
         condition: service_healthy

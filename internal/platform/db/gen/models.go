@@ -76,14 +76,17 @@ type Session struct {
 }
 
 type Title struct {
-	ID          uuid.UUID
-	Slug        string
-	Kind        string
-	Year        int32
-	DurationMin int32
-	Published   bool
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ID               uuid.UUID
+	Slug             string
+	Kind             string
+	Year             int32
+	DurationMin      int32
+	Published        bool
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	Version          int32
+	FirstPublishedAt pgtype.Timestamptz
+	PanelEditedAt    pgtype.Timestamptz
 }
 
 type TitleContributor struct {

@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"io"
 	"mime/quotedprintable"
 	"os/exec"
@@ -40,6 +41,34 @@ func waitLink(t *testing.T, a app, n int) string {
 func decodeQP(data string) (string, error) {
 	b, err := readAll(quotedprintable.NewReader(strings.NewReader(data)))
 	return string(b), err
+}
+
+// signInAdmin creates an admin and signs the browser in through the e-mailed link
+// (mail number n in the test relay).
+func signInAdmin(t *testing.T, a app, ctx context.Context, email string, n int) {
+	t.Helper()
+	create := exec.Command(a.bin, "admin:create", email)
+	create.Env = a.env
+	if out, err := create.CombinedOutput(); err != nil {
+		t.Fatalf("admin:create: %v\n%s", err, out)
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(a.base+"/admin/login"),
+		chromedp.WaitVisible("#email"),
+		chromedp.SendKeys("#email", email),
+		chromedp.Click(`button[type=submit]`),
+		chromedp.WaitVisible(`[role=status]`),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(waitLink(t, a, n)),
+		chromedp.WaitVisible(`button.primary`),
+		chromedp.Click(`button.primary`),
+		chromedp.WaitVisible(`.logout`),
+	); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestAdminSignsInWithEmailedLink(t *testing.T) {

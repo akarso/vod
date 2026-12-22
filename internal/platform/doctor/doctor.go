@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/akarso/vod/internal/platform/config"
@@ -45,7 +47,45 @@ func Run(ctx context.Context, cfg config.Config, db Pinger) []Check {
 			out = append(out, Check{Name: d.name, OK: true, Detail: d.dir})
 		}
 	}
+	if cfg.MediaDir != "" {
+		out = append(out, mediaTitlesWritable(cfg.MediaDir))
+	}
 	return out
+}
+
+var geteuid = os.Geteuid
+
+// mediaTitlesWritable: the admin panel stores uploaded images in <media_dir>/titles,
+// the only directory serve writes to. It only looks: run as another user it would
+// otherwise create the directory with the wrong owner and report OK.
+func mediaTitlesWritable(media string) Check {
+	const name = "media_titles_writable"
+	dir := filepath.Join(media, "titles")
+	st, err := os.Stat(dir)
+	switch {
+	case os.IsNotExist(err):
+		return Check{Name: name, Detail: dir + " is missing; create it owned by the app user (see deploy/README.md)"}
+	case err != nil:
+		return Check{Name: name, Detail: err.Error()}
+	case !st.IsDir():
+		return Check{Name: name, Detail: dir + " is not a directory"}
+	}
+	owner := "owner uid ?"
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+		owner = fmt.Sprintf("owner uid %d", sys.Uid)
+	}
+	if geteuid() == 0 {
+		return Check{Name: name, Detail: fmt.Sprintf("%s (%s): running as root proves nothing about the app user; run sudo -u vod vod doctor", dir, owner)}
+	}
+	f, err := os.CreateTemp(dir, ".doctor-*")
+	if err != nil {
+		return Check{Name: name, Detail: fmt.Sprintf("%s (%s): %v", dir, owner, err)}
+	}
+	_ = f.Close()
+	if err := os.Remove(f.Name()); err != nil {
+		return Check{Name: name, Detail: err.Error()}
+	}
+	return Check{Name: name, OK: true, Detail: fmt.Sprintf("%s (%s)", dir, owner)}
 }
 
 // AllOK reports whether every check passed.

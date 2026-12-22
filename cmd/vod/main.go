@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	catalogadmin "github.com/akarso/vod/internal/catalog/adapters/adminweb"
+	catalogfiles "github.com/akarso/vod/internal/catalog/adapters/files"
 	catalogpg "github.com/akarso/vod/internal/catalog/adapters/postgres"
 	catalogweb "github.com/akarso/vod/internal/catalog/adapters/web"
 	catalogapp "github.com/akarso/vod/internal/catalog/app"
@@ -124,7 +126,7 @@ func runWorker(e env) error {
 	}
 	bus.SetShutdownTimeout(e.cfg.ShutdownTimeout)
 	bus.SetLogger(logx.New(e.cfg.LogLevel))
-	// Module subscriptions are registered here as modules appear.
+	registerSubscriptions(bus)
 	pctx, stopPurge := context.WithCancel(e.ctx)
 	purged := make(chan struct{})
 	go func() {
@@ -135,6 +137,12 @@ func runWorker(e env) error {
 	stopPurge()
 	<-purged // finish before the pool closes
 	return err
+}
+
+// registerSubscriptions registers every module's event subscribers. serve and worker
+// both call it: Publish enqueues one delivery per subscriber known to the publishing process.
+func registerSubscriptions(bus *eventbus.Bus) {
+	_ = bus // no subscribers yet (TitlePublished / TitleUnpublished have none in S4)
 }
 
 func runServe(e env) error {
@@ -173,9 +181,24 @@ func runServe(e env) error {
 	if err != nil {
 		return err
 	}
-	if err := adminR.Check(); err != nil {
+	adminR.AddNav("nav.titles", "/admin/titles")
+	if err := adminR.Check(catalogadmin.CheckFixtures()); err != nil {
 		return err
 	}
+	bus, err := eventbus.New(pool, time.Now) // serve only publishes; the worker delivers
+	if err != nil {
+		return err
+	}
+	registerSubscriptions(bus)
+	var images catalogapp.ImageStore
+	if e.cfg.MediaDir != "" {
+		store, err := catalogfiles.NewImageStore(e.cfg.MediaDir)
+		if err != nil {
+			return err
+		}
+		images = store
+	}
+	editor := catalogapp.NewEditor(catalogpg.NewAdminRepo(pool, bus, time.Now), images, engine.DefaultLocale(), engine.Locales(), time.Now)
 	idMail := loginMailer{engine: get, mail: mailer, ttl: 15 * time.Minute, site: e.cfg.SiteName}
 	idSvc := newIdentity(pool, e.cfg, idMail, log)
 	defer func() { // stop new sign-in mails; give those in flight a few seconds (below Docker's 10s stop grace)
@@ -185,6 +208,7 @@ func runServe(e env) error {
 	}()
 	idWeb := identityweb.New(identityweb.Deps{Svc: idSvc, Admin: adminR, AdminStatic: theme.NewStatic(adminweb.FS, vendor.FS), Engine: get,
 		SiteName: e.cfg.SiteName, ViewerAccounts: e.cfg.ViewerAccounts, BaseURL: e.cfg.BaseURL, TrustedProxies: e.cfg.TrustedProxies, Log: log})
+	idWeb.AdminRoutes = catalogadmin.Routes(catalogadmin.Deps{Editor: editor, Admin: adminR, SameOrigin: idWeb.SameOrigin, Engine: get, SiteName: e.cfg.SiteName, Log: log})
 	var mountErr error
 	router := httpx.NewRouter(httpx.Deps{Log: log, Pinger: pool, Mount: func(r chi.Router) {
 		if err := idWeb.Mount(r); err != nil {
