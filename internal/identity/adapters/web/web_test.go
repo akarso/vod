@@ -55,7 +55,7 @@ type env struct {
 	mail *mailbox
 }
 
-func setup(t *testing.T, viewerAccounts bool) env {
+func setup(t *testing.T, viewerAccounts bool, opts ...func(*web.Deps)) env {
 	t.Helper()
 	pool := testdb.New(t)
 	mb := &mailbox{}
@@ -74,8 +74,12 @@ func setup(t *testing.T, viewerAccounts bool) env {
 		t.Fatal(err)
 	}
 	engine.WithAccounts(viewerAccounts)
-	w := web.New(web.Deps{Svc: svc, Admin: rend, AdminStatic: theme.NewStatic(adminfs.FS, vendor.FS), Engine: func() (*theme.Engine, error) { return engine, nil },
-		SiteName: "VOD", ViewerAccounts: viewerAccounts, BaseURL: "https://vod.example.pl", Log: log})
+	d := web.Deps{Svc: svc, Admin: rend, AdminStatic: theme.NewStatic(adminfs.FS, vendor.FS), Engine: func() (*theme.Engine, error) { return engine, nil },
+		SiteName: "VOD", ViewerAccounts: viewerAccounts, BaseURL: "https://vod.example.pl", Log: log}
+	for _, o := range opts {
+		o(&d)
+	}
+	w := web.New(d)
 	r := chi.NewRouter()
 	if err := w.Mount(r); err != nil {
 		t.Fatal(err)
@@ -321,5 +325,45 @@ func TestOriginMatchesConfiguredBaseURLWithPort(t *testing.T) {
 	e.h.ServeHTTP(rec, req)
 	if rec.Code != 303 {
 		t.Fatalf("public origin must be accepted: %d", rec.Code)
+	}
+}
+
+func TestAdminRoutes_MountedUnderAdmin(t *testing.T) {
+	var got admin.Principal
+	e := setup(t, false, func(d *web.Deps) {
+		d.Admin.AddNav("nav.dashboard", "/admin/titles")
+		d.AdminRoutes = func(r chi.Router) {
+			r.Get("/titles", func(rw http.ResponseWriter, r *http.Request) {
+				got, _ = admin.PrincipalFrom(r.Context())
+				_, _ = io.WriteString(rw, "titles page")
+			})
+		}
+	})
+	if rec := e.do("GET", "/admin/titles", nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/login" {
+		t.Fatalf("anonymous: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	c := e.adminSession(t)
+	rec := e.do("GET", "/admin/titles", nil, c)
+	if rec.Code != 200 || rec.Body.String() != "titles page" || got.Email != "admin@example.pl" {
+		t.Fatalf("signed in: %d %q principal=%+v", rec.Code, rec.Body.String(), got)
+	}
+	if rec.Header().Get("Cache-Control") == "" {
+		t.Error("module routes miss the panel's no-store headers")
+	}
+	dash := e.do("GET", "/admin/", nil, c).Body.String()
+	if !strings.Contains(dash, `href="/admin/titles"`) || !strings.Contains(dash, `<a href="/admin/" aria-current="page">`) {
+		t.Fatalf("dashboard nav does not come from the renderer:\n%s", dash)
+	}
+}
+
+func TestSameOrigin_Exported(t *testing.T) {
+	w := web.New(web.Deps{BaseURL: "https://vod.example.pl"})
+	h := w.SameOrigin(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { rw.WriteHeader(204) }))
+	req := httptest.NewRequest("POST", "/admin/titles", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site POST: %d", rec.Code)
 	}
 }

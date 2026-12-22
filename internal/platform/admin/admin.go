@@ -42,7 +42,10 @@ type Renderer struct {
 	static fs.FS
 	pages  map[string]*template.Template
 	hashes sync.Map
+	nav    []navEntry
 }
+
+type navEntry struct{ labelKey, url string }
 
 // New parses the panel. static is the /admin/static/ file tree (used by the asset func).
 func New(adminFS fs.FS, static fs.FS, defaultLocale string) (*Renderer, error) {
@@ -50,7 +53,8 @@ func New(adminFS fs.FS, static fs.FS, defaultLocale string) (*Renderer, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Renderer{locale: defaultLocale, bundle: bundle, static: static, pages: map[string]*template.Template{}}
+	r := &Renderer{locale: defaultLocale, bundle: bundle, static: static, pages: map[string]*template.Template{},
+		nav: []navEntry{{"nav.dashboard", "/admin/"}}}
 	layout, err := fs.ReadFile(adminFS, "layouts/base.html")
 	if err != nil {
 		return nil, fmt.Errorf("admin: %w", err)
@@ -118,14 +122,36 @@ func (r *Renderer) Render(w io.Writer, page string, vm any) error {
 	return err
 }
 
-// Check renders every page with an empty view-model of the given base (startup self-test).
-func (r *Renderer) Check() error {
+// AddNav appends a menu item (label is an i18n key). Call at startup, before serving.
+func (r *Renderer) AddNav(labelKey, url string) { r.nav = append(r.nav, navEntry{labelKey, url}) }
+
+// Nav is the menu for a request path: an item is active when the path is its URL or
+// lies below it; the dashboard (/admin/) only on an exact match.
+func (r *Renderer) Nav(currentPath string) []NavItem {
+	out := make([]NavItem, len(r.nav))
+	for i, n := range r.nav {
+		active := currentPath == n.url
+		if !active && !strings.HasSuffix(n.url, "/") {
+			active = strings.HasPrefix(currentPath, n.url+"/")
+		}
+		out[i] = NavItem{Label: r.T(n.labelKey), URL: n.url, Active: active}
+	}
+	return out
+}
+
+// Check renders every page (startup self-test): pages in fixtures with their
+// view-model, the others with an empty one of the given base.
+func (r *Renderer) Check(fixtures map[string]any) error {
 	type vm struct {
 		Base
 		Mode, Email, Error, Token string
 	}
 	for name := range r.pages {
-		if err := r.Render(io.Discard, name, vm{Base: Base{Title: name, SiteName: "VOD", Locale: r.locale}}); err != nil {
+		var model any = vm{Base: Base{Title: name, SiteName: "VOD", Locale: r.locale}}
+		if f, ok := fixtures[name]; ok {
+			model = f
+		}
+		if err := r.Render(io.Discard, name, model); err != nil {
 			return err
 		}
 	}

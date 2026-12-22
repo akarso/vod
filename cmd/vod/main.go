@@ -124,7 +124,7 @@ func runWorker(e env) error {
 	}
 	bus.SetShutdownTimeout(e.cfg.ShutdownTimeout)
 	bus.SetLogger(logx.New(e.cfg.LogLevel))
-	// Module subscriptions are registered here as modules appear.
+	registerSubscriptions(bus)
 	pctx, stopPurge := context.WithCancel(e.ctx)
 	purged := make(chan struct{})
 	go func() {
@@ -135,6 +135,12 @@ func runWorker(e env) error {
 	stopPurge()
 	<-purged // finish before the pool closes
 	return err
+}
+
+// registerSubscriptions registers every module's event subscribers. serve and worker
+// both call it: Publish enqueues one delivery per subscriber known to the publishing process.
+func registerSubscriptions(bus *eventbus.Bus) {
+	_ = bus // no subscribers yet (TitlePublished / TitleUnpublished have none in S4)
 }
 
 func runServe(e env) error {
@@ -173,7 +179,7 @@ func runServe(e env) error {
 	if err != nil {
 		return err
 	}
-	if err := adminR.Check(); err != nil {
+	if err := adminR.Check(nil); err != nil {
 		return err
 	}
 	idMail := loginMailer{engine: get, mail: mailer, ttl: 15 * time.Minute, site: e.cfg.SiteName}

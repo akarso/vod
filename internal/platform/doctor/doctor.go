@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/akarso/vod/internal/platform/config"
@@ -45,7 +46,29 @@ func Run(ctx context.Context, cfg config.Config, db Pinger) []Check {
 			out = append(out, Check{Name: d.name, OK: true, Detail: d.dir})
 		}
 	}
+	if cfg.MediaDir != "" {
+		out = append(out, mediaTitlesWritable(cfg.MediaDir))
+	}
 	return out
+}
+
+// mediaTitlesWritable: the admin panel stores uploaded images in <media_dir>/titles,
+// the only directory serve writes to.
+func mediaTitlesWritable(media string) Check {
+	const name = "media_titles_writable"
+	dir := filepath.Join(media, "titles")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return Check{Name: name, Detail: err.Error()}
+	}
+	f, err := os.CreateTemp(dir, ".doctor-*")
+	if err != nil {
+		return Check{Name: name, Detail: err.Error()}
+	}
+	_ = f.Close()
+	if err := os.Remove(f.Name()); err != nil {
+		return Check{Name: name, Detail: err.Error()}
+	}
+	return Check{Name: name, OK: true, Detail: dir}
 }
 
 // AllOK reports whether every check passed.
