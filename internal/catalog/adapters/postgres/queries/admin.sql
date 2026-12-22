@@ -7,7 +7,7 @@ SELECT id, slug, year, duration_min, published, first_published_at, version, upd
 FROM titles WHERE id = $1;
 
 -- name: AdminLockTitle :one
-SELECT slug, published, version FROM titles WHERE id = $1 FOR UPDATE;
+SELECT slug, published, version, (first_published_at IS NOT NULL)::boolean AS slug_locked FROM titles WHERE id = $1 FOR UPDATE;
 
 -- name: AdminInsertTitle :exec
 INSERT INTO titles (id, slug, year, duration_min, panel_edited_at) VALUES ($1, $2, $3, $4, now());

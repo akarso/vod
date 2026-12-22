@@ -20,6 +20,7 @@ type fakeAdmin struct {
 	nextID    int
 	createErr error
 	addErr    error
+	updateErr error
 	calls     []string
 	published []string // "id:true:user"
 }
@@ -69,6 +70,9 @@ func (f *fakeAdmin) bump(id string, version int) (*domain.AdminTitle, error) {
 
 func (f *fakeAdmin) Update(_ context.Context, id string, version int, in domain.TitleInput) error {
 	f.calls = append(f.calls, "update")
+	if f.updateErr != nil {
+		return f.updateErr
+	}
 	t, err := f.bump(id, version)
 	if err != nil {
 		return err
@@ -205,6 +209,16 @@ func TestEditor_SlugLockedAfterUnpublish(t *testing.T) {
 	fe, err = ed.Update(context.Background(), "a", 1, input("wesele"))
 	if err != nil || fe != nil {
 		t.Fatalf("Update same slug = %v, %v", fe, err)
+	}
+}
+
+func TestEditor_SlugLockedByRepoIsFieldError(t *testing.T) {
+	ed, repo, _ := newEditor(t)
+	repo.put(domain.AdminTitle{ID: "a", Slug: "wesele", Version: 1})
+	repo.updateErr = domain.ErrSlugLocked
+	fe, err := ed.Update(context.Background(), "a", 1, input("inny"))
+	if err != nil || fe["slug"] != "err.slug_locked" {
+		t.Fatalf("Update = %v, %v", fe, err)
 	}
 }
 

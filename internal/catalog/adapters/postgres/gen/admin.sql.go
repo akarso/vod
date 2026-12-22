@@ -121,19 +121,25 @@ func (q *Queries) AdminListTitles(ctx context.Context) ([]AdminListTitlesRow, er
 }
 
 const adminLockTitle = `-- name: AdminLockTitle :one
-SELECT slug, published, version FROM titles WHERE id = $1 FOR UPDATE
+SELECT slug, published, version, (first_published_at IS NOT NULL)::boolean AS slug_locked FROM titles WHERE id = $1 FOR UPDATE
 `
 
 type AdminLockTitleRow struct {
-	Slug      string
-	Published bool
-	Version   int32
+	Slug       string
+	Published  bool
+	Version    int32
+	SlugLocked bool
 }
 
 func (q *Queries) AdminLockTitle(ctx context.Context, id uuid.UUID) (AdminLockTitleRow, error) {
 	row := q.db.QueryRow(ctx, adminLockTitle, id)
 	var i AdminLockTitleRow
-	err := row.Scan(&i.Slug, &i.Published, &i.Version)
+	err := row.Scan(
+		&i.Slug,
+		&i.Published,
+		&i.Version,
+		&i.SlugLocked,
+	)
 	return i, err
 }
 

@@ -179,7 +179,10 @@ func (r *AdminRepo) change(ctx context.Context, id string, version int, fn func(
 }
 
 func (r *AdminRepo) Update(ctx context.Context, id string, version int, in domain.TitleInput) error {
-	err := r.change(ctx, id, version, func(_ pgx.Tx, q *gen.Queries, uid uuid.UUID, _ gen.AdminLockTitleRow) error {
+	err := r.change(ctx, id, version, func(_ pgx.Tx, q *gen.Queries, uid uuid.UUID, cur gen.AdminLockTitleRow) error {
+		if cur.SlugLocked && in.Slug != cur.Slug {
+			return domain.ErrSlugLocked
+		}
 		if err := q.AdminUpdateTitle(ctx, gen.AdminUpdateTitleParams{ID: uid, Slug: in.Slug, Year: int32(in.Year), DurationMin: int32(in.DurationMin)}); err != nil {
 			return err
 		}

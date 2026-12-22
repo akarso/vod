@@ -294,3 +294,55 @@ func TestRepo_ListAllIncludesDrafts(t *testing.T) {
 		t.Fatalf("list = %+v", list)
 	}
 }
+
+// The slug lock is enforced on the locked row, not only by the editor's earlier read.
+func TestRepo_UpdateRefusesSlugChangeAfterPublication(t *testing.T) {
+	r, _ := newAdmin(t)
+	ctx := context.Background()
+	id := mustCreate(t, r, "wesele")
+	if err := r.SetPublished(ctx, id, 1, true, "u"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetPublished(ctx, id, 2, false, "u"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Update(ctx, id, 3, in("inny")); !errors.Is(err, domain.ErrSlugLocked) {
+		t.Fatalf("Update err = %v, want ErrSlugLocked", err)
+	}
+	if got := mustGet(t, r, id); got.Slug != "wesele" || got.Version != 3 {
+		t.Fatalf("after refused update: %+v", got)
+	}
+	if err := r.Update(ctx, id, 3, in("wesele")); err != nil {
+		t.Fatalf("same slug: %v", err)
+	}
+}
+
+// Two saves of the same version at the same time: exactly one wins.
+func TestRepo_ConcurrentUpdatesOneWins(t *testing.T) {
+	r, _ := newAdmin(t)
+	id := mustCreate(t, r, "wesele")
+	const n = 8
+	errs := make(chan error, n)
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		go func() {
+			<-start
+			errs <- r.Update(context.Background(), id, 1, in("wesele"))
+		}()
+	}
+	close(start)
+	ok, conflicts := 0, 0
+	for i := 0; i < n; i++ {
+		switch err := <-errs; {
+		case err == nil:
+			ok++
+		case errors.Is(err, domain.ErrVersionConflict):
+			conflicts++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if ok != 1 || conflicts != n-1 || mustGet(t, r, id).Version != 2 {
+		t.Fatalf("ok=%d conflicts=%d", ok, conflicts)
+	}
+}

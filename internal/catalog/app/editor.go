@@ -115,8 +115,11 @@ func (e *Editor) Update(ctx context.Context, id string, version int, in domain.T
 		return fe, nil
 	}
 	err = e.repo.Update(ctx, id, version, in)
-	if errors.Is(err, domain.ErrSlugTaken) {
+	switch {
+	case errors.Is(err, domain.ErrSlugTaken):
 		return domain.FieldErrors{"slug": "err.slug_taken"}, nil
+	case errors.Is(err, domain.ErrSlugLocked): // published between our read and the write
+		return domain.FieldErrors{"slug": "err.slug_locked"}, nil
 	}
 	return nil, err
 }
