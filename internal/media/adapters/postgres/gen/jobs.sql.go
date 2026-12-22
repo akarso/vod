@@ -188,6 +188,35 @@ func (q *Queries) FinishJob(ctx context.Context, arg FinishJobParams) ([]uuid.UU
 	return items, nil
 }
 
+const holdJob = `-- name: HoldJob :many
+SELECT id FROM encoding_jobs WHERE id = $1 AND lease_token = $2 AND state = 'running' FOR UPDATE
+`
+
+type HoldJobParams struct {
+	ID         uuid.UUID
+	LeaseToken pgtype.UUID
+}
+
+func (q *Queries) HoldJob(ctx context.Context, arg HoldJobParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, holdJob, arg.ID, arg.LeaseToken)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertJob = `-- name: InsertJob :execrows
 INSERT INTO encoding_jobs (id, asset_id, state, created_by, created_at)
 VALUES ($1, $2, 'queued', $3, clock_timestamp())

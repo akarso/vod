@@ -198,7 +198,7 @@ func (q *Queries) InsertRendition(ctx context.Context, arg InsertRenditionParams
 }
 
 const knownKeys = `-- name: KnownKeys :many
-SELECT original_key FROM assets WHERE original_key = ANY($1::text[])
+SELECT original_key FROM assets WHERE original_key = ANY($1::text[]) AND state <> 'superseded'
 `
 
 func (q *Queries) KnownKeys(ctx context.Context, dollar_1 []string) ([]string, error) {
@@ -260,6 +260,16 @@ func (q *Queries) LockAsset(ctx context.Context, id uuid.UUID) ([]Asset, error) 
 	return items, nil
 }
 
+const lockTitleAssets = `-- name: LockTitleAssets :exec
+SELECT id FROM assets WHERE title_id = $1 ORDER BY id FOR UPDATE
+`
+
+// Lock order for title-wide changes: every asset of the title by id, then jobs.
+func (q *Queries) LockTitleAssets(ctx context.Context, titleID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockTitleAssets, titleID)
+	return err
+}
+
 const markAssetEncoded = `-- name: MarkAssetEncoded :exec
 UPDATE assets SET state = 'encoded', duration_ms = $2, width = $3, height = $4, has_audio = $5
 WHERE id = $1
@@ -282,6 +292,54 @@ func (q *Queries) MarkAssetEncoded(ctx context.Context, arg MarkAssetEncodedPara
 		arg.HasAudio,
 	)
 	return err
+}
+
+const markAssetReady = `-- name: MarkAssetReady :exec
+UPDATE assets SET state = 'ready' WHERE id = $1
+`
+
+func (q *Queries) MarkAssetReady(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, markAssetReady, id)
+	return err
+}
+
+const playingAsset = `-- name: PlayingAsset :many
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+FROM assets WHERE title_id = $1 AND state = 'ready'
+`
+
+func (q *Queries) PlayingAsset(ctx context.Context, titleID uuid.UUID) ([]Asset, error) {
+	rows, err := q.db.Query(ctx, playingAsset, titleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Asset
+	for rows.Next() {
+		var i Asset
+		if err := rows.Scan(
+			&i.ID,
+			&i.TitleID,
+			&i.State,
+			&i.OriginalKey,
+			&i.OriginalName,
+			&i.SizeBytes,
+			&i.UploadID,
+			&i.UploadedBy,
+			&i.CreatedAt,
+			&i.DurationMs,
+			&i.Width,
+			&i.Height,
+			&i.HasAudio,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const renditions = `-- name: Renditions :many
@@ -358,6 +416,51 @@ type SupersedeOthersParams struct {
 
 func (q *Queries) SupersedeOthers(ctx context.Context, arg SupersedeOthersParams) ([]Asset, error) {
 	rows, err := q.db.Query(ctx, supersedeOthers, arg.TitleID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Asset
+	for rows.Next() {
+		var i Asset
+		if err := rows.Scan(
+			&i.ID,
+			&i.TitleID,
+			&i.State,
+			&i.OriginalKey,
+			&i.OriginalName,
+			&i.SizeBytes,
+			&i.UploadID,
+			&i.UploadedBy,
+			&i.CreatedAt,
+			&i.DurationMs,
+			&i.Width,
+			&i.Height,
+			&i.HasAudio,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const supersedeOthersForReady = `-- name: SupersedeOthersForReady :many
+UPDATE assets SET state = 'superseded'
+WHERE title_id = $1 AND id <> $2 AND state <> 'superseded'
+RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+`
+
+type SupersedeOthersForReadyParams struct {
+	TitleID uuid.UUID
+	ID      uuid.UUID
+}
+
+func (q *Queries) SupersedeOthersForReady(ctx context.Context, arg SupersedeOthersForReadyParams) ([]Asset, error) {
+	rows, err := q.db.Query(ctx, supersedeOthersForReady, arg.TitleID, arg.ID)
 	if err != nil {
 		return nil, err
 	}

@@ -23,6 +23,18 @@ type Claimed struct {
 	Job   domain.Job
 	Asset domain.Asset
 	Token string
+	// Renditions are the stored rungs when the asset is encoded already
+	// (the job only packages); empty otherwise.
+	Renditions []domain.Rendition
+}
+
+// ReadyResult is what Ready did. Superseded: a newer upload replaced the
+// asset meanwhile, the job was cancelled and its output must be deleted.
+// Replaced: the assets this one replaced (the title's previous ready one),
+// whose files may go.
+type ReadyResult struct {
+	Superseded bool
+	Replaced   []domain.Asset
 }
 
 // EncodeResult is what a finished job stores on its asset.
@@ -42,10 +54,14 @@ type JobStore interface {
 	// Renew stores progress, extends the lease and reports whether
 	// cancelling was requested.
 	Renew(ctx context.Context, jobID, token string, progress float64, etaSeconds int, lease time.Duration) (cancel bool, err error)
-	// Succeed finishes the job and marks the asset encoded. When the asset
-	// was superseded meanwhile, the job is cancelled instead and
-	// superseded is true: the output must be deleted.
-	Succeed(ctx context.Context, jobID, token string, r EncodeResult) (superseded bool, err error)
+	// MarkEncoded stores the encoding on the asset (state encoded) and
+	// keeps the job running for packaging. When the asset was superseded
+	// meanwhile, the job is cancelled instead and superseded is true: the
+	// output must be deleted.
+	MarkEncoded(ctx context.Context, jobID, token string, r EncodeResult) (superseded bool, err error)
+	// Ready finishes the job, marks the asset ready and supersedes the
+	// title's other assets, in one transaction with AssetReady.
+	Ready(ctx context.Context, jobID, token string) (ReadyResult, error)
 	Fail(ctx context.Context, jobID, token, code, detail string) error
 	Cancel(ctx context.Context, jobID, token string) error
 	// Release puts the job back in the queue (planned shutdown).
@@ -401,7 +417,12 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 			serr = e.js.Fail(final, c.Job.ID, c.Token, domain.CodeOutputCheck, perr.Error())
 			break
 		}
-		superseded, err := e.js.Succeed(final, c.Job.ID, c.Token, res)
+		superseded, err := e.js.MarkEncoded(final, c.Job.ID, c.Token, res)
+		if err == nil && !superseded {
+			var rr ReadyResult
+			rr, err = e.js.Ready(final, c.Job.ID, c.Token)
+			superseded = rr.Superseded
+		}
 		serr = err
 		if err == nil && superseded {
 			log.Info("encoder.superseded_output_deleted")

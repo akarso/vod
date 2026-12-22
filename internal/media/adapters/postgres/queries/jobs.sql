@@ -42,6 +42,9 @@ RETURNING cancel_requested;
 -- name: JobAsset :many
 SELECT asset_id FROM encoding_jobs WHERE id = $1 AND lease_token = $2 AND state = 'running';
 
+-- name: HoldJob :many
+SELECT id FROM encoding_jobs WHERE id = $1 AND lease_token = $2 AND state = 'running' FOR UPDATE;
+
 -- name: FinishJob :many
 UPDATE encoding_jobs SET state = sqlc.arg(state), error_code = sqlc.narg(error_code), error_detail = sqlc.narg(error_detail),
     progress = CASE WHEN sqlc.arg(state) = 'succeeded' THEN 1 ELSE progress END, eta_seconds = NULL,

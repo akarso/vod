@@ -84,6 +84,15 @@ func (r *fakeRepo) Current(_ context.Context, titleID string) (*domain.Asset, er
 	return nil, nil
 }
 
+func (r *fakeRepo) Playing(_ context.Context, titleID string) (*domain.Asset, error) {
+	for i := range r.assets {
+		if r.assets[i].TitleID == titleID && r.assets[i].State == domain.StateReady {
+			return &r.assets[i], nil
+		}
+	}
+	return nil, nil
+}
+
 func (r *fakeRepo) KnownKeys(_ context.Context, keys []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, k := range keys {

@@ -86,15 +86,25 @@ func (s *fakeStore) Renew(_ context.Context, _, _ string, p float64, _ int, _ ti
 
 // The writes below fail on a done context, like the database would.
 
-func (s *fakeStore) Succeed(ctx context.Context, _, _ string, r app.EncodeResult) (bool, error) {
+func (s *fakeStore) MarkEncoded(ctx context.Context, _, _ string, r app.EncodeResult) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	s.add(call{Op: "succeed"})
 	s.mu.Lock()
 	s.result = &r
 	s.mu.Unlock()
+	if s.succeedSp {
+		s.add(call{Op: "succeed"})
+	}
 	return s.succeedSp, nil
+}
+
+func (s *fakeStore) Ready(ctx context.Context, _, _ string) (app.ReadyResult, error) {
+	if err := ctx.Err(); err != nil {
+		return app.ReadyResult{}, err
+	}
+	s.add(call{Op: "succeed"})
+	return app.ReadyResult{}, nil
 }
 
 func (s *fakeStore) Fail(ctx context.Context, _, _, code, detail string) error {

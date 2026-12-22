@@ -96,7 +96,7 @@ func TestEncoderIntegration_EncodesUploadedAsset(t *testing.T) {
 		t.Fatalf("Step = %v, %v", ok, err)
 	}
 	cur, err := it.repo.Current(ctx, a.TitleID)
-	if err != nil || cur.State != domain.StateEncoded || cur.Width != 640 || cur.Height != 360 || !cur.HasAudio || cur.DurationMS < 3900 {
+	if err != nil || cur.State != domain.StateReady || cur.Width != 640 || cur.Height != 360 || !cur.HasAudio || cur.DurationMS < 3900 {
 		t.Fatalf("asset = %+v, %v", cur, err)
 	}
 	rs, _ := it.repo.Renditions(ctx, a.ID)

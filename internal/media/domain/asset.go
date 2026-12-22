@@ -16,6 +16,9 @@ const (
 	StateUploaded AssetState = "uploaded"
 	// StateEncoded: the quality ladder is encoded and waits for packaging.
 	StateEncoded AssetState = "encoded"
+	// StateReady: packaged for streaming; viewers watch it. A title has
+	// at most one, and a newer upload keeps it until that one is ready.
+	StateReady AssetState = "ready"
 	// StateSuperseded: a newer upload for the same title replaced it.
 	StateSuperseded AssetState = "superseded"
 )
