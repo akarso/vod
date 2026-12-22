@@ -54,7 +54,18 @@ func TestDeploy_OnlyServeWritesMediaTitles(t *testing.T) {
 }
 
 func TestDeploy_SystemdServeWritesMediaTitles(t *testing.T) {
-	re := regexp.MustCompile(`(?m)^ReadWritePaths=-?/srv/vod/media/titles$`)
+	// no "-": a missing path would be skipped silently and the whole tree stay read-only;
+	// the directory is created (as root, owned by vod) before the service starts
+	re := regexp.MustCompile(`(?m)^ReadWritePaths=/srv/vod/media/titles$`)
+	b, err := os.ReadFile("../../deploy/systemd/vod.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := regexp.MustCompile(`(?m)^ExecStartPre=\+/usr/bin/install -d -o vod -g vod -m 0755 /srv/vod/media/titles$`).FindIndex(b)
+	migrate := regexp.MustCompile(`(?m)^ExecStartPre=/usr/local/bin/vod migrate$`).FindIndex(b)
+	if pre == nil || migrate == nil || pre[0] > migrate[0] {
+		t.Errorf("vod.service must create media/titles in the first ExecStartPre (+install -d -o vod ...)")
+	}
 	for file, want := range map[string]bool{"../../deploy/systemd/vod.service": true, "../../deploy/systemd/vod-worker.service": false} {
 		b, err := os.ReadFile(file)
 		if err != nil {
