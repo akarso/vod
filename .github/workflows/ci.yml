@@ -43,10 +43,13 @@ jobs:
         run: go build -mod=vendor -o bin/vod ./cmd/vod
 
       - name: theme:check
-        run: ./bin/vod theme:check
+        run: |
+          ./bin/vod theme:check
+          VOD_THEME_DIR=themes/polonia ./bin/vod theme:check
 
       - name: vendored JS checksums
         run: |
           scripts/verify-vendor.test.sh
           scripts/verify-vendor.sh
           scripts/verify-vendor.sh e2e/vendor
+          scripts/verify-vendor.sh themes/polonia/static/fonts

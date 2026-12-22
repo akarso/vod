@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="{{ .Locale }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ .Title }} · {{ .SiteName }}</title>
+  {{- if .Description }}
+  <meta name="description" content="{{ .Description }}">
+  {{- end }}
+  {{- if .Canonical }}
+  <link rel="canonical" href="{{ .Canonical }}">
+  {{- end }}
+  {{- range .Hreflang }}
+  <link rel="alternate" hreflang="{{ .Locale }}" href="{{ .AbsURL }}">
+  {{- end }}
+  {{- if .XDefault }}
+  <link rel="alternate" hreflang="x-default" href="{{ .XDefault }}">
+  {{- end }}
+  <meta property="og:site_name" content="{{ .SiteName }}">
+  <meta property="og:title" content="{{ .Title }}">
+  <meta property="og:type" content="{{ .OGType }}">
+  {{- if .Description }}
+  <meta property="og:description" content="{{ .Description }}">
+  {{- end }}
+  {{- if .Canonical }}
+  <meta property="og:url" content="{{ .Canonical }}">
+  {{- end }}
+  {{- if .OGImage }}
+  <meta property="og:image" content="{{ .OGImage }}">
+  {{- end }}
+  <meta property="og:locale" content="{{ .Locale }}">
+  <link rel="preload" href="/static/fonts/pt-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/fonts/pt-serif-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <meta name="theme-color" content="#121212">
+  <link rel="stylesheet" href="{{ asset "css/theme.css" }}">
+  <script defer src="{{ asset "vendor/alpine.min.js" }}"></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">{{ t "a11y.skip_to_content" }}</a>
+  {{ template "partials/header.html" . }}
+  <main id="content">
+    {{ block "content" . }}{{ end }}
+  </main>
+  {{ template "partials/footer.html" . }}
+</body>
+</html>
