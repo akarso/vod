@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math"
 	"os"
@@ -586,7 +587,10 @@ func (e *Encoder) pack(ctx context.Context, c *Claimed, prog *progress) (string,
 		return "", err
 	}
 	args := domain.PackageArgs(domain.PackageInput{InDir: in, OutDir: out, Lang: e.c.AudioLang, Rungs: rends, HasAudio: want.HasAudio})
-	if tail, err := e.t.Package(ctx, args); err != nil {
+	stopWatch := e.watchGrowth(out, prog)
+	tail, err := e.t.Package(ctx, args)
+	stopWatch()
+	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -605,6 +609,43 @@ func (e *Encoder) pack(ctx context.Context, c *Claimed, prog *progress) (string,
 		return "", err
 	}
 	return out, nil
+}
+
+// watchGrowth marks progress while the packager writes into dir: a long
+// show on a slow disk takes minutes, and Shaka Packager reports nothing
+// meanwhile. A packager that writes nothing still trips the stall
+// watchdog. The returned func stops watching.
+func (e *Encoder) watchGrowth(dir string, prog *progress) func() {
+	every := min(e.c.Stall/5, 5*time.Second)
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		t := time.NewTicker(every)
+		defer t.Stop()
+		var last int64
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+			}
+			var size int64
+			_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					if info, err := d.Info(); err == nil {
+						size += info.Size()
+					}
+				}
+				return nil
+			})
+			if size > last {
+				last = size
+				prog.touch()
+			}
+		}
+	}()
+	return func() { close(done); <-stopped }
 }
 
 // spaceForStream refuses packaging when the segments, about as large as

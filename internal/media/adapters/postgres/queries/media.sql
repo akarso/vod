@@ -9,9 +9,12 @@ UPDATE assets SET state = 'superseded'
 WHERE title_id = $1 AND id <> $2 AND state NOT IN ('superseded', 'ready')
 RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio;
 
--- name: LockTitleAssets :exec
--- Lock order for title-wide changes: every asset of the title by id, then jobs.
-SELECT id FROM assets WHERE title_id = $1 ORDER BY id FOR UPDATE;
+-- name: LockTitle :exec
+-- Title-wide changes of assets (a new upload, a recording becoming ready)
+-- take the title row first, then assets, then jobs. The row exists before
+-- the title's first asset does. NO KEY UPDATE: inserts that only check
+-- the foreign key are not blocked.
+SELECT id FROM titles WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: PlayingAsset :many
 SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio

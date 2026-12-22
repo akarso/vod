@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -321,5 +322,51 @@ func TestEncoder_PackagingChecksFreeSpace(t *testing.T) {
 	}
 	if r.tools.packs != 0 {
 		t.Fatalf("packaged %d times without space", r.tools.packs)
+	}
+}
+
+func streamOut(args []string) string {
+	for i, a := range args {
+		if a == "--hls_master_playlist_output" {
+			return filepath.Dir(args[i+1])
+		}
+	}
+	return ""
+}
+
+// Packaging a long show on a slow disk takes minutes: segments being
+// written are progress, so the stall watchdog must not fire.
+func TestEncoder_SlowPackagingWritingNotStalled(t *testing.T) {
+	r := newRig(t, wide, func(c *app.EncoderConfig) { c.Stall = 150 * time.Millisecond })
+	r.asEncoded(t, wide, true)
+	r.tools.pkg = func(_ context.Context, args []string) (string, error) {
+		out := streamOut(args)
+		for i := range 20 { // 400 ms, a segment every 20 ms
+			_ = os.WriteFile(filepath.Join(out, fmt.Sprintf("part-%d", i)), []byte("segment"), 0o600)
+			time.Sleep(20 * time.Millisecond)
+		}
+		for i := range 20 {
+			_ = os.Remove(filepath.Join(out, fmt.Sprintf("part-%d", i)))
+		}
+		r.tools.writeStream(args)
+		return "", nil
+	}
+	r.step(t, context.Background())
+	if c := r.store.last(); c.Op != "ready" {
+		t.Fatalf("last call = %+v, want ready", c)
+	}
+}
+
+// A packager that writes nothing for the stall limit is stuck.
+func TestEncoder_HungPackagerStalls(t *testing.T) {
+	r := newRig(t, wide, func(c *app.EncoderConfig) { c.Stall = 100 * time.Millisecond })
+	r.asEncoded(t, wide, true)
+	r.tools.pkg = func(ctx context.Context, _ []string) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	r.step(t, context.Background())
+	if c := r.store.last(); c.Op != "fail" || c.Code != domain.CodeStalled {
+		t.Fatalf("last call = %+v, want stalled", c)
 	}
 }

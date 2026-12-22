@@ -36,7 +36,8 @@ type Repository interface {
 	// stop a running one. Without an active job it does nothing.
 	RequestCancel(ctx context.Context, assetID string) error
 	// Retry queues a new job when the latest one failed or was cancelled
-	// and the asset is uploaded or encoded; otherwise domain.ErrJobState.
+	// and the asset is uploaded or encoded, or when an encoded asset's job
+	// succeeded without packaging it; otherwise domain.ErrJobState.
 	Retry(ctx context.Context, assetID, by string) error
 	// EncoderSeen is the last heartbeat of any encoder (zero: never).
 	EncoderSeen(ctx context.Context) (time.Time, error)

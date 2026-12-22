@@ -259,8 +259,8 @@ func (j *Jobs) Ready(ctx context.Context, jobID, token string) (app.ReadyResult,
 			return fmt.Errorf("asset %s not found", held[0])
 		}
 		title := rows[0].TitleID
-		// Every asset of the title, then the job: the order Repo.Insert takes.
-		if err := q.LockTitleAssets(ctx, title); err != nil {
+		// The title, then its assets, then the job: the order Repo.Insert takes.
+		if err := q.LockTitle(ctx, title); err != nil {
 			return err
 		}
 		locked, err := q.LockAsset(ctx, held[0]) // its state now, after the locks
@@ -458,7 +458,9 @@ func (r *Repo) RequestCancel(ctx context.Context, assetID string) error {
 }
 
 // Retry queues a new job after a failed or cancelled one, for an asset
-// that is uploaded (encode) or encoded (package).
+// that is uploaded (encode) or encoded (package). An encoded asset whose
+// job succeeded was never packaged (an old encoder finished it): it may
+// be retried too.
 func (r *Repo) Retry(ctx context.Context, assetID, by string) error {
 	id, err := uuid.Parse(assetID)
 	if err != nil {
@@ -477,7 +479,8 @@ func (r *Repo) Retry(ctx context.Context, assetID, by string) error {
 		if len(assets) == 0 {
 			return domain.ErrJobState
 		}
-		switch domain.AssetState(assets[0].State) {
+		state := domain.AssetState(assets[0].State)
+		switch state {
 		case domain.StateUploaded, domain.StateEncoded:
 		default:
 			return domain.ErrJobState
@@ -487,8 +490,10 @@ func (r *Repo) Retry(ctx context.Context, assetID, by string) error {
 			return err
 		}
 		if len(latest) > 0 {
-			switch domain.JobState(latest[0].State) {
-			case domain.JobFailed, domain.JobCancelled:
+			switch js := domain.JobState(latest[0].State); {
+			case js == domain.JobFailed, js == domain.JobCancelled:
+			// encoded by a PR 3 encoder that finished after migration 7: never packaged
+			case js == domain.JobSucceeded && state == domain.StateEncoded:
 			default:
 				return domain.ErrJobState
 			}

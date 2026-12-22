@@ -60,8 +60,8 @@ func (r *Repo) Insert(ctx context.Context, a domain.Asset) (bool, []domain.Asset
 	var superseded []domain.Asset
 	err = db.WithTx(ctx, r.pool, func(tx pgx.Tx) error {
 		q := gen.New(tx)
-		// Every asset of the title, then jobs: the order Jobs.Ready takes.
-		if err := q.LockTitleAssets(ctx, title); err != nil {
+		// The title, then its assets, then jobs: the order Jobs.Ready takes.
+		if err := q.LockTitle(ctx, title); err != nil {
 			return err
 		}
 		ids, err := q.InsertAsset(ctx, gen.InsertAssetParams{

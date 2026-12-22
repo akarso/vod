@@ -481,10 +481,15 @@ func TestMigration_BackfillQueuesEncodedAssets(t *testing.T) {
 	exec(ins, busy, t2, "encoded", "u2", t0)
 	exec(`INSERT INTO encoding_jobs (id, asset_id, state) VALUES (gen_random_uuid(), $1, 'running')`, busy)
 	exec(ins, upl, t3, "uploaded", "u4", t0)
+	// the current recording is the newer upload: the older encoded one is not packaged
+	t4 := mustTitle(t, pool, "balladyna")
+	older, newer := "00000000-0000-0000-0000-000000000005", "00000000-0000-0000-0000-000000000006"
+	exec(ins, older, t4, "encoded", "u5", t0)
+	exec(ins, newer, t4, "uploaded", "u6", t0.Add(time.Minute))
 	if _, err := p.UpTo(ctx, 7); err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string][]string{idle: {"queued"}, busy: {"running"}, sup: nil, upl: nil} {
+	for id, want := range map[string][]string{idle: {"queued"}, busy: {"running"}, sup: nil, upl: nil, older: nil, newer: nil} {
 		got := jobsOf(t, pool, id)
 		if len(got) != len(want) {
 			t.Errorf("asset %s: jobs %+v, want %v", id, got, want)
@@ -496,14 +501,20 @@ func TestMigration_BackfillQueuesEncodedAssets(t *testing.T) {
 			}
 		}
 	}
-	// Down turns ready back into encoded.
-	exec(`UPDATE assets SET state = 'ready' WHERE id = $1`, idle)
+	// Down turns ready back into encoded, and cancels the packaging jobs:
+	// a PR 3 encoder would re-encode those recordings for hours.
+	exec(`UPDATE assets SET state = 'ready' WHERE id = $1`, upl)
 	if _, err := p.DownTo(ctx, 6); err != nil {
 		t.Fatal(err)
 	}
 	var st string
-	if err := pool.QueryRow(ctx, `SELECT state FROM assets WHERE id = $1`, idle).Scan(&st); err != nil || st != "encoded" {
+	if err := pool.QueryRow(ctx, `SELECT state FROM assets WHERE id = $1`, upl).Scan(&st); err != nil || st != "encoded" {
 		t.Fatalf("after down: %q, %v", st, err)
+	}
+	for _, id := range []string{idle, busy} {
+		if got := jobsOf(t, pool, id); got[len(got)-1].State != "cancelled" {
+			t.Errorf("after down, asset %s: jobs %+v, want the packaging job cancelled", id, got)
+		}
 	}
 	if _, err := p.UpTo(ctx, 7); err != nil {
 		t.Fatal(err)
@@ -559,7 +570,7 @@ func TestJobs_ReadyRacesInsertOverOldReady(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := blocker.Exec(ctx, `SELECT id FROM assets WHERE title_id = $1 ORDER BY id FOR UPDATE`, title); err != nil {
+		if _, err := blocker.Exec(ctx, `SELECT id FROM titles WHERE id = $1 FOR UPDATE`, title); err != nil {
 			t.Fatal(err)
 		}
 		var wg sync.WaitGroup
@@ -599,6 +610,67 @@ func TestJobs_ReadyRacesInsertOverOldReady(t *testing.T) {
 		}
 		if _, err := pool.Exec(ctx, `UPDATE encoding_jobs SET state = 'cancelled' WHERE state = 'queued'`); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// An old (PR 3) encoder that finished across migration 7 leaves an encoded
+// asset whose job succeeded and nothing queued: Retry must package it.
+func TestRepo_RetryAllowedOnEncodedAfterSucceededJob(t *testing.T) {
+	r, js, pool := newJobs(t)
+	a := uploaded(t, r, pool, "wesele")
+	ctx := context.Background()
+	c := claim(t, js)
+	if _, err := js.MarkEncoded(ctx, c.Job.ID, c.Token, encodeRes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE encoding_jobs SET state = 'succeeded', progress = 1, finished_at = now(), lease_token = NULL, lease_until = NULL WHERE id = $1`, c.Job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Retry(ctx, a.ID, ""); err != nil {
+		t.Fatalf("Retry on encoded with a succeeded job = %v", err)
+	}
+	if j, _ := r.LatestJob(ctx, a.ID); j == nil || j.State != domain.JobQueued {
+		t.Fatalf("LatestJob = %+v", j)
+	}
+}
+
+// Two first uploads of a title at once: the asset rows to lock do not
+// exist yet, so the title row is the lock. The later one must supersede
+// the earlier, or a later Ready of the earlier would supersede the newest.
+func TestRepo_ConcurrentFirstUploadsSupersede(t *testing.T) {
+	r, _, pool := newJobs(t)
+	ctx := context.Background()
+	for i := range 5 {
+		title := mustTitle(t, pool, fmt.Sprintf("pierwsze-%d", i))
+		blocker, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := blocker.Exec(ctx, `SELECT id FROM titles WHERE id = $1 FOR UPDATE`, title); err != nil {
+			t.Fatal(err)
+		}
+		x, y := asset(title, fmt.Sprintf("x%d", i), t0), asset(title, fmt.Sprintf("y%d", i), t0.Add(time.Minute))
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		wg.Add(2)
+		go func() { defer wg.Done(); _, _, errs[0] = r.Insert(ctx, x) }()
+		waitLockWaiters(t, pool, 1)
+		go func() { defer wg.Done(); _, _, errs[1] = r.Insert(ctx, y) }()
+		waitLockWaiters(t, pool, 2)
+		if err := blocker.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wg.Wait()
+		if errs[0] != nil || errs[1] != nil {
+			t.Fatalf("rep %d: Insert = %v", i, errs)
+		}
+		var live int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM assets WHERE title_id = $1 AND state <> 'superseded'`, title).Scan(&live); err != nil {
+			t.Fatal(err)
+		}
+		if live != 1 {
+			t.Fatalf("rep %d: %d current assets, want 1", i, live)
 		}
 	}
 }

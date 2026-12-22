@@ -92,7 +92,9 @@ func describe(rs app.RecordingStatus) View {
 	case a.State == domain.StateReady:
 		return result("ready", rs)
 	case a.State == domain.StateEncoded && (j == nil || j.State == domain.JobSucceeded):
-		return result("encoded", rs) // encoded by PR 3, before packaging existed
+		v := result("encoded", rs) // encoded by an old encoder, never packaged
+		v.CanRetry = true
+		return v
 	case j == nil:
 		return View{Status: "uploaded", Final: true, CanRetry: true}
 	}

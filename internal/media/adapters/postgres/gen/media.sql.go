@@ -260,13 +260,16 @@ func (q *Queries) LockAsset(ctx context.Context, id uuid.UUID) ([]Asset, error) 
 	return items, nil
 }
 
-const lockTitleAssets = `-- name: LockTitleAssets :exec
-SELECT id FROM assets WHERE title_id = $1 ORDER BY id FOR UPDATE
+const lockTitle = `-- name: LockTitle :exec
+SELECT id FROM titles WHERE id = $1 FOR NO KEY UPDATE
 `
 
-// Lock order for title-wide changes: every asset of the title by id, then jobs.
-func (q *Queries) LockTitleAssets(ctx context.Context, titleID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, lockTitleAssets, titleID)
+// Title-wide changes of assets (a new upload, a recording becoming ready)
+// take the title row first, then assets, then jobs. The row exists before
+// the title's first asset does. NO KEY UPDATE: inserts that only check
+// the foreign key are not blocked.
+func (q *Queries) LockTitle(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockTitle, id)
 	return err
 }
 

@@ -155,6 +155,11 @@ func TestDescribe(t *testing.T) {
 			Renditions: []domain.Rendition{{Name: "360", Width: 320, Height: 180}},
 		}, recordingweb.View{Status: "ready", Final: true, Duration: "0:01:00", Qualities: "180p",
 			ThumbURL: "/admin/recordings/" + asset + "/thumb.jpg"}},
+		// encoded by an old encoder and never packaged: Retry packages it
+		"encoded, not packaged": {app.RecordingStatus{Asset: encoded, Job: &domain.Job{State: domain.JobSucceeded}},
+			recordingweb.View{Status: "encoded", Final: true, CanRetry: true, Duration: "2:01:33", ThumbURL: "/admin/recordings/" + asset + "/thumb.jpg"}},
+		"encoded, no job": {app.RecordingStatus{Asset: encoded},
+			recordingweb.View{Status: "encoded", Final: true, CanRetry: true, Duration: "2:01:33", ThumbURL: "/admin/recordings/" + asset + "/thumb.jpg"}},
 		// encoded and packaging: still processing
 		"encoded, packaging": {app.RecordingStatus{Asset: encoded, Job: &domain.Job{State: domain.JobRunning, Progress: 0.99}},
 			recordingweb.View{Status: "running", Pct: 99, CanCancel: true}},
