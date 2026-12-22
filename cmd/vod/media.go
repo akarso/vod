@@ -63,19 +63,35 @@ func newMedia(cfg config.Config, pool *pgxpool.Pool, bus *eventbus.Bus, sameOrig
 		}
 		st = s
 	}
-	free := func(context.Context) (int64, error) { return mediafiles.FreeBytes(cfg.StorageDir) }
+	free := freeForUploads(cfg.StorageDir)
 	svc := mediaapp.NewService(mediapg.NewRepo(pool, bus, time.Now), st, mediapg.NewTitles(pool), free, limits, time.Now)
 	m := media{svc: svc}
 	if st == nil {
 		return m, nil
 	}
 	m.dir = filepath.Join(cfg.StorageDir, mediafiles.UploadsDir)
-	u, err := uploadweb.New(uploadweb.Deps{Service: svc, UploadsDir: m.dir, MaxBytes: limits.MaxBytes, SameOrigin: sameOrigin, Log: log})
+	u, err := uploadweb.New(uploadweb.Deps{Service: svc, UploadsDir: m.dir, MaxBytes: limits.MaxBytes, BaseURL: cfg.BaseURL, SameOrigin: sameOrigin, Log: log})
 	if err != nil {
 		return media{}, err
 	}
 	m.uploads = u
 	return m, nil
+}
+
+// freeForUploads is the free space in storage_dir minus what uploads in
+// progress will still write there.
+func freeForUploads(storageDir string) mediaapp.FreeSpace {
+	return func(context.Context) (int64, error) {
+		free, err := mediafiles.FreeBytes(storageDir)
+		if err != nil {
+			return 0, err
+		}
+		pending, err := mediafiles.PendingBytes(filepath.Join(storageDir, mediafiles.UploadsDir))
+		if err != nil {
+			return 0, err
+		}
+		return free - pending, nil
+	}
 }
 
 // recording builds the title form's "Recording" section.

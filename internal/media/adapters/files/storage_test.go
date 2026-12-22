@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,6 +132,23 @@ func TestSweepUploads(t *testing.T) {
 		}
 	}
 	if n, err := files.SweepUploads(filepath.Join(dir, "missing"), week, now); err != nil || n != 0 {
+		t.Fatalf("missing dir: %d, %v", n, err)
+	}
+}
+
+// Two big uploads started side by side must not both count the same free space.
+func TestPendingBytes(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "a.info"), `{"ID":"a","Size":1000,"Storage":{"Path":"`+filepath.Join(dir, "a")+`"}}`)
+	write(t, filepath.Join(dir, "a"), strings.Repeat("x", 400))
+	write(t, filepath.Join(dir, "b.info"), `{"ID":"b","Size":300,"Storage":{"Path":"`+filepath.Join(dir, "b")+`"}}`) // created, nothing sent yet
+	write(t, filepath.Join(dir, "c.info"), `{"ID":"c","Size":0,"SizeIsDeferred":true}`)
+	write(t, filepath.Join(dir, "d.info"), `not json`)
+	n, err := files.PendingBytes(dir)
+	if err != nil || n != 600+300 {
+		t.Fatalf("PendingBytes = %d, %v; want 900", n, err)
+	}
+	if n, err := files.PendingBytes(filepath.Join(dir, "missing")); err != nil || n != 0 {
 		t.Fatalf("missing dir: %d, %v", n, err)
 	}
 }

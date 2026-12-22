@@ -85,6 +85,7 @@ titles:
   rec_msg:
     progress: "{pct} % · {done} of {total}"
     eta: "about {eta} left"
+    unfinished: "You have an unfinished upload of {name}. Choose the same file to resume."
     found: This file was partly sent before. “Send” carries on where it stopped.
     paused: Paused. “Resume” sends the rest.
     saving: All sent, saving…

@@ -85,6 +85,7 @@ titles:
   rec_msg:
     progress: "{pct} % · {done} z {total}"
     eta: "zostało ok. {eta}"
+    unfinished: "Masz niedokończone wgrywanie pliku {name}. Wskaż ten sam plik, aby wznowić."
     found: Ten plik był już częściowo wysłany. „Wyślij” wznowi od miejsca przerwania.
     paused: Wstrzymano. „Wznów” wyśle resztę.
     saving: Wysłano całość, zapisuję…

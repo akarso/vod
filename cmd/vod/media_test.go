@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -45,5 +47,28 @@ func TestMediaStorageDir_NotUnderMediaDir(t *testing.T) {
 		if err != nil && !strings.Contains(err.Error(), "media_dir") {
 			t.Errorf("error does not name media_dir: %v", err)
 		}
+	}
+}
+
+// The free space serve reports to new uploads leaves out what uploads in progress will still write.
+func TestFreeForUploads_SubtractsPending(t *testing.T) {
+	dir := t.TempDir()
+	uploads := filepath.Join(dir, "uploads")
+	if err := os.MkdirAll(uploads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before, err := freeForUploads(dir)(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uploads, "x.info"), []byte(`{"ID":"x","Size":1099511627776}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	after, err := freeForUploads(dir)(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := before - after; d < 1<<40-1<<30 || d > 1<<40+1<<30 {
+		t.Fatalf("free went from %d to %d; want about 1 TiB less", before, after)
 	}
 }

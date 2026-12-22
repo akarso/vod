@@ -37,6 +37,7 @@ type Deps struct {
 	Service    *app.Service
 	UploadsDir string // <storage_dir>/uploads
 	MaxBytes   int64  // tusd refuses larger Upload-Length before any hook
+	BaseURL    string // public origin (base_url); upload URLs are built from it, not from the request
 	SameOrigin func(http.Handler) http.Handler
 	Log        *slog.Logger
 }
@@ -68,7 +69,7 @@ func New(d Deps) (*Uploads, error) {
 	filelocker.New(dir).UseIn(composer)
 	h, err := handler.NewUnroutedHandler(handler.Config{
 		StoreComposer:             composer,
-		BasePath:                  BasePath,
+		BasePath:                  strings.TrimSuffix(d.BaseURL, "/") + BasePath,
 		MaxSize:                   d.MaxBytes,
 		DisableDownload:           true,
 		DisableConcatenation:      true,

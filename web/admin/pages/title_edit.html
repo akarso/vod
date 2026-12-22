@@ -136,7 +136,7 @@
   {{ if .Enabled }}
   <div class="form upload" x-data="upload" data-title-id="{{ $.ID }}" data-chunk="{{ .ChunkBytes }}"
     data-msg-progress="{{ t "titles.rec_msg.progress" }}" data-msg-eta="{{ t "titles.rec_msg.eta" }}"
-    data-msg-found="{{ t "titles.rec_msg.found" }}" data-msg-paused="{{ t "titles.rec_msg.paused" }}"
+    data-msg-found="{{ t "titles.rec_msg.found" }}" data-msg-unfinished="{{ t "titles.rec_msg.unfinished" }}" data-msg-paused="{{ t "titles.rec_msg.paused" }}"
     data-msg-saving="{{ t "titles.rec_msg.saving" }}" data-msg-done="{{ t "titles.rec_msg.done" }}"
     data-msg-cancelled="{{ t "titles.rec_msg.cancelled" }}" data-msg-confirm-cancel="{{ t "titles.rec_msg.confirm_cancel" }}"
     data-msg-too-large="{{ t "titles.rec_msg.too_large" }}" data-msg-file-type="{{ t "titles.rec_msg.file_type" }}"

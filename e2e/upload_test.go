@@ -47,6 +47,35 @@ func TestAdminUploadsRecording(t *testing.T) {
 	}
 	axe(t, ctx, "admin recording section")
 
+	// an upload left unfinished in this browser (tus-js-client keeps it in localStorage)
+	// is named after a reload, before any file is picked
+	titleID := strings.TrimPrefix(href, "/admin/titles/")
+	var note string
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`localStorage.setItem('tus::tus-br-spektakl.mov-video/quicktime-1000-1::1', JSON.stringify({
+			size: 1000, metadata: {title_id: '`+titleID+`', filename: 'spektakl.mov'}, creationTime: new Date().toString(),
+			uploadUrl: '/admin/uploads/abc'}))`, nil),
+		chromedp.Reload(),
+		chromedp.WaitVisible(`#recording`),
+		chromedp.Poll(`document.querySelector('.upload-status').innerText.includes('spektakl.mov')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Text(`.upload-status`, &note, chromedp.ByQuery),
+		chromedp.Evaluate(`localStorage.clear()`, nil),
+	); err != nil {
+		t.Fatalf("unfinished upload not named after reload: %v (status %q)", err, note)
+	}
+
+	// a file picked by mistake and then replaced: the second one is what gets sent
+	decoy := filepath.Join(t.TempDir(), "zwiastun.mp4")
+	if err := os.WriteFile(decoy, []byte("wrong file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.SetUploadFiles(`#recording`, []string{decoy}, chromedp.ByQuery),
+		chromedp.WaitVisible(`.upload .actions button:first-child`, chromedp.ByQuery),
+	); err != nil {
+		t.Fatal(err)
+	}
+
 	var section string
 	if err := chromedp.Run(ctx,
 		chromedp.SetUploadFiles(`#recording`, []string{src}, chromedp.ByQuery),

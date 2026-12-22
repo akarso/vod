@@ -24,8 +24,28 @@ document.addEventListener('alpine:init', () => {
 
     t(key) { return this.$root.dataset['msg' + key] || ''; },
 
+    // An upload left unfinished in this browser is named on page load, so the
+    // editor knows to pick that same file (tus-js-client keeps it in localStorage).
+    init() {
+      const titleId = this.$root.dataset.titleId;
+      const names = [];
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (!key || !key.startsWith('tus::')) continue;
+          const u = JSON.parse(localStorage.getItem(key) || 'null');
+          const m = u && u.metadata;
+          if (m && m.title_id === titleId && m.filename && !names.includes(m.filename)) names.push(m.filename);
+        }
+      } catch (_) { /* storage unavailable: nothing to show */ }
+      if (names.length) this.msg = fill(this.t('Unfinished'), { name: names.join(', ') });
+    },
+
     async pick(file) {
-      if (this.upload) return;
+      // While sending, the input is disabled. Before "Send" nothing has gone
+      // out yet, so a newly picked file simply replaces the previous one.
+      if (this.state === 'uploading' || this.state === 'paused' || this.state === 'saving') return;
+      this.upload = null;
       this.msg = '';
       this.pct = 0;
       if (!file) { this.state = 'idle'; return; }

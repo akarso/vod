@@ -50,6 +50,7 @@ type opts struct {
 	free     int64
 	disabled bool
 	flaky    bool // the first Insert fails
+	baseURL  string
 }
 
 type env struct {
@@ -115,7 +116,7 @@ func setup(t *testing.T, o opts) env {
 	free := func(context.Context) (int64, error) { return o.free, nil }
 	svc := app.NewService(repo, st, mediapg.NewTitles(pool), free, o.limits, time.Now)
 	u, err := uploadweb.New(uploadweb.Deps{
-		Service: svc, UploadsDir: filepath.Join(dir, "uploads"), MaxBytes: o.maxBytes,
+		Service: svc, UploadsDir: filepath.Join(dir, "uploads"), MaxBytes: o.maxBytes, BaseURL: o.baseURL,
 		SameOrigin: identityweb.New(identityweb.Deps{BaseURL: origin}).SameOrigin,
 		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
@@ -461,4 +462,21 @@ func TestUpload_FinishRetriedViaHead(t *testing.T) {
 		t.Fatalf("assets after HEAD = %+v", as)
 	}
 	e.uploadsEmpty(t)
+}
+
+// Behind nginx the app sees plain http; the upload URL handed to the browser
+// must still be the public https one, or the page's PATCH is mixed content.
+func TestUpload_LocationUsesBaseURL(t *testing.T) {
+	e := setup(t, opts{baseURL: origin})
+	resp := e.create(t, map[string]string{"title_id": e.title, "filename": "a.mp4"}, 10)
+	refused(t, resp, http.StatusCreated)
+	loc := resp.Header.Get("Location")
+	if !strings.HasPrefix(loc, origin+"/admin/uploads/") {
+		t.Fatalf("Location = %q, want under %s/admin/uploads/", loc, origin)
+	}
+	// the request path still finds the upload
+	u, _ := url.Parse(loc)
+	if off := offsetOf(t, e.srv.URL+u.Path); off != 0 {
+		t.Fatalf("HEAD offset = %d", off)
+	}
 }

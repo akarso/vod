@@ -5,6 +5,7 @@ package files
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -191,4 +192,44 @@ func SweepUploads(uploadsDir string, olderThan time.Duration, now time.Time) (in
 		removed++
 	}
 	return removed, nil
+}
+
+// PendingBytes is what uploads in progress under uploadsDir have announced
+// but not sent yet: the space they will still take. A new upload's free-space
+// check subtracts it, so two large uploads started together cannot both
+// count the same free space.
+func PendingBytes(uploadsDir string) (int64, error) {
+	entries, err := os.ReadDir(uploadsDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("pending uploads: %w", err)
+	}
+	var total int64
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".info")
+		if !ok || !e.Type().IsRegular() {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(uploadsDir, e.Name()))
+		if err != nil {
+			continue // finished or removed meanwhile
+		}
+		var info struct {
+			Size           int64
+			SizeIsDeferred bool
+		}
+		if json.Unmarshal(b, &info) != nil || info.SizeIsDeferred || info.Size <= 0 {
+			continue
+		}
+		sent := int64(0)
+		if st, err := os.Stat(filepath.Join(uploadsDir, id)); err == nil {
+			sent = st.Size()
+		}
+		if info.Size > sent {
+			total += info.Size - sent
+		}
+	}
+	return total, nil
 }
