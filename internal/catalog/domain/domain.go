@@ -77,3 +77,17 @@ type SitemapTitle struct {
 	Slug    string
 	Locales []string // locales that have a real translation
 }
+
+// Featured picks the title for the home page hero from titles in catalog order:
+// the first one with a picture, else the first one. ok is false for no titles.
+func Featured(titles []Title) (t Title, ok bool) {
+	for _, t := range titles {
+		if len(t.Images) > 0 {
+			return t, true
+		}
+	}
+	if len(titles) == 0 {
+		return Title{}, false
+	}
+	return titles[0], true
+}

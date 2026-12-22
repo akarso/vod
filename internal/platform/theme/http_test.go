@@ -119,10 +119,27 @@ func TestHandler_UnknownPathRendersThemed404InLocale(t *testing.T) {
 	}
 }
 
+func TestPreviewHandler_CollectionShowsOnlyItsTitles(t *testing.T) {
+	e := engineFor(t, defaulttheme.FS)
+	h := theme.PreviewHandler(func() (*theme.Engine, error) { return e, nil }, theme.NewStatic(defaulttheme.FS, vendor.FS), "VOD", slog.New(slog.DiscardHandler))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/collections/komedia", nil))
+	body := rec.Body.String()
+	if rec.Code != 200 || strings.Contains(body, "Ogród o zmierzchu") || !strings.Contains(body, `aria-current="page">Komedia`) {
+		t.Fatalf("code %d body %s", rec.Code, body)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/catalog/no-such-title", nil))
+	if rec.Code != 404 {
+		t.Fatalf("unknown fixture title: %d", rec.Code)
+	}
+}
+
 func TestPreviewHandler_ServesCatalogFixtures(t *testing.T) {
 	e := engineFor(t, defaulttheme.FS)
 	h := theme.PreviewHandler(func() (*theme.Engine, error) { return e, nil }, theme.NewStatic(defaulttheme.FS, vendor.FS), "VOD", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	for path, want := range map[string]string{"/catalog/": "Sample title", "/en/catalog/sample": "<h1>Sample title</h1>", "/collections/sample": "Sample title", "/": "Spektakle"} {
+	for path, want := range map[string]string{"/catalog/": "Ogród o zmierzchu", "/en/catalog/sample": "<h1>The Garden at Dusk</h1>",
+		"/catalog/krzeslo": "<h1>Krzesło</h1>", "/collections/komedia": "Krzesło", "/en/collections/dramat": "Winter Journey", "/": "Ogród o zmierzchu"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {

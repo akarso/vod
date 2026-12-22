@@ -51,9 +51,9 @@ func freeAddr(t *testing.T) string {
 
 func writePNG(t *testing.T, path string, c color.Color) {
 	t.Helper()
-	img := image.NewRGBA(image.Rect(0, 0, 200, 300))
-	for x := 0; x < 200; x++ {
-		for y := 0; y < 300; y++ {
+	img := image.NewRGBA(image.Rect(0, 0, 1600, 900)) // landscape, like the first picture of a real title
+	for x := 0; x < 1600; x++ {
+		for y := 0; y < 900; y++ {
 			img.Set(x, y, c)
 		}
 	}
@@ -167,6 +167,19 @@ func TestViewerJourney(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.loc, func(t *testing.T) {
+			var featured int
+			if err := chromedp.Run(ctx,
+				chromedp.Navigate(a.base+c.prefix+"/"),
+				chromedp.WaitVisible("h1"),
+				chromedp.Evaluate(`document.querySelectorAll('.card').length`, &featured),
+			); err != nil {
+				t.Fatal(err)
+			}
+			if featured == 0 {
+				t.Fatal("home page shows no title cards")
+			}
+			axe(t, ctx, c.loc+" home")
+
 			var h1, lang string
 			var cards int
 			if err := chromedp.Run(ctx,

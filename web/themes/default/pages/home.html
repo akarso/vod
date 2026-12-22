@@ -1,5 +1,26 @@
 {{ define "content" }}
+{{ if or .Featured .Rows }}
+{{ with .Featured }}
+<section class="featured" aria-label="{{ t "home.featured" }}">
+  <h1>{{ .Name }}</h1>
+  {{ if .Teaser }}<p class="lead">{{ .Teaser }}</p>{{ end }}
+  <p><a class="button" href="{{ .URL }}">{{ t "home.view" }}</a></p>
+</section>
+{{ end }}
+{{ range .Rows }}
+<section>
+  <h2>{{ .Heading }}</h2>
+  <p><a href="{{ .URL }}">{{ t "home.see_all" }}</a></p>
+  <ul class="cards">
+    {{- range .Titles }}
+    {{ template "partials/card.html" . }}
+    {{- end }}
+  </ul>
+</section>
+{{ end }}
+{{ else }}
 <h1>{{ t "home.headline" }}</h1>
 <p class="lead">{{ t "home.lead" }}</p>
 <p><a class="button" href="{{ url "catalog" }}">{{ t "home.browse" }}</a></p>
+{{ end }}
 {{ end }}

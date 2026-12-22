@@ -303,10 +303,10 @@ func (e *Engine) NotFoundVM(locale, siteName string) NotFoundVM {
 
 // Fixture returns an example view-model for a contract page.
 func (e *Engine) Fixture(page, locale string) (any, error) {
-	const site = "VOD"
+	const site = previewSite
 	switch page {
 	case "home":
-		return e.HomeVM(locale, site), nil
+		return e.fixtureHome(locale, site), nil
 	case "notfound":
 		return e.NotFoundVM(locale, site), nil
 	case "catalog":
@@ -314,12 +314,9 @@ func (e *Engine) Fixture(page, locale string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		tp, _ := e.Path(locale, "title", "sample")
 		cp, _ := e.Path(locale, "catalog")
-		colp, _ := e.Path(locale, "collection", "sample")
 		return CatalogVM{Base: b, Heading: e.bundle.T(locale, "catalog.title"), AllURL: cp, AllActive: true,
-			Titles:      []Card{{Name: "Sample title", URL: tp, Year: 2020, DurationMin: 90}, {Name: "Another title", URL: tp}},
-			Collections: []CollectionLink{{Name: "Sample collection", URL: colp}}}, nil
+			Titles: e.fixtureCards(locale), Collections: e.fixtureCollectionLinks(locale)}, nil
 	case "login":
 		b, err := e.Base(locale, site, PageMeta{Title: e.bundle.T(locale, "login.title"), Route: "login"})
 		if err != nil {
@@ -333,15 +330,7 @@ func (e *Engine) Fixture(page, locale string) (any, error) {
 		}
 		return AccountVM{Base: b, Email: "jan@example.pl", LogoutURL: "/account/logout"}, nil
 	case "title":
-		b, err := e.Base(locale, site, PageMeta{Title: "Sample title", Description: "Sample synopsis.", OGType: "video.movie", Route: "title", Args: []string{"sample"}})
-		if err != nil {
-			return nil, err
-		}
-		cp, _ := e.Path(locale, "catalog")
-		colp, _ := e.Path(locale, "collection", "sample")
-		return TitleVM{Base: b, Name: "Sample title", Synopsis: "Sample synopsis.", Year: 2020, DurationMin: 90, CatalogURL: cp,
-			Credits:     []CreditVM{{Name: "Jan Kowalski", Role: "director"}},
-			Collections: []CollectionLink{{Name: "Sample collection", URL: colp}}}, nil
+		return e.fixtureTitle(locale, site, fixtureTitles[0])
 	}
 	return nil, fmt.Errorf("theme: no fixture for page %q", page)
 }

@@ -60,6 +60,11 @@ func setup(t *testing.T) (http.Handler, string) {
 
 func setupWith(t *testing.T, ttl time.Duration, maxURLs int) (http.Handler, string, *pgxpool.Pool) {
 	t.Helper()
+	return setupDoc(t, doc, ttl, maxURLs)
+}
+
+func setupDoc(t *testing.T, doc string, ttl time.Duration, maxURLs int) (http.Handler, string, *pgxpool.Pool) {
+	t.Helper()
 	pool := testdb.New(t)
 	media := t.TempDir()
 	if err := os.WriteFile(filepath.Join(media, "wesele.jpg"), []byte("JPEG"), 0o644); err != nil {
@@ -106,7 +111,7 @@ func TestCatalogList(t *testing.T) {
 		t.Fatalf("code %d", pl.Code)
 	}
 	body := pl.Body.String()
-	for _, want := range []string{`<a href="/catalog/wesele">`, `Wesele`, `Lalka`, `src="/media/wesele.jpg"`, `Dramat`, `lang="pl"`} {
+	for _, want := range []string{`<a href="/catalog/wesele">`, `Wesele`, `Lalka`, `src="/media/wesele.jpg"`, `Dramat`, `lang="pl"`, `Wesele &lt;b&gt;w&lt;/b&gt; Bronowicach.`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("pl list missing %q", want)
 		}
@@ -303,5 +308,72 @@ func TestSitemapIsCachedAndBounded(t *testing.T) {
 	h2, _, _ := setupWith(t, -1, 3)
 	if n := strings.Count(get(h2, "/sitemap.xml").Body.String(), "<url>"); n != 3 {
 		t.Fatalf("limit 3 -> %d urls", n)
+	}
+}
+
+func TestHome_PL(t *testing.T) {
+	h, _ := setup(t)
+	rec := get(h, "/")
+	if rec.Code != 200 {
+		t.Fatalf("code %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"Wesele", "Dramat", `href="/collections/dramat"`, "Wesele &lt;b&gt;w&lt;/b&gt; Bronowicach."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("home missing %q", want)
+		}
+	}
+	if strings.Contains(body, "Szkic") {
+		t.Error("draft leaked onto the home page")
+	}
+}
+
+func TestHome_EN(t *testing.T) {
+	h, _ := setup(t)
+	body := get(h, "/en/").Body.String()
+	for _, want := range []string{"The Wedding", "Drama", `href="/en/collections/dramat"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("en home missing %q", want)
+		}
+	}
+}
+
+// lalka has no English text and no collection, so it shows in the all-titles row in Polish.
+func TestHome_EnglishFallsBackToPolishWhole(t *testing.T) {
+	h, _, _ := setupDoc(t, `
+titles:
+  - slug: lalka
+    published: true
+    translations: {pl: {name: Lalka, synopsis: Powieść Prusa.}}
+`, -1, 0)
+	body := get(h, "/en/").Body.String()
+	for _, want := range []string{"Lalka", "Powieść Prusa."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("en home missing %q", want)
+		}
+	}
+}
+
+func TestHome_NoImages(t *testing.T) {
+	h, _, _ := setupDoc(t, `
+titles:
+  - slug: lalka
+    published: true
+    translations: {pl: {name: Lalka}}
+`, -1, 0)
+	rec := get(h, "/")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Lalka") {
+		t.Fatalf("code %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), `src="/media/`) {
+		t.Error("an image without a picture file")
+	}
+}
+
+func TestHome_EmptyCatalog(t *testing.T) {
+	h, _, _ := setupDoc(t, "titles: []\n", -1, 0)
+	rec := get(h, "/")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Spektakle i filmy online") {
+		t.Fatalf("code %d body %s", rec.Code, rec.Body.String())
 	}
 }

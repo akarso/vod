@@ -18,8 +18,8 @@ static/             serwowane pod /static/
 
 Wszystkie strony dostają `Base`: `SiteName`, `Locale`, `Title`, `Description`, `Canonical` (absolutny), `OGType`, `OGImage` (absolutny, może być pusty), `XDefault`, `AltLocales[]{Locale, Name, URL, AbsURL}`. Layout używa ich do `<title>`, canonical, hreflang (z `x-default`) i Open Graph.
 
-- `home` — `HomeVM` (= `Base`).
-- `catalog` — `CatalogVM`: `Heading`, `Titles[]{Name, URL, Poster, Year, DurationMin}`, `Collections[]{Name, URL, Active}`, `AllURL`, `AllActive`. Ta sama strona służy do listy wszystkich tytułów i jednej kolekcji.
+- `home` — `HomeVM`: `Featured` (karta wyróżnionego tytułu, `nil` gdy katalog pusty), `Rows[]{Heading, URL, Titles[]}` (rząd na kolekcję, do 6 tytułów; bez kolekcji jeden rząd wszystkich tytułów, `URL` = katalog). Oba puste: motyw pokazuje stronę bez tytułów (np. w `theme:preview` bez fixture'ów lub przy pustym katalogu). Wyróżniony: pierwszy tytuł katalogu ze zdjęciem, inaczej pierwszy.
+- `catalog` — `CatalogVM`: `Heading`, `Titles[]{Name, URL, Poster, Teaser, Year, DurationMin}` (`Poster` = pierwsze zdjęcie tytułu; `Teaser` = pełny synopsis w języku strony, motyw sam go skraca), `Collections[]{Name, URL, Active}`, `AllURL`, `AllActive`. Ta sama strona służy do listy wszystkich tytułów i jednej kolekcji.
 - `title` — `TitleVM`: `Name`, `Synopsis`, `Year`, `DurationMin`, `Images[]{URL, Alt}`, `Credits[]{Name, Role}` (rola już przetłumaczona kluczem `role.<klucz>`, inaczej surowa), `Collections[]`, `CatalogURL`.
 - `notfound` — `NotFoundVM` (= `Base`, bez `Canonical`); status 404.
 

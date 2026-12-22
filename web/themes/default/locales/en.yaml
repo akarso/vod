@@ -12,6 +12,10 @@ home:
   headline: Plays and films online
   lead: Watch plays and films from our catalogue.
   browse: Browse the catalogue
+  featured: Featured
+  view: View
+  all_titles: All titles
+  see_all: See all
 catalog:
   title: Catalogue
   all: All
