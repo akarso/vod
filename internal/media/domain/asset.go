@@ -14,6 +14,8 @@ type AssetState string
 const (
 	// StateUploaded: the original is stored and waits for encoding.
 	StateUploaded AssetState = "uploaded"
+	// StateEncoded: the quality ladder is encoded and waits for packaging.
+	StateEncoded AssetState = "encoded"
 	// StateSuperseded: a newer upload for the same title replaced it.
 	StateSuperseded AssetState = "superseded"
 )
@@ -30,6 +32,11 @@ type Asset struct {
 	UploadID     string
 	UploadedBy   string
 	CreatedAt    time.Time
+
+	// Set once the source is probed (zero before).
+	DurationMS    int64
+	Width, Height int
+	HasAudio      bool
 }
 
 // Limits bound what an upload may take: its size, and the disk space it

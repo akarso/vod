@@ -1,0 +1,293 @@
+package domain
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// JobState is the state of one encoding attempt of an asset.
+type JobState string
+
+const (
+	JobQueued    JobState = "queued"
+	JobRunning   JobState = "running"
+	JobSucceeded JobState = "succeeded"
+	JobFailed    JobState = "failed"
+	JobCancelled JobState = "cancelled"
+)
+
+// Job is one encoding attempt. An asset has at most one active job.
+type Job struct {
+	ID              string
+	AssetID         string
+	State           JobState
+	Progress        float64 // 0..1
+	ETASeconds      int     // 0: unknown
+	ErrorCode       string  // one of the Code* constants when failed or cancelled
+	ErrorDetail     string  // technical detail: sizes, ffmpeg's stderr tail
+	CancelRequested bool
+	Interruptions   int // how often the lease ran out
+	CreatedAt       time.Time
+	StartedAt       time.Time
+	FinishedAt      time.Time
+}
+
+// Active reports whether the job still waits or runs.
+func (j Job) Active() bool { return j.State == JobQueued || j.State == JobRunning }
+
+// Error codes of failed and cancelled jobs. The panel translates them.
+const (
+	CodeUnreadable  = "unreadable"
+	CodeNoVideo     = "no_video"
+	CodeEmpty       = "empty"
+	CodeTooSmall    = "too_small"
+	CodeHDR         = "hdr"
+	CodeNoSpace     = "no_space"
+	CodeInterrupted = "interrupted"
+	CodeFFmpeg      = "ffmpeg"
+	CodeOutputCheck = "output_check"
+	CodeCancelled   = "cancelled"
+)
+
+// Permanent reports whether a failure is about the file itself: retrying
+// cannot help, another file is needed.
+func Permanent(code string) bool {
+	switch code {
+	case CodeUnreadable, CodeNoVideo, CodeEmpty, CodeTooSmall, CodeHDR:
+		return true
+	}
+	return false
+}
+
+// Rejection is a source file the pipeline will not encode.
+type Rejection struct {
+	Code   string
+	Detail string
+}
+
+func (r *Rejection) Error() string {
+	if r.Detail == "" {
+		return "media: rejected: " + r.Code
+	}
+	return "media: rejected: " + r.Code + " (" + r.Detail + ")"
+}
+
+// Probe is what the pipeline needs to know about a source file.
+type Probe struct {
+	DurationMS    int64
+	Width, Height int    // as displayed, after rotation
+	FrameRate     string // ffprobe r_frame_rate, e.g. "30000/1001"
+	Interlaced    bool
+	HasAudio      bool
+	HDR           bool
+}
+
+type ffprobeOut struct {
+	Format struct {
+		Duration string `json:"duration"`
+	} `json:"format"`
+	Streams []struct {
+		CodecType     string `json:"codec_type"`
+		Width         int    `json:"width"`
+		Height        int    `json:"height"`
+		RFrameRate    string `json:"r_frame_rate"`
+		FieldOrder    string `json:"field_order"`
+		ColorTransfer string `json:"color_transfer"`
+		Tags          struct {
+			Rotate string `json:"rotate"`
+		} `json:"tags"`
+		SideData []struct {
+			Rotation *int `json:"rotation"`
+		} `json:"side_data_list"`
+	} `json:"streams"`
+}
+
+// ParseProbe reads the JSON of
+// ffprobe -v error -print_format json -show_format -show_streams.
+func ParseProbe(data []byte) (Probe, error) {
+	var out ffprobeOut
+	if err := json.Unmarshal(data, &out); err != nil {
+		return Probe{}, &Rejection{Code: CodeUnreadable}
+	}
+	var p Probe
+	video := false
+	for _, s := range out.Streams {
+		switch s.CodecType {
+		case "audio":
+			p.HasAudio = true
+		case "video":
+			if video {
+				continue
+			}
+			video = true
+			p.Width, p.Height, p.FrameRate = s.Width, s.Height, s.RFrameRate
+			switch s.FieldOrder {
+			case "tt", "bb", "tb", "bt":
+				p.Interlaced = true
+			}
+			switch s.ColorTransfer {
+			case "smpte2084", "arib-std-b67":
+				p.HDR = true
+			}
+			rot, _ := strconv.Atoi(s.Tags.Rotate)
+			for _, sd := range s.SideData {
+				if sd.Rotation != nil {
+					rot = *sd.Rotation
+				}
+			}
+			if r := ((rot % 360) + 360) % 360; r == 90 || r == 270 {
+				p.Width, p.Height = p.Height, p.Width
+			}
+		}
+	}
+	if !video {
+		return Probe{}, &Rejection{Code: CodeNoVideo}
+	}
+	if d, err := strconv.ParseFloat(out.Format.Duration, 64); err == nil && d > 0 {
+		p.DurationMS = int64(math.Round(d * 1000))
+	}
+	return p, nil
+}
+
+// Validate rejects sources the pipeline does not encode.
+func (p Probe) Validate() error {
+	if p.DurationMS < 1000 {
+		return &Rejection{Code: CodeEmpty}
+	}
+	short, long := min(p.Width, p.Height), max(p.Width, p.Height)
+	if short < 180 || long < 320 {
+		return &Rejection{Code: CodeTooSmall, Detail: fmt.Sprintf("%dx%d", p.Width, p.Height)}
+	}
+	if p.HDR {
+		return &Rejection{Code: CodeHDR}
+	}
+	return nil
+}
+
+// Rung is one quality of the ladder: the source is fitted into its box.
+type Rung struct {
+	Name       string // "1080", also the output file v<Name>.mp4
+	BoxW, BoxH int
+	BitrateK   int
+}
+
+var ladder = []Rung{
+	{"1080", 1920, 1080, 5000},
+	{"720", 1280, 720, 2800},
+	{"480", 854, 480, 1200},
+	{"360", 640, 360, 600},
+}
+
+// AudioBitrateK is the bitrate of the shared AAC track.
+const AudioBitrateK = 128
+
+// Ladder lists the rungs for a w×h source, largest first: a rung is kept
+// when the source reaches its box in either dimension (no upscaling);
+// the smallest rung is always kept.
+func Ladder(w, h int) []Rung {
+	var out []Rung
+	for _, r := range ladder {
+		if w >= r.BoxW || h >= r.BoxH {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, ladder[len(ladder)-1])
+	}
+	return out
+}
+
+// EstimateBytes is the expected size of the encoded rungs and audio, with
+// a 10% margin.
+func EstimateBytes(durationMS int64, rungs []Rung, hasAudio bool) int64 {
+	kbps := 0
+	for _, r := range rungs {
+		kbps += r.BitrateK
+	}
+	if hasAudio {
+		kbps += AudioBitrateK
+	}
+	return int64(float64(durationMS) / 1000 * float64(kbps) * 1000 / 8 * 1.1)
+}
+
+// EncodeInput is one encoding run.
+type EncodeInput struct {
+	Src, OutDir string
+	Preset      string
+	AudioLang   string // ISO 639-2, e.g. "pol"
+	Probe       Probe
+	Rungs       []Rung
+}
+
+// RungFile is the output file name of a rung.
+func RungFile(r Rung) string { return "v" + r.Name + ".mp4" }
+
+// Output file names next to the rungs.
+const (
+	AudioFile = "audio.mp4"
+	ThumbFile = "thumb.jpg"
+)
+
+// EncodeArgs are ffmpeg's arguments (without the program name) for all
+// rungs and the audio track in one pass. Progress goes to stdout.
+func EncodeArgs(in EncodeInput) []string {
+	pre := "fps=" + in.Probe.FrameRate
+	if in.Probe.Interlaced {
+		pre += ",bwdif=mode=send_frame"
+	}
+	var g strings.Builder
+	fmt.Fprintf(&g, "[0:v]%s,setsar=1,split=%d", pre, len(in.Rungs))
+	for i := range in.Rungs {
+		fmt.Fprintf(&g, "[s%d]", i)
+	}
+	for i, r := range in.Rungs {
+		fmt.Fprintf(&g, ";[s%d]scale=w=%d:h=%d:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[v%d]", i, r.BoxW, r.BoxH, i)
+	}
+	args := []string{"-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats", "-i", in.Src, "-filter_complex", g.String()}
+	for i, r := range in.Rungs {
+		args = append(args,
+			"-map", fmt.Sprintf("[v%d]", i),
+			"-c:v", "libx264", "-preset", in.Preset, "-profile:v", "high", "-pix_fmt", "yuv420p",
+			"-force_key_frames", "expr:gte(t,n_forced*2)", "-sc_threshold", "0",
+			"-b:v", fmt.Sprintf("%dk", r.BitrateK),
+			"-maxrate", fmt.Sprintf("%dk", r.BitrateK*107/100),
+			"-bufsize", fmt.Sprintf("%dk", r.BitrateK*2),
+			"-an", filepath.Join(in.OutDir, RungFile(r)))
+	}
+	if in.Probe.HasAudio {
+		args = append(args,
+			"-map", "0:a:0", "-c:a", "aac", "-b:a", fmt.Sprintf("%dk", AudioBitrateK), "-ar", "48000", "-ac", "2",
+			"-metadata:s:a:0", "language="+in.AudioLang, "-vn", filepath.Join(in.OutDir, AudioFile))
+	}
+	return args
+}
+
+// ThumbArgs are ffmpeg's arguments for one representative frame taken
+// from 10% into the recording.
+func ThumbArgs(src, out string, durationMS int64) []string {
+	at := strconv.FormatFloat(float64(durationMS)/10000, 'f', 3, 64)
+	return []string{"-hide_banner", "-nostdin", "-y", "-ss", at, "-i", src,
+		"-vf", "thumbnail=n=120,scale=1280:-2,setsar=1", "-frames:v", "1", "-q:v", "3", out}
+}
+
+// PresetAllowed reports whether p is an accepted x264 preset.
+func PresetAllowed(p string) bool {
+	switch p {
+	case "veryfast", "faster", "fast", "medium", "slow":
+		return true
+	}
+	return false
+}
+
+// AudioLang maps the site locale to the audio track's ISO 639-2 code.
+func AudioLang(locale string) string {
+	if locale == "en" {
+		return "eng"
+	}
+	return "pol"
+}
