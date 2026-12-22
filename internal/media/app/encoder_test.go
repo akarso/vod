@@ -3,8 +3,10 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,17 +26,25 @@ const (
 
 type call struct{ Op, Code, Detail string }
 
+// prog is one stored progress, and whether the asset was encoded by then.
+type prog struct {
+	frac    float64
+	encoded bool
+}
+
 type fakeStore struct {
-	mu        sync.Mutex
-	claim     *app.Claimed
-	renew     func() (bool, error) // nil: (false, nil)
-	succeedSp bool                 // Succeed reports superseded
-	calls     []call
-	result    *app.EncodeResult
-	live      map[string]bool
-	renewed   chan float64
-	expired   int // RequeueExpired reports this many requeued
-	requeues  atomic.Int32
+	mu       sync.Mutex
+	claim    *app.Claimed
+	renew    func() (bool, error) // nil: (false, nil)
+	markSp   bool                 // MarkEncoded reports superseded
+	ready    app.ReadyResult      // what Ready returns
+	calls    []call
+	progress []prog // what each Renew stored
+	result   *app.EncodeResult
+	live     map[string]bool
+	renewed  chan float64
+	expired  int // RequeueExpired reports this many requeued
+	requeues atomic.Int32
 }
 
 func (s *fakeStore) add(c call) { s.mu.Lock(); s.calls = append(s.calls, c); s.mu.Unlock() }
@@ -72,6 +82,9 @@ func (s *fakeStore) Claim(context.Context, string, time.Duration) (*app.Claimed,
 }
 
 func (s *fakeStore) Renew(_ context.Context, _, _ string, p float64, _ int, _ time.Duration) (bool, error) {
+	s.mu.Lock()
+	s.progress = append(s.progress, prog{p, s.result != nil})
+	s.mu.Unlock()
 	if s.renewed != nil {
 		select {
 		case s.renewed <- p:
@@ -90,21 +103,19 @@ func (s *fakeStore) MarkEncoded(ctx context.Context, _, _ string, r app.EncodeRe
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	s.add(call{Op: "encoded"})
 	s.mu.Lock()
 	s.result = &r
 	s.mu.Unlock()
-	if s.succeedSp {
-		s.add(call{Op: "succeed"})
-	}
-	return s.succeedSp, nil
+	return s.markSp, nil
 }
 
 func (s *fakeStore) Ready(ctx context.Context, _, _ string) (app.ReadyResult, error) {
 	if err := ctx.Err(); err != nil {
 		return app.ReadyResult{}, err
 	}
-	s.add(call{Op: "succeed"})
-	return app.ReadyResult{}, nil
+	s.add(call{Op: "ready"})
+	return s.ready, nil
 }
 
 func (s *fakeStore) Fail(ctx context.Context, _, _, code, detail string) error {
@@ -142,6 +153,8 @@ type fakeTools struct {
 	run       func(ctx context.Context, args []string, progress func(int64, float64)) (string, error) // nil: write outputs
 	output    map[string]app.OutputInfo                                                               // by file name; default: fits the box
 	runs      int
+	pkg       func(ctx context.Context, args []string) (string, error) // nil: writeStream
+	packs     int
 }
 
 func writeOutputs(args []string) {
@@ -174,7 +187,62 @@ func (t *fakeTools) Run(ctx context.Context, args []string, progress func(int64,
 
 func (t *fakeTools) Duration(context.Context, string) (int64, error) { return t.probe.DurationMS, nil }
 
-func (t *fakeTools) Package(context.Context, []string) (string, error) { return "", nil }
+func (t *fakeTools) Package(ctx context.Context, args []string) (string, error) {
+	t.packs++
+	if t.pkg != nil {
+		return t.pkg(ctx, args)
+	}
+	t.writeStream(args)
+	return "", nil
+}
+
+// writeStream writes what Shaka Packager would for args: playlists, a
+// manifest and 6 s segments, as long as the fake probe says.
+func (t *fakeTools) writeStream(args []string) {
+	var out string
+	for i, a := range args {
+		if a == "--hls_master_playlist_output" {
+			out = filepath.Dir(args[i+1])
+		}
+	}
+	master := "#EXTM3U\n"
+	var variants, sets string
+	put := func(name string, ms int64) int {
+		_ = os.MkdirAll(filepath.Join(out, name), 0o750)
+		_ = os.WriteFile(filepath.Join(out, name, "init.mp4"), []byte("i"), 0o600)
+		pl := "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n"
+		n := 0
+		for left := ms; left > 0; left -= 6000 {
+			n++
+			pl += fmt.Sprintf("#EXTINF:%.3f,\n%d.m4s\n", float64(min(left, 6000))/1000, n)
+			_ = os.WriteFile(filepath.Join(out, name, fmt.Sprintf("%d.m4s", n)), []byte("s"), 0o600)
+		}
+		_ = os.WriteFile(filepath.Join(out, name, "index.m3u8"), []byte(pl+"#EXT-X-ENDLIST\n"), 0o600)
+		return n
+	}
+	tmpl := func(name string, n int) string {
+		return fmt.Sprintf(`<SegmentTemplate media="%s/$Number$.m4s"><SegmentTimeline><S t="0" d="6" r="%d"/></SegmentTimeline></SegmentTemplate>`, name, n-1)
+	}
+	for _, a := range args {
+		if !strings.HasPrefix(a, "in=") {
+			continue
+		}
+		in, _, _ := strings.Cut(strings.TrimPrefix(a, "in="), ",")
+		name := strings.TrimSuffix(filepath.Base(in), ".mp4")
+		if name == "audio" {
+			n := put("audio", t.probe.DurationMS)
+			master += `#EXT-X-MEDIA:TYPE=AUDIO,URI="audio/index.m3u8",GROUP-ID="audio"` + "\n"
+			sets += `<AdaptationSet contentType="audio"><Representation>` + tmpl("audio", n) + `</Representation></AdaptationSet>`
+			continue
+		}
+		o, _ := t.Output(context.Background(), in)
+		n := put(name, o.DurationMS)
+		variants += fmt.Sprintf("#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=%dx%d\n%s/index.m3u8\n", o.Width, o.Height, name)
+		sets += fmt.Sprintf(`<AdaptationSet contentType="video"><Representation width="%d" height="%d">%s</Representation></AdaptationSet>`, o.Width, o.Height, tmpl(name, n))
+	}
+	_ = os.WriteFile(filepath.Join(out, "master.m3u8"), []byte(master+variants), 0o600)
+	_ = os.WriteFile(filepath.Join(out, "manifest.mpd"), []byte(`<MPD><Period>`+sets+`</Period></MPD>`), 0o600)
+}
 
 func (t *fakeTools) Output(_ context.Context, path string) (app.OutputInfo, error) {
 	if o, ok := t.output[filepath.Base(path)]; ok {
@@ -252,7 +320,7 @@ func (r *rig) encoded() bool {
 func TestEncoder_SuccessPublishesAndSucceeds(t *testing.T) {
 	r := newRig(t, wide)
 	r.step(t, context.Background())
-	if got := r.store.ops(); len(got) != 1 || got[0] != "succeed" {
+	if got := r.store.ops(); !slices.Equal(got, []string{"encoded", "ready"}) {
 		t.Fatalf("calls = %v", got)
 	}
 	res := r.store.result
@@ -420,7 +488,7 @@ func TestEncoder_AudioLongerThanPictureSucceeds(t *testing.T) {
 	p.VideoMS = 60_000
 	r := newRig(t, p)
 	r.step(t, context.Background())
-	if c := r.store.last(); c.Op != "succeed" {
+	if c := r.store.last(); c.Op != "ready" {
 		t.Fatalf("last call = %+v", c)
 	}
 }
@@ -488,7 +556,7 @@ func TestEncoder_SlowButMovingNotStalled(t *testing.T) {
 		return "", nil
 	}
 	r.step(t, context.Background())
-	if c := r.store.last(); c.Op != "succeed" {
+	if c := r.store.last(); c.Op != "ready" {
 		t.Fatalf("last call = %+v", c)
 	}
 }
@@ -505,7 +573,7 @@ func TestEncoder_FinalCheckRetriesTransientError(t *testing.T) {
 		return false, nil
 	}
 	r.step(t, context.Background())
-	if got := r.store.ops(); len(got) != 1 || got[0] != "succeed" {
+	if got := r.store.ops(); !slices.Equal(got, []string{"encoded", "ready"}) {
 		t.Fatalf("calls = %v, renews %d", got, n.Load())
 	}
 	if !r.encoded() {
@@ -528,7 +596,7 @@ func TestEncoder_FinalCheckLongOutageThenSucceeds(t *testing.T) {
 		return false, nil
 	}
 	r.step(t, context.Background())
-	if got := r.store.ops(); len(got) != 1 || got[0] != "succeed" {
+	if got := r.store.ops(); !slices.Equal(got, []string{"encoded", "ready"}) {
 		t.Fatalf("calls = %v", got)
 	}
 }
@@ -623,7 +691,7 @@ func TestEncoder_MissingAudioFails(t *testing.T) {
 
 func TestEncoder_SupersededAtFinishDiscardsOutput(t *testing.T) {
 	r := newRig(t, wide)
-	r.store.succeedSp = true
+	r.store.markSp = true
 	r.step(t, context.Background())
 	if r.encoded() {
 		t.Fatal("output of a superseded asset kept")
@@ -696,7 +764,7 @@ func TestEncoder_RunStopsOnCancel(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- r.enc.Run(ctx) }()
 	deadline := time.Now().Add(5 * time.Second)
-	for len(r.store.ops()) == 0 && time.Now().Before(deadline) {
+	for len(r.store.ops()) < 2 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()
@@ -708,7 +776,7 @@ func TestEncoder_RunStopsOnCancel(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return")
 	}
-	if got := r.store.ops(); len(got) != 1 || got[0] != "succeed" {
+	if got := r.store.ops(); !slices.Equal(got, []string{"encoded", "ready"}) {
 		t.Fatalf("calls = %v", got)
 	}
 }
