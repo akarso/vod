@@ -137,10 +137,18 @@ func TestDescribe(t *testing.T) {
 		"cancelled": {app.RecordingStatus{Asset: a, Job: &domain.Job{State: domain.JobCancelled, ErrorCode: domain.CodeCancelled}},
 			recordingweb.View{Status: "cancelled", Final: true, CanRetry: true}},
 		"encoded": {app.RecordingStatus{
-			Asset:      &domain.Asset{ID: asset, State: domain.StateEncoded, DurationMS: 7_293_400},
-			Job:        &domain.Job{State: domain.JobSucceeded},
-			Renditions: []domain.Rendition{{Name: "1080"}, {Name: "720"}, {Name: "480"}, {Name: "360"}},
+			Asset: &domain.Asset{ID: asset, State: domain.StateEncoded, DurationMS: 7_293_400},
+			Job:   &domain.Job{State: domain.JobSucceeded},
+			Renditions: []domain.Rendition{{Name: "1080", Width: 1920, Height: 800}, {Name: "720", Width: 1280, Height: 534},
+				{Name: "480", Width: 854, Height: 356}, {Name: "360", Width: 640, Height: 266}},
 		}, recordingweb.View{Status: "encoded", Final: true, Duration: "2:01:33", Qualities: "1080p, 720p, 480p, 360p",
+			ThumbURL: "/admin/recordings/" + asset + "/thumb.jpg"}},
+		// a 320x180 source is not upscaled: the panel says what it got
+		"encoded, small source": {app.RecordingStatus{
+			Asset:      &domain.Asset{ID: asset, State: domain.StateEncoded, DurationMS: 60_000},
+			Job:        &domain.Job{State: domain.JobSucceeded},
+			Renditions: []domain.Rendition{{Name: "360", Width: 320, Height: 180}},
+		}, recordingweb.View{Status: "encoded", Final: true, Duration: "0:01:00", Qualities: "180p",
 			ThumbURL: "/admin/recordings/" + asset + "/thumb.jpg"}},
 	} {
 		if got := recordingweb.Describe(c.rs); got != c.want {

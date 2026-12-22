@@ -109,12 +109,12 @@ func (t *Tools) Run(ctx context.Context, args []string, progress func(outMS int6
 	if err := startLowPriority(cmd, exited); err != nil {
 		return "", err
 	}
+	defer close(exited) // after Wait; also on a panic, or the thread stays
 	if t.started != nil {
 		t.started(cmd.Process.Pid)
 	}
 	readProgress(stdout, progress)
 	err = cmd.Wait()
-	close(exited)
 	if ctx.Err() != nil {
 		return stderr.String(), ctx.Err()
 	}

@@ -81,7 +81,7 @@ func Describe(rs app.RecordingStatus) View {
 	case a.State == domain.StateEncoded:
 		names := make([]string, len(rs.Renditions))
 		for i, r := range rs.Renditions {
-			names[i] = r.Name + "p"
+			names[i] = r.Label()
 		}
 		return View{Status: "encoded", Final: true, Duration: clock(a.DurationMS), Qualities: strings.Join(names, ", "),
 			ThumbURL: "/admin/recordings/" + a.ID + "/thumb.jpg"}

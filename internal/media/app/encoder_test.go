@@ -34,6 +34,7 @@ type fakeStore struct {
 	live      map[string]bool
 	renewed   chan float64
 	expired   int // RequeueExpired reports this many requeued
+	requeues  atomic.Int32
 }
 
 func (s *fakeStore) add(c call) { s.mu.Lock(); s.calls = append(s.calls, c); s.mu.Unlock() }
@@ -57,7 +58,10 @@ func (s *fakeStore) last() call {
 	return s.calls[len(s.calls)-1]
 }
 
-func (s *fakeStore) RequeueExpired(context.Context) (int, int, error) { return s.expired, 0, nil }
+func (s *fakeStore) RequeueExpired(context.Context) (int, int, error) {
+	s.requeues.Add(1)
+	return s.expired, 0, nil
+}
 
 func (s *fakeStore) Claim(context.Context, string, time.Duration) (*app.Claimed, error) {
 	s.mu.Lock()
@@ -80,7 +84,12 @@ func (s *fakeStore) Renew(_ context.Context, _, _ string, p float64, _ int, _ ti
 	return s.renew()
 }
 
-func (s *fakeStore) Succeed(_ context.Context, _, _ string, r app.EncodeResult) (bool, error) {
+// The writes below fail on a done context, like the database would.
+
+func (s *fakeStore) Succeed(ctx context.Context, _, _ string, r app.EncodeResult) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	s.add(call{Op: "succeed"})
 	s.mu.Lock()
 	s.result = &r
@@ -88,17 +97,26 @@ func (s *fakeStore) Succeed(_ context.Context, _, _ string, r app.EncodeResult) 
 	return s.succeedSp, nil
 }
 
-func (s *fakeStore) Fail(_ context.Context, _, _, code, detail string) error {
+func (s *fakeStore) Fail(ctx context.Context, _, _, code, detail string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.add(call{Op: "fail", Code: code, Detail: detail})
 	return nil
 }
 
-func (s *fakeStore) Cancel(context.Context, string, string) error {
+func (s *fakeStore) Cancel(ctx context.Context, _, _ string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.add(call{Op: "cancel"})
 	return nil
 }
 
-func (s *fakeStore) Release(context.Context, string, string) error {
+func (s *fakeStore) Release(ctx context.Context, _, _ string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.add(call{Op: "release"})
 	return nil
 }
@@ -481,6 +499,45 @@ func TestEncoder_FinalCheckRetriesTransientError(t *testing.T) {
 	}
 }
 
+// An outage longer than the final-write budget, over before the fence:
+// the writes after it still get their full budget.
+func TestEncoder_FinalCheckLongOutageThenSucceeds(t *testing.T) {
+	r := newRig(t, wide, func(c *app.EncoderConfig) {
+		c.Renew, c.Lease, c.FinalWrite = time.Hour, 10*time.Hour, 50*time.Millisecond
+	})
+	var first atomic.Int64
+	r.store.renew = func() (bool, error) {
+		first.CompareAndSwap(0, time.Now().UnixNano())
+		if time.Since(time.Unix(0, first.Load())) < 150*time.Millisecond {
+			return false, errors.New("connection refused")
+		}
+		return false, nil
+	}
+	r.step(t, context.Background())
+	if got := r.store.ops(); len(got) != 1 || got[0] != "succeed" {
+		t.Fatalf("calls = %v", got)
+	}
+}
+
+// Stopping the encoder while the final check retries puts the job back
+// at once: not an interruption, no wait for the lease.
+func TestEncoder_ShutdownDuringFinalCheckReleases(t *testing.T) {
+	r := newRig(t, wide, func(c *app.EncoderConfig) { c.Renew, c.Lease = time.Hour, 10*time.Hour })
+	ctx, cancel := context.WithCancel(context.Background())
+	var once sync.Once
+	r.store.renew = func() (bool, error) {
+		once.Do(func() { time.AfterFunc(30*time.Millisecond, cancel) })
+		return false, errors.New("connection refused")
+	}
+	r.step(t, ctx)
+	if got := r.store.ops(); len(got) != 1 || got[0] != "release" {
+		t.Fatalf("calls = %v", got)
+	}
+	if r.encoded() {
+		t.Fatal("published while stopping")
+	}
+}
+
 // ... but only while the lease is surely still ours.
 func TestEncoder_FinalCheckGivesUpAtFence(t *testing.T) {
 	r := newRig(t, wide, func(c *app.EncoderConfig) { c.Lease = 200 * time.Millisecond })
@@ -590,6 +647,32 @@ func TestEncoder_ExpiredLeaseRequeuedAndDeadWorkRemoved(t *testing.T) {
 	}
 	if _, err := os.Stat(alive); err != nil {
 		t.Fatal("live attempt removed")
+	}
+}
+
+// With two encoders and one dead, the live one requeues the dead one's
+// job while it is itself busy for hours.
+func TestEncoder_RunRequeuesWhileBusy(t *testing.T) {
+	r := newRig(t, wide)
+	started := make(chan struct{})
+	r.tools.run = func(ctx context.Context, a []string, p func(int64, float64)) (string, error) {
+		close(started)
+		return blockingRun(ctx, a, p)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.enc.Run(ctx) }()
+	<-started
+	base := r.store.requeues.Load()
+	deadline := time.Now().Add(2 * time.Second)
+	for r.store.requeues.Load() < base+3 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	got := r.store.requeues.Load() - base
+	cancel()
+	<-done
+	if got < 3 {
+		t.Fatalf("requeues while busy = %d, want at least 3 (one per beat)", got)
 	}
 }
 

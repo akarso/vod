@@ -101,6 +101,7 @@ type EncoderConfig struct {
 	Renew        time.Duration
 	Lease        time.Duration
 	Stall        time.Duration // no progress this long fails the job; 0: 10 min
+	FinalWrite   time.Duration // budget of each write that ends a job; 0: 10 s
 }
 
 // sweepEvery is how often orphan attempt directories are removed.
@@ -114,6 +115,7 @@ var (
 	errCancelRequested = errors.New("cancel requested")
 	errLost            = errors.New("lease lost")
 	errStalled         = errors.New("no progress")
+	errStopping        = errors.New("encoder stopping")
 )
 
 // defaultStall is how long ffprobe or ffmpeg may go without progress.
@@ -138,6 +140,9 @@ func NewEncoder(js JobStore, t Tools, f WorkFiles, c EncoderConfig, log *slog.Lo
 	}
 	if c.Stall <= 0 {
 		c.Stall = defaultStall
+	}
+	if c.FinalWrite <= 0 {
+		c.FinalWrite = finalWrite
 	}
 	return &Encoder{js: js, t: t, f: f, c: c, log: log}
 }
@@ -190,6 +195,11 @@ func (e *Encoder) housekeeping(ctx context.Context) {
 		if err := e.js.Beat(ctx, e.c.Owner); err != nil && ctx.Err() == nil {
 			e.log.Warn("encoder.beat_failed", "error", err)
 		}
+		// also while the workers are busy: another encoder's dead job
+		// must not wait for this one's hours-long job to end
+		if err := e.requeueExpired(ctx); err != nil && ctx.Err() == nil {
+			e.log.Warn("encoder.requeue_failed", "error", err)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -231,14 +241,8 @@ func (e *Encoder) SweepWork(ctx context.Context) error {
 // Step requeues expired jobs, then takes and processes one job. It
 // reports whether there was a job.
 func (e *Encoder) Step(ctx context.Context) (bool, error) {
-	if n, f, err := e.js.RequeueExpired(ctx); err != nil {
+	if err := e.requeueExpired(ctx); err != nil {
 		return false, err
-	} else if n+f > 0 {
-		e.log.Warn("encoder.expired_leases", "requeued", n, "failed", f)
-		// The dead encoder's attempt directory holds disk space we need now.
-		if err := e.SweepWork(ctx); err != nil && ctx.Err() == nil {
-			e.log.Error("encoder.sweep_failed", "error", err)
-		}
 	}
 	c, err := e.js.Claim(ctx, e.c.Owner, e.c.Lease)
 	if err != nil || c == nil {
@@ -246,6 +250,21 @@ func (e *Encoder) Step(ctx context.Context) (bool, error) {
 	}
 	e.process(ctx, c)
 	return true, nil
+}
+
+// requeueExpired puts jobs of dead encoders back in the queue (or fails
+// them after the third time) and removes their attempt directories.
+func (e *Encoder) requeueExpired(ctx context.Context) error {
+	n, f, err := e.js.RequeueExpired(ctx)
+	if err != nil || n+f == 0 {
+		return err
+	}
+	e.log.Warn("encoder.expired_leases", "requeued", n, "failed", f)
+	// The dead encoder's attempt directory holds disk space we need now.
+	if err := e.SweepWork(ctx); err != nil && ctx.Err() == nil {
+		e.log.Error("encoder.sweep_failed", "error", err)
+	}
+	return nil
 }
 
 // progress is the latest ffmpeg position, shared with the renew loop,
@@ -318,8 +337,12 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 	cancel(nil) // stop the renew loop before the final write
 	<-renewDone
 
-	final, done := context.WithTimeout(context.WithoutCancel(ctx), finalWrite)
-	defer done()
+	// each group of writes that ends the job gets its own full budget
+	budget := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), e.c.FinalWrite)
+	}
+	final, done := budget()
+	defer func() { done() }()
 	cleanup := func() {
 		if err := e.f.RemoveWork(c.Job.ID, c.Token); err != nil {
 			log.Error("encoder.remove_work_failed", "error", err)
@@ -351,6 +374,13 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 	default:
 		// Publish is not fenced by the lease: confirm it is still ours.
 		stop, rerr := e.confirmLease(ctx, c, prog, log)
+		done()
+		final, done = budget() // the check may have taken up to the fence
+		if errors.Is(rerr, errStopping) {
+			log.Info("encoder.released")
+			serr = e.js.Release(final, c.Job.ID, c.Token)
+			break
+		}
 		if rerr != nil {
 			log.Warn("encoder.lease_unconfirmed", "error", rerr)
 			return
@@ -401,7 +431,7 @@ func (e *Encoder) confirmLease(ctx context.Context, c *Claimed, prog *progress, 
 		log.Warn("encoder.confirm_failed", "error", err)
 		select {
 		case <-ctx.Done():
-			return false, err
+			return false, errStopping
 		case <-time.After(wait):
 		}
 		wait = min(2*wait, e.c.Renew)

@@ -49,6 +49,18 @@ type Rendition struct {
 	BitrateK      int
 }
 
+// Label is the quality shown in the panel: the rung's name, or the real
+// short side when a small source left the output short of the rung's box
+// both ways (no upscaling).
+func (r Rendition) Label() string {
+	for _, l := range ladder {
+		if l.Name == r.Name && r.Width < l.BoxW && r.Height < l.BoxH {
+			return strconv.Itoa(min(r.Width, r.Height)) + "p"
+		}
+	}
+	return r.Name + "p"
+}
+
 // Active reports whether the job still waits or runs.
 func (j Job) Active() bool { return j.State == JobQueued || j.State == JobRunning }
 
@@ -130,13 +142,18 @@ type ffprobeOut struct {
 	} `json:"streams"`
 }
 
-// formats are ffprobe's format_name of the containers on the upload list.
+// demuxers are the ffprobe demuxer names of the containers on the upload
+// list; format_name lists a demuxer's names ("mov,mp4,m4a,3gp,3g2,mj2").
 // Anything else (a playlist, an image sequence) is not opened.
-var formats = map[string]bool{
-	"mov,mp4,m4a,3gp,3g2,mj2": true, // mp4, mov, m4v
-	"matroska,webm":           true,
-	"mxf":                     true,
-	"avi":                     true,
+var demuxers = map[string]bool{"mov": true, "mp4": true, "matroska": true, "webm": true, "mxf": true, "avi": true}
+
+func knownFormat(name string) bool {
+	for _, n := range strings.Split(name, ",") {
+		if demuxers[n] {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseProbe reads the JSON of
@@ -146,7 +163,7 @@ func ParseProbe(data []byte) (Probe, error) {
 	if err := json.Unmarshal(data, &out); err != nil {
 		return Probe{}, &Rejection{Code: CodeUnreadable}
 	}
-	if !formats[out.Format.FormatName] {
+	if !knownFormat(out.Format.FormatName) {
 		return Probe{}, &Rejection{Code: CodeUnreadable, Detail: "format " + out.Format.FormatName}
 	}
 	var p Probe

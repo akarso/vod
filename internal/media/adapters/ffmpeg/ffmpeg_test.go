@@ -349,6 +349,31 @@ func TestTools_FFmpegDiesWithEncoder(t *testing.T) {
 	t.Fatalf("ffmpeg %d still running after its encoder was killed", pid)
 }
 
+// A panic between start and wait must not keep the priority thread, and
+// with it ffmpeg, alive.
+func TestTools_PanicAfterStartEndsFFmpeg(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("parent-death signal is Linux only")
+	}
+	tl := needFFmpeg(t)
+	var pid int
+	tl.started = func(p int) { pid = p; panic("boom") }
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = tl.Run(context.Background(), []string{"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=rate=25", "-f", "null", "-"}, nil)
+	}()
+	if pid == 0 {
+		t.Fatal("ffmpeg not started")
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if !alive(pid) {
+			return
+		}
+	}
+	t.Fatalf("ffmpeg %d still running after the panic", pid)
+}
+
 // alive: the process exists and is not a zombie.
 func alive(pid int) bool {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")

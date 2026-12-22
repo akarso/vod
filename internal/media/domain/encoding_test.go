@@ -138,14 +138,15 @@ func edit(t *testing.T, name string, change func(format, video map[string]any)) 
 // Only containers on the upload list are opened: a playlist or an image
 // sequence that ffprobe would follow is refused.
 func TestParseProbe_UnknownFormatRefused(t *testing.T) {
-	for _, f := range []string{"hls", "concat", "image2", "lavfi", ""} {
+	for _, f := range []string{"hls", "concat", "image2", "lavfi", "", "m4a", "mp4x", "hls,mp4x"} {
 		_, err := ParseProbe(edit(t, "wide", func(format, _ map[string]any) { format["format_name"] = f }))
 		var rej *Rejection
 		if !errors.As(err, &rej) || rej.Code != CodeUnreadable {
 			t.Errorf("format %q: err = %v, want unreadable", f, err)
 		}
 	}
-	for _, f := range []string{"mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm", "mxf", "avi"} {
+	// any known demuxer name in the list: a later FFmpeg may add aliases
+	for _, f := range []string{"mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm", "mxf", "avi", "mov,mp4,m4a,3gp,3g2,mj2,heif", "matroska"} {
 		if _, err := ParseProbe(edit(t, "wide", func(format, _ map[string]any) { format["format_name"] = f })); err != nil {
 			t.Errorf("format %q refused: %v", f, err)
 		}
@@ -284,6 +285,26 @@ func TestThumbArgs(t *testing.T) {
 	p.Interlaced = true
 	if j := strings.Join(ThumbArgs("/s/in.mov", "/w/thumb.jpg", p), " "); !strings.Contains(j, "-vf bwdif=mode=send_frame,thumbnail=n=120,") {
 		t.Errorf("interlaced thumbnail not deinterlaced: %s", j)
+	}
+}
+
+// The panel's label: the rung's name, unless a small source left the
+// output short of its box both ways; then its real short side.
+func TestRenditionLabel(t *testing.T) {
+	for _, c := range []struct {
+		r    Rendition
+		want string
+	}{
+		{Rendition{Name: "1080", Width: 1920, Height: 800}, "1080p"},
+		{Rendition{Name: "1080", Width: 608, Height: 1080}, "1080p"},
+		{Rendition{Name: "360", Width: 640, Height: 360}, "360p"},
+		{Rendition{Name: "360", Width: 320, Height: 180}, "180p"},
+		{Rendition{Name: "360", Width: 180, Height: 320}, "180p"},
+		{Rendition{Name: "999", Width: 10, Height: 10}, "999p"},
+	} {
+		if got := c.r.Label(); got != c.want {
+			t.Errorf("%+v.Label() = %q, want %q", c.r, got, c.want)
+		}
 	}
 }
 
