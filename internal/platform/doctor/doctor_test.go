@@ -121,3 +121,31 @@ func TestDoctor_MediaTitlesReadOnly(t *testing.T) {
 		t.Fatalf("read-only media/titles must fail: %+v ok=%v", c, ok)
 	}
 }
+
+func TestDoctor_StorageDir(t *testing.T) {
+	if _, ok := find(doctor.Run(context.Background(), config.Config{}, pinger{}), "storage_dir"); ok {
+		t.Fatal("unset storage_dir: no check")
+	}
+	missing := filepath.Join(t.TempDir(), "storage")
+	cs := doctor.Run(context.Background(), config.Config{StorageDir: missing}, pinger{})
+	if c, ok := find(cs, "storage_dir"); !ok || c.OK || !strings.Contains(c.Detail, "missing") {
+		t.Fatalf("missing storage_dir must fail: %+v ok=%v", c, ok)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("doctor created storage_dir: %v", err)
+	}
+	dir := t.TempDir()
+	cs = doctor.Run(context.Background(), config.Config{StorageDir: dir}, pinger{})
+	if c, ok := find(cs, "storage_dir"); !ok || !c.OK || !strings.Contains(c.Detail, "GB free") || !strings.Contains(c.Detail, "owner uid") {
+		t.Fatalf("writable storage_dir: %+v ok=%v", c, ok)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("doctor left files: %v", entries)
+	}
+	restore := doctor.SetEUIDForTest(0)
+	defer restore()
+	cs = doctor.Run(context.Background(), config.Config{StorageDir: dir}, pinger{})
+	if c, ok := find(cs, "storage_dir"); !ok || c.OK {
+		t.Fatalf("as root: %+v ok=%v", c, ok)
+	}
+}
