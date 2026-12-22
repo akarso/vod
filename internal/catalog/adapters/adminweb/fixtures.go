@@ -17,7 +17,8 @@ func CheckFixtures() map[string]any {
 			FieldErr:  map[string]string{"slug": "x", "year": "x", "duration_min": "x"},
 			Locales:   []localeVM{{Code: "pl", Label: "Polski", Name: "Wesele", Synopsis: "Opis", NameErr: "x", SynopsisErr: "x"}},
 			Published: true, PublicURL: "/catalog/wesele", ImagesEnabled: true, ImageError: "x",
-			Images: []imageVM{{Path: "titles/wesele/a.jpg", URL: "/media/titles/wesele/a.jpg", First: true}, {Path: "b.jpg", URL: "/media/b.jpg"}},
+			Entered: map[string]string{"slug": "x", "year": "x", "duration_min": "x", "name.pl": "x", "synopsis.pl": "x"},
+			Images:  []imageVM{{Path: "titles/wesele/a.jpg", URL: "/media/titles/wesele/a.jpg", First: true}, {Path: "b.jpg", URL: "/media/b.jpg"}},
 		},
 	}
 }

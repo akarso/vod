@@ -202,8 +202,16 @@ func TestTitles_StaleVersionIs409(t *testing.T) {
 	}
 	rec := e.post(t, "/admin/titles/"+id, titleForm("wesele", "Druga zmiana", "2023", "1"))
 	body := rec.Body.String()
-	if rec.Code != http.StatusConflict || !strings.Contains(body, "Ktoś zmienił ten tytuł w międzyczasie") || !strings.Contains(body, `value="Druga zmiana"`) {
+	if rec.Code != http.StatusConflict || !strings.Contains(body, "Ktoś zmienił ten tytuł w międzyczasie") {
 		t.Fatalf("stale save: %d\n%s", rec.Code, body)
+	}
+	// the form shows the colleague's current data (and the current version); the typed
+	// value is shown beside the field so it is not lost
+	if !strings.Contains(body, `id="name-pl" name="name.pl" type="text" value="Pierwsza zmiana"`) || !strings.Contains(body, `name="version" value="2"`) {
+		t.Fatalf("conflict form does not show current data:\n%s", body)
+	}
+	if !regexp.MustCompile(`class="entered"[^<]*<[^>]*>[^<]*Druga zmiana`).MatchString(body) {
+		t.Fatalf("typed value not shown beside the field:\n%s", body)
 	}
 	if rec := e.post(t, "/admin/titles/"+id+"/publish", url.Values{"version": {"1"}}); rec.Code != http.StatusConflict {
 		t.Fatalf("stale publish: %d", rec.Code)

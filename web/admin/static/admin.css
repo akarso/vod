@@ -46,3 +46,4 @@ button:not(.primary) { padding: .5rem 1rem; background: #fff; color: var(--c-pri
 .images { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 1rem; }
 .images li { display: grid; gap: .5rem; align-content: start; }
 .images img { width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; background: #eee; }
+.entered { margin: 0; padding: .25rem .5rem; border-left: 3px solid #8a5a00; background: #fff6e5; white-space: pre-wrap; }

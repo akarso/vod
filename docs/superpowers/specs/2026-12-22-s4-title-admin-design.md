@@ -107,7 +107,7 @@ Jedno sensowne: panel SSR z formularzami, warstwy jak w reszcie modułów. Odrzu
 ### Wdrożenie
 
 - Compose: katalog `media/` zostaje tylko do odczytu; **`media/titles/` montowany do zapisu wyłącznie w `vod` (serve)**, nie w workerze ani migrate (decyzja autora: aplikacja pisze tylko tam, gdzie trafiają zdjęcia z panelu). systemd: `ReadWritePaths=` dla `media/titles` w unit `vod`. Katalog musi należeć do użytkownika aplikacji (instrukcja w README; `doctor` zgłasza brak prawa zapisu).
-- nginx: `client_max_body_size 11m` tylko dla trasy wgrywania zdjęć (`/admin/titles/…/images`), reszta zostaje na 1m.
+- nginx: `client_max_body_size 64m` tylko dla trasy wgrywania zdjęć (`/admin/titles/…/images`), reszta zostaje na 1m. (Zmiana po przeglądzie: przy 11m plik powyżej 11 MB dostawał gołą stronę 413 nginx zamiast komunikatu aplikacji przy formularzu.)
 
 ### Dokumentacja
 

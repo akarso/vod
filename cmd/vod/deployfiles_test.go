@@ -76,7 +76,9 @@ func TestDeploy_NginxUploadLimit(t *testing.T) {
 		t.Error("server-wide body limit must stay 1m")
 	}
 	loc := regexp.MustCompile(`location ~ "\^/admin/titles/\[\^/\]\+/images\$" \{([^}]*)\}`).FindStringSubmatch(conf)
-	if loc == nil || !strings.Contains(loc[1], "client_max_body_size 11m;") || !strings.Contains(loc[1], "include /etc/nginx/vod-proxy.inc;") {
-		t.Fatalf("no 11m upload location for /admin/titles/<id>/images: %v", loc)
+	// well above the app's 10 MB: a bigger photo must reach the app, which answers with
+	// its message by the image form, not nginx's bare 413 page
+	if loc == nil || !strings.Contains(loc[1], "client_max_body_size 64m;") || !strings.Contains(loc[1], "include /etc/nginx/vod-proxy.inc;") {
+		t.Fatalf("no 64m upload location for /admin/titles/<id>/images: %v", loc)
 	}
 }

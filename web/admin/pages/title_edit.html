@@ -23,6 +23,7 @@
       aria-describedby="slug-hint{{ if .FieldErr.slug }} slug-error{{ end }}"{{ if .FieldErr.slug }} aria-invalid="true"{{ end }}{{ if .SlugLocked }} readonly{{ end }}>
     <p class="hint" id="slug-hint">{{ if .SlugLocked }}{{ t "titles.slug_locked" }}{{ else if .New }}{{ t "titles.slug_hint_new" }}{{ else }}{{ t "titles.slug_hint" }}{{ end }}</p>
     {{ with .FieldErr.slug }}<p class="error" id="slug-error">{{ . }}</p>{{ end }}
+    {{ with index $.Entered "slug" }}<p class="entered">{{ t "titles.your_value" }} <span>{{ . }}</span></p>{{ end }}
   </div>
   <div class="row">
     <div class="field">
@@ -31,6 +32,7 @@
         aria-describedby="year-hint{{ if .FieldErr.year }} year-error{{ end }}"{{ if .FieldErr.year }} aria-invalid="true"{{ end }}>
       <p class="hint" id="year-hint">{{ t "titles.optional" }}</p>
       {{ with .FieldErr.year }}<p class="error" id="year-error">{{ . }}</p>{{ end }}
+      {{ with index $.Entered "year" }}<p class="entered">{{ t "titles.your_value" }} <span>{{ . }}</span></p>{{ end }}
     </div>
     <div class="field">
       <label for="duration">{{ t "titles.duration" }}</label>
@@ -38,6 +40,7 @@
         aria-describedby="duration-hint{{ if .FieldErr.duration_min }} duration-error{{ end }}"{{ if .FieldErr.duration_min }} aria-invalid="true"{{ end }}>
       <p class="hint" id="duration-hint">{{ t "titles.optional" }}</p>
       {{ with .FieldErr.duration_min }}<p class="error" id="duration-error">{{ . }}</p>{{ end }}
+      {{ with index $.Entered "duration_min" }}<p class="entered">{{ t "titles.your_value" }} <span>{{ . }}</span></p>{{ end }}
     </div>
   </div>
   {{ range .Locales }}
@@ -48,12 +51,14 @@
       <input id="name-{{ .Code }}" name="name.{{ .Code }}" type="text" value="{{ .Name }}"
         {{- if .NameErr }} aria-describedby="name-{{ .Code }}-error" aria-invalid="true"{{ end }}>
       {{ if .NameErr }}<p class="error" id="name-{{ .Code }}-error">{{ .NameErr }}</p>{{ end }}
+      {{ with index $.Entered (printf "name.%s" .Code) }}<p class="entered">{{ t "titles.your_value" }} <span>{{ . }}</span></p>{{ end }}
     </div>
     <div class="field">
       <label for="synopsis-{{ .Code }}">{{ t "titles.synopsis" }}</label>
       <textarea id="synopsis-{{ .Code }}" name="synopsis.{{ .Code }}" rows="6"
         {{- if .SynopsisErr }} aria-describedby="synopsis-{{ .Code }}-error" aria-invalid="true"{{ end }}>{{ .Synopsis }}</textarea>
       {{ if .SynopsisErr }}<p class="error" id="synopsis-{{ .Code }}-error">{{ .SynopsisErr }}</p>{{ end }}
+      {{ with index $.Entered (printf "synopsis.%s" .Code) }}<p class="entered">{{ t "titles.your_value" }} <span>{{ . }}</span></p>{{ end }}
     </div>
   </fieldset>
   {{ end }}

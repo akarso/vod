@@ -49,6 +49,7 @@ titles:
   lang:
     pl: Polski
     en: Angielski
+  your_value: "Twoja wpisana wartość:"
   save: Zapisz
   publication: Publikacja
   coming_soon_hint: Opublikowany tytuł bez wideo widzowie widzą jako zapowiedź.

@@ -49,6 +49,7 @@ titles:
   lang:
     pl: Polish
     en: English
+  your_value: "Your typed value:"
   save: Save
   publication: Publication
   coming_soon_hint: Viewers see a published title without video as coming soon.

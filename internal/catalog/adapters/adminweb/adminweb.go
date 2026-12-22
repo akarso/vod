@@ -87,6 +87,7 @@ type editVM struct {
 	ImagesEnabled bool
 	ImageError    string
 	Images        []imageVM
+	Entered       map[string]string // on a conflict: typed values that differ from the current ones, by field name
 }
 
 type fieldError struct{ ID, Message string }
@@ -369,8 +370,7 @@ func (h handlers) update(w http.ResponseWriter, r *http.Request) {
 	verr, err := h.Editor.Update(r.Context(), t.ID, version, in)
 	switch {
 	case errors.Is(err, domain.ErrVersionConflict):
-		vm.Conflict = true
-		h.render(w, r, http.StatusConflict, "title_edit", vm)
+		h.conflict(w, r, t.ID, vm)
 	case err != nil:
 		h.fail(w, r, "update", err)
 	case verr != nil:
@@ -379,6 +379,31 @@ func (h handlers) update(w http.ResponseWriter, r *http.Request) {
 	default:
 		redirectOK(w, r, t.ID, "saved")
 	}
+}
+
+// conflict shows the title as it is now (with the current version), and beside each
+// field the value the editor typed when it differs, so nothing typed is lost.
+func (h handlers) conflict(w http.ResponseWriter, r *http.Request, id string, typed editVM) {
+	cur, err := h.Editor.Get(r.Context(), id)
+	if err != nil {
+		h.fail(w, r, "conflict reload", err)
+		return
+	}
+	vm := h.formFrom(r, cur)
+	vm.Flash, vm.Conflict, vm.Entered = "", true, map[string]string{}
+	diff := func(field, typedV, curV string) {
+		if strings.TrimSpace(typedV) != strings.TrimSpace(curV) {
+			vm.Entered[field] = typedV
+		}
+	}
+	diff("slug", typed.Slug, vm.Slug)
+	diff("year", typed.Year, vm.Year)
+	diff("duration_min", typed.DurationMin, vm.DurationMin)
+	for i, l := range typed.Locales {
+		diff("name."+l.Code, l.Name, vm.Locales[i].Name)
+		diff("synopsis."+l.Code, l.Synopsis, vm.Locales[i].Synopsis)
+	}
+	h.render(w, r, http.StatusConflict, "title_edit", vm)
 }
 
 // actionResult answers a publication or image action: PRG on success, the page
