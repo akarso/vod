@@ -1,0 +1,184 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/akarso/vod/internal/media/domain"
+)
+
+// Repository stores assets.
+type Repository interface {
+	// Insert stores a in one transaction with the AssetUploaded event and
+	// supersedes the title's earlier assets, returning them. When an
+	// asset with a.UploadID exists already it changes nothing and
+	// reports inserted=false.
+	Insert(ctx context.Context, a domain.Asset) (inserted bool, superseded []domain.Asset, err error)
+	// Current is the title's newest asset that is not superseded, or nil.
+	Current(ctx context.Context, titleID string) (*domain.Asset, error)
+	// KnownKeys reports which of keys belong to an asset row.
+	KnownKeys(ctx context.Context, keys []string) (map[string]bool, error)
+}
+
+// StoredFile is one file in Storage.
+type StoredFile struct {
+	Key     string
+	ModTime time.Time
+}
+
+// Storage keeps originals under keys like "originals/<upload_id>.<ext>".
+type Storage interface {
+	// Adopt moves the finished upload at srcPath to key. When srcPath is
+	// gone and key exists, it was adopted already and Adopt returns nil.
+	Adopt(ctx context.Context, srcPath, key string) error
+	Delete(ctx context.Context, key string) error
+	List(ctx context.Context, prefix string) ([]StoredFile, error)
+}
+
+// Titles answers whether a title exists.
+type Titles interface {
+	Exists(ctx context.Context, titleID string) (bool, error)
+}
+
+// FreeSpace reports the free bytes where uploads are stored.
+type FreeSpace func(ctx context.Context) (int64, error)
+
+// OrphanAge is how old an original without an asset row must be before
+// the sweep deletes it.
+const OrphanAge = 24 * time.Hour
+
+// Service accepts recordings uploaded in the admin panel.
+type Service struct {
+	repo   Repository
+	st     Storage
+	titles Titles
+	free   FreeSpace
+	limits domain.Limits
+	now    func() time.Time
+	log    *slog.Logger
+}
+
+// NewService builds the service. A nil st disables uploads.
+func NewService(repo Repository, st Storage, titles Titles, free FreeSpace, l domain.Limits, now func() time.Time) *Service {
+	return &Service{repo: repo, st: st, titles: titles, free: free, limits: l, now: now, log: slog.Default()}
+}
+
+// Enabled reports whether uploads are configured.
+func (s *Service) Enabled() bool { return s.st != nil }
+
+// BeforeCreate decides whether an upload may start.
+func (s *Service) BeforeCreate(ctx context.Context, titleID, filename string, size int64) error {
+	if !s.Enabled() {
+		return domain.ErrUploadsDisabled
+	}
+	ok, err := s.titles.Exists(ctx, titleID)
+	if err != nil {
+		return fmt.Errorf("media: title lookup: %w", err)
+	}
+	if !ok {
+		return domain.ErrUnknownTitle
+	}
+	free, err := s.free(ctx)
+	if err != nil {
+		return fmt.Errorf("media: free space: %w", err)
+	}
+	_, err = domain.CheckUpload(filename, size, free, s.limits)
+	return err
+}
+
+// FinishInput describes a finished upload. TitleID, Filename and By come
+// from what the server stored when the upload was created.
+type FinishInput struct {
+	UploadID string
+	TitleID  string
+	Filename string
+	SrcPath  string
+	By       string
+	Size     int64
+}
+
+// Finish stores a finished upload as the title's recording. It is safe to
+// repeat: a second call for the same upload changes nothing.
+func (s *Service) Finish(ctx context.Context, in FinishInput) error {
+	if !s.Enabled() {
+		return domain.ErrUploadsDisabled
+	}
+	ext := strings.ToLower(strings.TrimPrefix(path.Ext(in.Filename), "."))
+	key := domain.OriginalKey(in.UploadID, ext)
+	if err := s.st.Adopt(ctx, in.SrcPath, key); err != nil {
+		return fmt.Errorf("media: adopt upload: %w", err)
+	}
+	a := domain.Asset{
+		ID:           uuid.NewString(),
+		TitleID:      in.TitleID,
+		State:        domain.StateUploaded,
+		OriginalKey:  key,
+		OriginalName: in.Filename,
+		SizeBytes:    in.Size,
+		UploadID:     in.UploadID,
+		UploadedBy:   in.By,
+		CreatedAt:    s.now(),
+	}
+	inserted, superseded, err := s.repo.Insert(ctx, a)
+	if err != nil {
+		// The original stays; the sweep removes it if no retry claims it.
+		return fmt.Errorf("media: insert asset: %w", err)
+	}
+	if !inserted {
+		return nil
+	}
+	for _, old := range superseded {
+		if err := s.st.Delete(ctx, old.OriginalKey); err != nil {
+			s.log.Error("media.superseded_delete_failed", "asset_id", old.ID, "key", old.OriginalKey, "err", err)
+		}
+	}
+	return nil
+}
+
+// Current is the title's current recording, or nil.
+func (s *Service) Current(ctx context.Context, titleID string) (*domain.Asset, error) {
+	return s.repo.Current(ctx, titleID)
+}
+
+// SweepOriginals deletes originals older than OrphanAge that no asset
+// row names.
+func (s *Service) SweepOriginals(ctx context.Context) (int, error) {
+	if !s.Enabled() {
+		return 0, nil
+	}
+	files, err := s.st.List(ctx, "originals/")
+	if err != nil {
+		return 0, fmt.Errorf("media: list originals: %w", err)
+	}
+	cutoff := s.now().Add(-OrphanAge)
+	var old []string
+	for _, f := range files {
+		if !f.ModTime.After(cutoff) {
+			old = append(old, f.Key)
+		}
+	}
+	if len(old) == 0 {
+		return 0, nil
+	}
+	known, err := s.repo.KnownKeys(ctx, old)
+	if err != nil {
+		return 0, fmt.Errorf("media: known keys: %w", err)
+	}
+	deleted := 0
+	for _, k := range old {
+		if known[k] {
+			continue
+		}
+		if err := s.st.Delete(ctx, k); err != nil {
+			return deleted, fmt.Errorf("media: delete orphan %s: %w", k, err)
+		}
+		deleted++
+	}
+	return deleted, nil
+}
