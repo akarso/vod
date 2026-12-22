@@ -68,6 +68,35 @@ titles:
   upload_label: Image file
   upload: Add image
   images_disabled: Images need a configured media directory (VOD_MEDIA_DIR).
+  recording: Recording
+  recording_current: Current recording
+  recording_uploaded: uploaded
+  recording_none: This title has no recording yet.
+  recording_label: Recording file
+  recording_hint: "MP4, MOV, MKV, MXF, M4V, WebM or AVI. The file goes in chunks: you can pause, and after a dropped connection or a page reload choose the same file and sending carries on where it stopped."
+  recording_replace_hint: A new recording replaces the current one once it is fully sent.
+  recording_send: Send
+  recording_pause: Pause
+  recording_resume: Resume
+  recording_cancel: Cancel
+  recording_progress: Recording upload progress
+  recording_noscript: Sending a recording needs JavaScript turned on.
+  recording_disabled: Uploading recordings needs a configured recordings directory (VOD_STORAGE_DIR).
+  rec_msg:
+    progress: "{pct} % · {done} of {total}"
+    eta: "about {eta} left"
+    found: This file was partly sent before. “Send” carries on where it stopped.
+    paused: Paused. “Resume” sends the rest.
+    saving: All sent, saving…
+    done: Recording saved. Reloading the page…
+    cancelled: Upload cancelled.
+    confirm_cancel: Cancel the upload? The part already sent is deleted.
+    too_large: The file is too large.
+    file_type: This file type is not accepted. Choose MP4, MOV, MKV, MXF, M4V, WebM or AVI.
+    no_space: The server is out of space for this file. Tell the administrator.
+    unknown_title: This title no longer exists. Reload the page.
+    session: Your session has expired. Sign in in a new tab, come back here and click “Resume”.
+    generic: "The upload stopped. Try again: “Resume” starts where it stopped."
   ok:
     saved: Changes saved.
     created: Title created (draft).

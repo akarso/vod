@@ -50,3 +50,16 @@ func TestOriginalKey(t *testing.T) {
 		t.Fatalf("OriginalKey = %q", got)
 	}
 }
+
+func TestVideoExtensions(t *testing.T) {
+	got := domain.VideoExtensions()
+	want := []string{"avi", "m4v", "mkv", "mov", "mp4", "mxf", "webm"}
+	if len(got) != len(want) {
+		t.Fatalf("VideoExtensions = %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("VideoExtensions = %v, want %v", got, want)
+		}
+	}
+}

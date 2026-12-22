@@ -356,6 +356,32 @@ func TestAdminRoutes_MountedUnderAdmin(t *testing.T) {
 	}
 }
 
+// The upload endpoints are module routes too: without a session no byte
+// reaches them, whatever the method.
+func TestAdminRoutes_UploadsNeedSession(t *testing.T) {
+	reached := 0
+	e := setup(t, false, func(d *web.Deps) {
+		d.AdminRoutes = func(r chi.Router) {
+			h := func(http.ResponseWriter, *http.Request) { reached++ }
+			r.Post("/uploads/", h)
+			r.Head("/uploads/{id}", h)
+			r.Patch("/uploads/{id}", h)
+			r.Delete("/uploads/{id}", h)
+		}
+	})
+	for _, m := range []struct{ method, path string }{
+		{"POST", "/admin/uploads/"}, {"HEAD", "/admin/uploads/abc"}, {"PATCH", "/admin/uploads/abc"}, {"DELETE", "/admin/uploads/abc"},
+	} {
+		rec := e.do(m.method, m.path, nil)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/login" {
+			t.Errorf("anonymous %s %s: %d %q", m.method, m.path, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+	if reached != 0 {
+		t.Fatalf("upload handlers reached %d times without a session", reached)
+	}
+}
+
 func TestSameOrigin_Exported(t *testing.T) {
 	w := web.New(web.Deps{BaseURL: "https://vod.example.pl"})
 	h := w.SameOrigin(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { rw.WriteHeader(204) }))

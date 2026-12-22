@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -71,4 +72,14 @@ func CheckUpload(filename string, size, free int64, l Limits) (string, error) {
 // the tus upload id, so a repeated finish lands on the same file.
 func OriginalKey(uploadID, ext string) string {
 	return "originals/" + uploadID + "." + ext
+}
+
+// VideoExtensions lists the accepted extensions, sorted.
+func VideoExtensions() []string {
+	out := make([]string, 0, len(videoExts))
+	for e := range videoExts {
+		out = append(out, e)
+	}
+	slices.Sort(out)
+	return out
 }

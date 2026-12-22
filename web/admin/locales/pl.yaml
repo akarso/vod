@@ -68,6 +68,35 @@ titles:
   upload_label: Plik zdjęcia
   upload: Dodaj zdjęcie
   images_disabled: Zdjęcia wymagają skonfigurowanego katalogu mediów (VOD_MEDIA_DIR).
+  recording: Nagranie
+  recording_current: Bieżące nagranie
+  recording_uploaded: wgrane
+  recording_none: Ten tytuł nie ma jeszcze nagrania.
+  recording_label: Plik nagrania
+  recording_hint: "MP4, MOV, MKV, MXF, M4V, WebM lub AVI. Plik idzie kawałkami: można wstrzymać, a po zerwaniu połączenia albo odświeżeniu strony wybrać ten sam plik i wysyłanie ruszy od miejsca przerwania."
+  recording_replace_hint: Nowe nagranie zastąpi bieżące, gdy zostanie wysłane w całości.
+  recording_send: Wyślij
+  recording_pause: Wstrzymaj
+  recording_resume: Wznów
+  recording_cancel: Anuluj
+  recording_progress: Postęp wysyłania nagrania
+  recording_noscript: Wysyłanie nagrania wymaga włączonego JavaScriptu.
+  recording_disabled: Wgrywanie nagrań wymaga skonfigurowanego katalogu na nagrania (VOD_STORAGE_DIR).
+  rec_msg:
+    progress: "{pct} % · {done} z {total}"
+    eta: "zostało ok. {eta}"
+    found: Ten plik był już częściowo wysłany. „Wyślij” wznowi od miejsca przerwania.
+    paused: Wstrzymano. „Wznów” wyśle resztę.
+    saving: Wysłano całość, zapisuję…
+    done: Zapisano nagranie. Odświeżam stronę…
+    cancelled: Anulowano wysyłanie.
+    confirm_cancel: Anulować wysyłanie? Wysłana część zostanie usunięta.
+    too_large: Plik jest za duży.
+    file_type: Ten typ pliku nie jest przyjmowany. Wybierz MP4, MOV, MKV, MXF, M4V, WebM lub AVI.
+    no_space: Na serwerze brakuje miejsca na ten plik. Daj znać administratorowi.
+    unknown_title: Ten tytuł już nie istnieje. Odśwież stronę.
+    session: Sesja wygasła. Zaloguj się w nowej karcie, wróć tutaj i kliknij „Wznów”.
+    generic: "Wysyłanie przerwane. Spróbuj ponownie: „Wznów” zacznie od miejsca przerwania."
   ok:
     saved: Zapisano zmiany.
     created: Utworzono tytuł (szkic).

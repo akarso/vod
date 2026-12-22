@@ -6,6 +6,7 @@
   <meta name="robots" content="noindex, nofollow">
   <title>{{ .Title }} · {{ t "admin.name" }} · {{ .SiteName }}</title>
   <link rel="stylesheet" href="{{ asset "admin.css" }}">
+  {{- block "scripts" . }}{{ end }}
   <script defer src="{{ asset "vendor/alpine.min.js" }}"></script>
 </head>
 <body>

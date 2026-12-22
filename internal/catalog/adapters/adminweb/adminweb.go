@@ -26,6 +26,20 @@ type Deps struct {
 	Engine     func() (*theme.Engine, error) // public links and media URLs
 	SiteName   string
 	Log        *slog.Logger
+	// Recording describes the title's uploaded recording (media module,
+	// wired in main). Nil hides the section.
+	Recording func(ctx context.Context, titleID string) (RecordingVM, error)
+}
+
+// RecordingVM is the "Recording" section of the title form.
+type RecordingVM struct {
+	Enabled    bool   // uploads are configured (storage_dir)
+	Has        bool   // the title has a current recording
+	Name       string // its original file name
+	Size       string // e.g. "4,5 GB"
+	UploadedAt string
+	Accept     string // the file input's accept list
+	ChunkBytes int64  // tus chunk size
 }
 
 // uploadSlack is room for the multipart envelope and the other fields of the upload form.
@@ -87,6 +101,7 @@ type editVM struct {
 	ImageError    string
 	Images        []imageVM
 	Entered       map[string]string // on a conflict: typed values that differ from the current ones, by field name
+	Recording     *RecordingVM      // nil: no section (new title, or no media module)
 }
 
 type fieldError struct{ ID, Message string }
@@ -206,6 +221,15 @@ func (h handlers) formFrom(r *http.Request, t domain.AdminTitle) editVM {
 			u = e.Media(p)
 		}
 		vm.Images = append(vm.Images, imageVM{Path: p, URL: u, First: i == 0})
+	}
+	if h.Recording != nil {
+		rec, err := h.Recording(r.Context(), t.ID)
+		if err != nil {
+			// The rest of the form stays usable; only the section is left out.
+			h.Log.ErrorContext(r.Context(), "admin.recording_lookup_failed", "title_id", t.ID, "err", err)
+		} else {
+			vm.Recording = &rec
+		}
 	}
 	return vm
 }
