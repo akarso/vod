@@ -309,3 +309,17 @@ func TestEncoder_NoAudioPackagesVideoOnly(t *testing.T) {
 		t.Fatalf("audio stream for a silent source: %v", err)
 	}
 }
+
+// A job that only packages writes a full set of segments: it needs the
+// rungs' size free on top of the reserve, like encoding does.
+func TestEncoder_PackagingChecksFreeSpace(t *testing.T) {
+	r := newRig(t, wide, func(c *app.EncoderConfig) { c.ReserveBytes = 1 << 62 })
+	r.asEncoded(t, wide, true)
+	r.step(t, context.Background())
+	if c := r.store.last(); c.Op != "fail" || c.Code != domain.CodeNoSpace {
+		t.Fatalf("last call = %+v", c)
+	}
+	if r.tools.packs != 0 {
+		t.Fatalf("packaged %d times without space", r.tools.packs)
+	}
+}

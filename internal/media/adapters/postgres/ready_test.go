@@ -509,3 +509,96 @@ func TestMigration_BackfillQueuesEncodedAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// waitLockWaiters waits until n sessions wait for a lock.
+func waitLockWaiters(t *testing.T, pool *pgxpool.Pool, n int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var got int
+		if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got >= n {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("fewer than %d sessions wait for a lock", n)
+}
+
+// Review Focus 1 in full: A is ready, B packages, C is uploaded while B
+// becomes ready. A blocker holds the title's rows while both queue behind
+// it, Ready first in even reps and Insert first in odd ones, so each
+// outcome runs: B wins (A superseded) or C does (B cancelled, A still
+// ready). Never a deadlock, never two ready, never C lost.
+func TestJobs_ReadyRacesInsertOverOldReady(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	for i := range 10 {
+		title := mustTitle(t, pool, fmt.Sprintf("stary-%d", i))
+		a := asset(title, fmt.Sprintf("a%d", i), t0)
+		if _, _, err := r.Insert(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		toReady(t, js)
+		b := asset(title, fmt.Sprintf("b%d", i), t0.Add(time.Minute))
+		if _, _, err := r.Insert(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+		c := claim(t, js)
+		if c.Asset.ID != b.ID {
+			t.Fatalf("rep %d: claimed %s, want B", i, c.Asset.ID)
+		}
+		if _, err := js.MarkEncoded(ctx, c.Job.ID, c.Token, encodeRes); err != nil {
+			t.Fatal(err)
+		}
+		newest := asset(title, fmt.Sprintf("c%d", i), t0.Add(2*time.Minute))
+
+		blocker, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := blocker.Exec(ctx, `SELECT id FROM assets WHERE title_id = $1 ORDER BY id FOR UPDATE`, title); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var res app.ReadyResult
+		var readyErr, insErr error
+		ready := func() { defer wg.Done(); res, readyErr = js.Ready(ctx, c.Job.ID, c.Token) }
+		insert := func() { defer wg.Done(); _, _, insErr = r.Insert(ctx, newest) }
+		first, second := ready, insert
+		if i%2 == 1 {
+			first, second = insert, ready
+		}
+		wg.Add(2)
+		go first()
+		waitLockWaiters(t, pool, 1)
+		go second()
+		waitLockWaiters(t, pool, 2)
+		if err := blocker.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wg.Wait()
+		if readyErr != nil || insErr != nil {
+			t.Fatalf("rep %d: Ready = %v, Insert = %v", i, readyErr, insErr)
+		}
+		sa, sb, sc := stateOf(t, pool, a.ID), stateOf(t, pool, b.ID), stateOf(t, pool, newest.ID)
+		readyWon := i%2 == 0
+		switch {
+		case readyWon && !res.Superseded && sb == domain.StateReady && sa == domain.StateSuperseded:
+		case !readyWon && res.Superseded && sb == domain.StateSuperseded && sa == domain.StateReady:
+			if got := jobsOf(t, pool, b.ID); got[len(got)-1].State != "cancelled" {
+				t.Fatalf("rep %d: B's job = %+v", i, got)
+			}
+		default:
+			t.Fatalf("rep %d (Ready first %v): A %s, B %s (superseded %v)", i, readyWon, sa, sb, res.Superseded)
+		}
+		if sc != domain.StateUploaded {
+			t.Fatalf("rep %d: C = %s", i, sc)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE encoding_jobs SET state = 'cancelled' WHERE state = 'queued'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

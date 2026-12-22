@@ -582,6 +582,9 @@ func (e *Encoder) pack(ctx context.Context, c *Claimed, prog *progress) (string,
 			return "", bad(domain.CodePackaging, domain.AudioFile+": "+err.Error())
 		}
 	}
+	if err := e.spaceForStream(in, rends, want.HasAudio); err != nil {
+		return "", err
+	}
 	args := domain.PackageArgs(domain.PackageInput{InDir: in, OutDir: out, Lang: e.c.AudioLang, Rungs: rends, HasAudio: want.HasAudio})
 	if tail, err := e.t.Package(ctx, args); err != nil {
 		if ctx.Err() != nil {
@@ -602,6 +605,34 @@ func (e *Encoder) pack(ctx context.Context, c *Claimed, prog *progress) (string,
 		return "", err
 	}
 	return out, nil
+}
+
+// spaceForStream refuses packaging when the segments, about as large as
+// the files they come from, would eat into the reserve.
+func (e *Encoder) spaceForStream(in string, rends []domain.Rendition, audio bool) error {
+	files := make([]string, 0, len(rends)+1)
+	for _, r := range rends {
+		files = append(files, "v"+r.Name+".mp4")
+	}
+	if audio {
+		files = append(files, domain.AudioFile)
+	}
+	need := e.c.ReserveBytes
+	for _, f := range files {
+		st, err := os.Stat(filepath.Join(in, f))
+		if err != nil {
+			return &failure{domain.CodePackaging, f + ": " + err.Error()}
+		}
+		need += st.Size()
+	}
+	free, err := e.f.Free()
+	if err != nil {
+		return err
+	}
+	if free < need {
+		return &failure{domain.CodeNoSpace, fmt.Sprintf("need %.1f GB, free %.1f GB", gb(need), gb(free))}
+	}
+	return nil
 }
 
 // probeSegments reads each stream's init with its first and with its last
