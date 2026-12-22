@@ -3,6 +3,8 @@ package adminweb_test
 import (
 	"bytes"
 	"errors"
+	"image"
+	"image/png"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -290,6 +292,16 @@ func TestTitles_PublishThenVisiblePublicly(t *testing.T) {
 
 var pngHead = []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}
 
+// pngOf is a valid w×h PNG.
+func pngOf(t *testing.T, w, h int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, w, h))); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func (e env) upload(t *testing.T, id, version, filename, contentType string, data []byte) *httptest.ResponseRecorder {
 	t.Helper()
 	var buf bytes.Buffer
@@ -324,7 +336,7 @@ func panelFiles(t *testing.T, media string) []string {
 func TestUpload_OK(t *testing.T) {
 	e := setup(t)
 	id := e.create(t, "wesele", "Wesele")
-	rec := e.upload(t, id, "1", "plakat.png", "image/png", append(pngHead, make([]byte, 100)...))
+	rec := e.upload(t, id, "1", "plakat.png", "image/png", pngOf(t, 16, 9))
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/titles/"+id+"?ok=image_added" {
 		t.Fatalf("upload: %d %s\n%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
@@ -338,7 +350,7 @@ func TestUpload_OK(t *testing.T) {
 		t.Fatalf("thumbnail missing for %s:\n%s", rel, body)
 	}
 	// second image, make it first, delete the first one
-	e.upload(t, id, "2", "b.png", "image/png", append(pngHead, 1))
+	e.upload(t, id, "2", "b.png", "image/png", pngOf(t, 4, 4))
 	all := panelFiles(t, e.media)
 	if len(all) != 2 {
 		t.Fatalf("files = %v", all)
@@ -378,6 +390,27 @@ func TestUpload_HTMLDisguisedAsJPEG(t *testing.T) {
 	rec := e.upload(t, id, "1", "x.jpg", "image/jpeg", []byte("<html><script>alert(1)</script></html>"))
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `id="image-error"`) {
 		t.Fatalf("disguised html: %d", rec.Code)
+	}
+	if fs := panelFiles(t, e.media); len(fs) != 0 {
+		t.Fatalf("files = %v", fs)
+	}
+}
+
+func TestUpload_RefusalsExplainWhy(t *testing.T) {
+	e := setup(t)
+	id := e.create(t, "wesele", "Wesele")
+	for name, c := range map[string]struct {
+		file, ctype string
+		data        []byte
+		msg         string
+	}{
+		"webp":     {"a.webp", "image/webp", append([]byte("RIFF\x10\x00\x00\x00WEBPVP8 "), make([]byte, 64)...), "WebP"},
+		"too wide": {"a.png", "image/png", pngOf(t, app.MaxImageSide+1, 1), "8000"},
+	} {
+		rec := e.upload(t, id, "1", c.file, c.ctype, c.data)
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `id="image-error"`) || !strings.Contains(rec.Body.String(), c.msg) {
+			t.Errorf("%s: %d\n%s", name, rec.Code, rec.Body.String())
+		}
 	}
 	if fs := panelFiles(t, e.media); len(fs) != 0 {
 		t.Fatalf("files = %v", fs)

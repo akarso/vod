@@ -19,6 +19,9 @@ import (
 // MaxImageBytes is the largest image an editor may upload.
 const MaxImageBytes = 10 << 20
 
+// MaxImageSide is the largest width or height, in pixels, of an uploaded image.
+const MaxImageSide = 8000
+
 // panelImagePrefix is where panel uploads live under the media dir; only files
 // there are ever deleted from disk (imported images belong to the operator).
 const panelImagePrefix = "titles/"
@@ -26,6 +29,10 @@ const panelImagePrefix = "titles/"
 var (
 	ErrImageTooLarge  = errors.New("catalog: image larger than 10 MB")
 	ErrImagesDisabled = errors.New("catalog: images need a media dir")
+	// ErrImageDimensions: wider or taller than MaxImageSide.
+	ErrImageDimensions = errors.New("catalog: image wider or taller than 8000 px")
+	// ErrImageWebP: WebP cannot be cleaned of metadata here (no encoder in the stdlib).
+	ErrImageWebP = errors.New("catalog: WebP images are not accepted")
 )
 
 // AdminRepository is the write side of the catalog for the admin panel.
@@ -146,8 +153,10 @@ func (e *Editor) Unpublish(ctx context.Context, id string, version int, byUserID
 	return e.repo.SetPublished(ctx, id, version, false, byUserID)
 }
 
-// AddImage stores an uploaded JPEG/PNG/WebP (≤ 10 MB) as
-// titles/<slug>/<uuid>.<ext> and appends it to the title's images.
+// AddImage stores an uploaded JPEG or PNG (≤ 10 MB, ≤ MaxImageSide px a side)
+// as titles/<slug>/<uuid>.<ext> and appends it to the title's images. The file is
+// re-encoded first, so it is published without metadata (see cleanImage).
+// WebP is refused: it cannot be re-encoded with the standard library.
 func (e *Editor) AddImage(ctx context.Context, id string, version int, r io.Reader) error {
 	if e.images == nil {
 		return ErrImagesDisabled
@@ -161,6 +170,9 @@ func (e *Editor) AddImage(ctx context.Context, id string, version int, r io.Read
 	}
 	ext, err := domain.ImageExtFor(data[:min(len(data), 512)])
 	if err != nil {
+		return err
+	}
+	if data, err = cleanImage(ext, data); err != nil {
 		return err
 	}
 	t, err := e.repo.Get(ctx, id)

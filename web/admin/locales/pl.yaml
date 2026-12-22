@@ -60,7 +60,7 @@ titles:
   view_public: Zobacz na stronie
   images: Zdjęcia
   images_empty: Brak zdjęć.
-  images_hint: "JPEG, PNG lub WebP do 10 MB. Najlepiej poziome, około 1920×1080; JPEG do ok. 400 KB ładuje się szybko. Pierwsze zdjęcie jest główne."
+  images_hint: "JPEG lub PNG do 10 MB i 8000 px z każdej strony. Dane z aparatu (np. położenie GPS) są usuwane przy zapisie. Najlepiej poziome, około 1920×1080; JPEG do ok. 400 KB ładuje się szybko. Pierwsze zdjęcie jest główne."
   image_first_badge: Pierwsze
   make_first: Ustaw jako pierwsze
   delete_image: Usuń
@@ -87,6 +87,8 @@ err:
   name_for_synopsis: Podaj nazwę albo usuń opis w tym języku.
   unknown_locale: Ten język nie jest obsługiwany.
   version_conflict: Ktoś zmienił ten tytuł w międzyczasie. Odśwież i wprowadź zmiany ponownie.
-  image_type: To nie jest zdjęcie JPEG, PNG ani WebP.
+  image_type: To nie jest zdjęcie JPEG ani PNG.
   image_too_large: Plik jest większy niż 10 MB.
+  image_dimensions: Zdjęcie ma więcej niż 8000 px szerokości lub wysokości. Zmniejsz je i wgraj ponownie.
+  image_webp: Zdjęć WebP nie przyjmujemy. Zapisz je jako JPEG lub PNG i wgraj ponownie.
   image_missing: Wybierz plik zdjęcia.

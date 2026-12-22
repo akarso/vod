@@ -115,7 +115,7 @@
     <input type="hidden" name="version" value="{{ .Version }}">
     <div class="field">
       <label for="image">{{ t "titles.upload_label" }}</label>
-      <input id="image" name="image" type="file" accept="image/jpeg,image/png,image/webp" required
+      <input id="image" name="image" type="file" accept="image/jpeg,image/png" required
         aria-describedby="image-hint{{ if .ImageError }} image-error{{ end }}">
       <p class="hint" id="image-hint">{{ t "titles.images_hint" }}</p>
     </div>
