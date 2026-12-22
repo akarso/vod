@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image/jpeg"
 	"io"
 	"regexp"
 	"slices"
@@ -243,17 +244,22 @@ func TestEditor_PublishPassesUser(t *testing.T) {
 	}
 }
 
-var jpeg = append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{1}, 1000)...)
+// jpegFile is a small valid JPEG.
+var jpegFile = func() []byte {
+	var buf bytes.Buffer
+	_ = jpeg.Encode(&buf, halves(32, 16), nil)
+	return buf.Bytes()
+}()
 
 func TestEditor_AddImageNamesAndChecksType(t *testing.T) {
 	ed, repo, store := newEditor(t)
 	repo.put(domain.AdminTitle{ID: "a", Slug: "wesele", Version: 1})
-	if err := ed.AddImage(context.Background(), "a", 1, bytes.NewReader(jpeg)); err != nil {
+	if err := ed.AddImage(context.Background(), "a", 1, bytes.NewReader(jpegFile)); err != nil {
 		t.Fatal(err)
 	}
 	re := regexp.MustCompile(`^titles/wesele/[0-9a-f-]{36}\.jpg$`)
 	imgs := repo.titles["a"].Images
-	if len(imgs) != 1 || !re.MatchString(imgs[0]) || !bytes.Equal(store.files[imgs[0]], jpeg) {
+	if len(imgs) != 1 || !re.MatchString(imgs[0]) || len(store.files[imgs[0]]) == 0 {
 		t.Fatalf("images = %v, files = %d", imgs, len(store.files))
 	}
 
@@ -261,14 +267,14 @@ func TestEditor_AddImageNamesAndChecksType(t *testing.T) {
 	if err := ed.AddImage(context.Background(), "a", 2, bytes.NewReader([]byte("<html><body>hi</body></html>"))); !errors.Is(err, domain.ErrImageType) {
 		t.Fatalf("html err = %v", err)
 	}
-	big := append(slices.Clone(jpeg[:4]), make([]byte, app.MaxImageBytes-3)...)
+	big := append(slices.Clone(jpegFile), make([]byte, app.MaxImageBytes-len(jpegFile)+1)...)
 	if err := ed.AddImage(context.Background(), "a", 2, bytes.NewReader(big)); !errors.Is(err, app.ErrImageTooLarge) {
 		t.Fatalf("big err = %v", err)
 	}
 	if len(repo.calls) != 0 {
 		t.Fatalf("calls after rejects = %v", repo.calls)
 	}
-	exact := append(slices.Clone(jpeg[:4]), make([]byte, app.MaxImageBytes-4)...)
+	exact := append(slices.Clone(jpegFile), make([]byte, app.MaxImageBytes-len(jpegFile))...) // padding after EOI
 	if err := ed.AddImage(context.Background(), "a", 2, bytes.NewReader(exact)); err != nil {
 		t.Fatalf("exactly 10 MB err = %v", err)
 	}
@@ -278,7 +284,7 @@ func TestEditor_AddImageRepoFailRemovesFile(t *testing.T) {
 	ed, repo, store := newEditor(t)
 	repo.put(domain.AdminTitle{ID: "a", Slug: "wesele", Version: 1})
 	repo.addErr = domain.ErrVersionConflict
-	if err := ed.AddImage(context.Background(), "a", 1, bytes.NewReader(jpeg)); !errors.Is(err, domain.ErrVersionConflict) {
+	if err := ed.AddImage(context.Background(), "a", 1, bytes.NewReader(jpegFile)); !errors.Is(err, domain.ErrVersionConflict) {
 		t.Fatalf("err = %v", err)
 	}
 	if len(store.files) != 0 {
@@ -331,7 +337,7 @@ func TestEditor_ImagesDisabled(t *testing.T) {
 	if ed.ImagesEnabled() {
 		t.Fatal("ImagesEnabled with nil store")
 	}
-	if err := ed.AddImage(context.Background(), "a", 1, bytes.NewReader(jpeg)); !errors.Is(err, app.ErrImagesDisabled) {
+	if err := ed.AddImage(context.Background(), "a", 1, bytes.NewReader(jpegFile)); !errors.Is(err, app.ErrImagesDisabled) {
 		t.Fatalf("err = %v", err)
 	}
 	if err := ed.DeleteImage(context.Background(), "a", 1, "titles/x/a.jpg"); err != nil {

@@ -15,7 +15,7 @@ var (
 	ErrVersionConflict = errors.New("catalog: title changed in the meantime")
 	ErrSlugTaken       = errors.New("catalog: slug taken")
 	ErrSlugLocked      = errors.New("catalog: slug locked after first publication")
-	ErrImageType       = errors.New("catalog: not a JPEG, PNG or WebP image")
+	ErrImageType       = errors.New("catalog: not a JPEG or PNG image")
 )
 
 // Limits of the title form.

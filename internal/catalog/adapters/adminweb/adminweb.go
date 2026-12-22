@@ -429,6 +429,10 @@ func imageErrorKey(err error) string {
 		return "err.image_type"
 	case errors.Is(err, app.ErrImageTooLarge):
 		return "err.image_too_large"
+	case errors.Is(err, app.ErrImageDimensions):
+		return "err.image_dimensions"
+	case errors.Is(err, app.ErrImageWebP):
+		return "err.image_webp"
 	case errors.Is(err, app.ErrImagesDisabled):
 		return "titles.images_disabled"
 	case errors.Is(err, errNoFile):

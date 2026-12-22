@@ -60,7 +60,7 @@ titles:
   view_public: View on the site
   images: Images
   images_empty: No images.
-  images_hint: "JPEG, PNG or WebP up to 10 MB. Landscape works best, about 1920×1080; a JPEG of about 400 KB loads fast. The first image is the main one."
+  images_hint: "JPEG or PNG up to 10 MB and 8000 px a side. Camera data (such as GPS location) is removed when saved. Landscape works best, about 1920×1080; a JPEG of about 400 KB loads fast. The first image is the main one."
   image_first_badge: First
   make_first: Make first
   delete_image: Delete
@@ -87,6 +87,8 @@ err:
   name_for_synopsis: Enter a name or remove the synopsis in this language.
   unknown_locale: This language is not supported.
   version_conflict: Someone changed this title in the meantime. Reload and make your changes again.
-  image_type: This is not a JPEG, PNG or WebP image.
+  image_type: This is not a JPEG or PNG image.
   image_too_large: The file is larger than 10 MB.
+  image_dimensions: The image is wider or taller than 8000 px. Make it smaller and upload it again.
+  image_webp: WebP images are not accepted. Save it as JPEG or PNG and upload it again.
   image_missing: Choose an image file.
