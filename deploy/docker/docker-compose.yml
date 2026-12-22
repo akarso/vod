@@ -59,12 +59,18 @@ services:
     <<: *app
     command: ["serve"]
     restart: unless-stopped
-    # Images uploaded in the admin panel: the only directory the app writes to. Create it
-    # owned by the image's user first: mkdir -p media/titles && sudo chown 65532:65532 media/titles
+    environment:
+      <<: *app-env
+      VOD_STORAGE_DIR: /srv/vod/storage
+    # The only directories the app writes to, both owned by the image's user (create them first:
+    # mkdir -p media/titles storage && sudo chown 65532:65532 media/titles storage):
+    # media/titles = images uploaded in the panel (served by nginx);
+    # storage = recordings uploaded in the panel (never served; keep it outside media/).
     volumes:
       - ./themes:/srv/vod/theme:ro
       - ./media:/srv/vod/media:ro
       - ./media/titles:/srv/vod/media/titles
+      - ./storage:/srv/vod/storage
       - ./seed:/srv/vod/seed:ro
     depends_on:
       postgres:

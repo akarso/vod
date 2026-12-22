@@ -37,6 +37,14 @@ func appStub() http.Handler {
 			w.WriteHeader(http.StatusSeeOther)
 			return
 		}
+		if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/admin/uploads/") {
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		_, _ = io.WriteString(w, "app")
 	})
 }
@@ -117,6 +125,26 @@ func TestNginx_RealConfig(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(b), "app: file larger") {
 		t.Fatalf("12 MB upload: %d %q", resp.StatusCode, b)
+	}
+
+	// a recording chunk (32 MiB by default) passes; a body above 40m does not
+	for _, c := range []struct {
+		size int
+		want int
+	}{{33 << 20, http.StatusNoContent}, {41 << 20, http.StatusRequestEntityTooLarge}} {
+		req, err := http.NewRequest(http.MethodPatch, base+"/admin/uploads/x", bytes.NewReader(make([]byte, c.size)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/offset+octet-stream")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != c.want {
+			t.Fatalf("PATCH of %d MiB: %d, want %d", c.size>>20, resp.StatusCode, c.want)
+		}
 	}
 
 	// other routes keep the 1 MB limit

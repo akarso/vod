@@ -10,7 +10,13 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-const titlesMount = "./media/titles:/srv/vod/media/titles"
+const (
+	titlesMount  = "./media/titles:/srv/vod/media/titles"
+	storageMount = "./storage:/srv/vod/storage"
+)
+
+// writableMounts are the only host paths a service may mount without :ro, all in vod (serve).
+var writableMounts = []string{titlesMount, storageMount}
 
 func composeVolumes(t *testing.T) map[string][]string {
 	t.Helper()
@@ -41,7 +47,7 @@ func TestDeploy_OnlyServeWritesMediaTitles(t *testing.T) {
 	}
 	for name, vs := range vols {
 		for _, v := range vs {
-			if strings.HasPrefix(v, "./") && !strings.HasSuffix(v, ":ro") && (name != "vod" || v != titlesMount) {
+			if strings.HasPrefix(v, "./") && !strings.HasSuffix(v, ":ro") && (name != "vod" || !slices.Contains(writableMounts, v)) {
 				t.Errorf("service %s mounts %q writable", name, v)
 			}
 		}
@@ -91,5 +97,65 @@ func TestDeploy_NginxUploadLimit(t *testing.T) {
 	// its message by the image form, not nginx's bare 413 page
 	if loc == nil || !strings.Contains(loc[1], "client_max_body_size 64m;") || !strings.Contains(loc[1], "include /etc/nginx/vod-proxy.inc;") {
 		t.Fatalf("no 64m upload location for /admin/titles/<id>/images: %v", loc)
+	}
+}
+
+// Recordings uploaded in the panel: only serve writes them, outside ./media (which nginx serves).
+func TestDeploy_OnlyServeWritesStorage(t *testing.T) {
+	vols := composeVolumes(t)
+	if !slices.Contains(vols["vod"], storageMount) {
+		t.Errorf("vod service lacks the rw mount %q: %v", storageMount, vols["vod"])
+	}
+	for name, vs := range vols {
+		for _, v := range vs {
+			if name != "vod" && strings.HasPrefix(v, "./storage") {
+				t.Errorf("service %s mounts the recordings storage: %q", name, v)
+			}
+		}
+	}
+	raw, err := os.ReadFile("../../deploy/docker/docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^\s+VOD_STORAGE_DIR: /srv/vod/storage$`).Match(raw) {
+		t.Error("compose does not set VOD_STORAGE_DIR=/srv/vod/storage")
+	}
+}
+
+func TestDeploy_SystemdServeWritesStorage(t *testing.T) {
+	re := regexp.MustCompile(`(?m)^ReadWritePaths=/srv/vod/storage$`)
+	b, err := os.ReadFile("../../deploy/systemd/vod.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := regexp.MustCompile(`(?m)^ExecStartPre=\+/usr/bin/install -d -o vod -g vod -m 0750 /srv/vod/storage$`).FindIndex(b)
+	migrate := regexp.MustCompile(`(?m)^ExecStartPre=/usr/local/bin/vod migrate$`).FindIndex(b)
+	if pre == nil || migrate == nil || pre[0] > migrate[0] {
+		t.Errorf("vod.service must create /srv/vod/storage (+install -d -o vod -m 0750) before migrate")
+	}
+	for file, want := range map[string]bool{"../../deploy/systemd/vod.service": true, "../../deploy/systemd/vod-worker.service": false} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := re.Match(b); got != want {
+			t.Errorf("%s: ReadWritePaths for storage = %v, want %v", file, got, want)
+		}
+	}
+}
+
+func TestDeploy_NginxUploadsLocation(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/nginx/vod.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := regexp.MustCompile(`location \^~ /admin/uploads/ \{([^}]*)\}`).FindStringSubmatch(string(b))
+	if loc == nil {
+		t.Fatal("no `location ^~ /admin/uploads/` block")
+	}
+	for _, want := range []string{"client_max_body_size 40m;", "proxy_request_buffering off;", "proxy_read_timeout 300s;", "include /etc/nginx/vod-proxy.inc;"} {
+		if !strings.Contains(loc[1], want) {
+			t.Errorf("uploads location lacks %q", want)
+		}
 	}
 }
