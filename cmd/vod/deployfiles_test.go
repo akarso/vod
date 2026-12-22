@@ -15,7 +15,8 @@ const (
 	storageMount = "./storage:/srv/vod/storage"
 )
 
-// writableMounts are the only host paths a service may mount without :ro, all in vod (serve).
+// writableMounts are the only host paths a service may mount without :ro, all in vod (serve);
+// the encoder may write storage only.
 var writableMounts = []string{titlesMount, storageMount}
 
 func composeVolumes(t *testing.T) map[string][]string {
@@ -47,7 +48,8 @@ func TestDeploy_OnlyServeWritesMediaTitles(t *testing.T) {
 	}
 	for name, vs := range vols {
 		for _, v := range vs {
-			if strings.HasPrefix(v, "./") && !strings.HasSuffix(v, ":ro") && (name != "vod" || !slices.Contains(writableMounts, v)) {
+			allowed := name == "vod" && slices.Contains(writableMounts, v) || name == "encoder" && v == storageMount
+			if strings.HasPrefix(v, "./") && !strings.HasSuffix(v, ":ro") && !allowed {
 				t.Errorf("service %s mounts %q writable", name, v)
 			}
 		}
@@ -72,7 +74,8 @@ func TestDeploy_SystemdServeWritesMediaTitles(t *testing.T) {
 	if pre == nil || migrate == nil || pre[0] > migrate[0] {
 		t.Errorf("vod.service must create media/titles in the first ExecStartPre (+install -d -o vod ...)")
 	}
-	for file, want := range map[string]bool{"../../deploy/systemd/vod.service": true, "../../deploy/systemd/vod-worker.service": false} {
+	for file, want := range map[string]bool{"../../deploy/systemd/vod.service": true, "../../deploy/systemd/vod-worker.service": false,
+		"../../deploy/systemd/vod-encoder.service": false} {
 		b, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
@@ -101,14 +104,17 @@ func TestDeploy_NginxUploadLimit(t *testing.T) {
 }
 
 // Recordings uploaded in the panel: only serve writes them, outside ./media (which nginx serves).
-func TestDeploy_OnlyServeWritesStorage(t *testing.T) {
+// Recordings are written by serve (uploads) and the encoder (encodings); no other service mounts them.
+func TestDeploy_OnlyServeAndEncoderWriteStorage(t *testing.T) {
 	vols := composeVolumes(t)
-	if !slices.Contains(vols["vod"], storageMount) {
-		t.Errorf("vod service lacks the rw mount %q: %v", storageMount, vols["vod"])
+	for _, svc := range []string{"vod", "encoder"} {
+		if !slices.Contains(vols[svc], storageMount) {
+			t.Errorf("%s service lacks the rw mount %q: %v", svc, storageMount, vols[svc])
+		}
 	}
 	for name, vs := range vols {
 		for _, v := range vs {
-			if name != "vod" && strings.HasPrefix(v, "./storage") {
+			if name != "vod" && name != "encoder" && strings.HasPrefix(v, "./storage") {
 				t.Errorf("service %s mounts the recordings storage: %q", name, v)
 			}
 		}
@@ -133,7 +139,8 @@ func TestDeploy_SystemdServeWritesStorage(t *testing.T) {
 	if pre == nil || migrate == nil || pre[0] > migrate[0] {
 		t.Errorf("vod.service must create /srv/vod/storage (+install -d -o vod -m 0750) before migrate")
 	}
-	for file, want := range map[string]bool{"../../deploy/systemd/vod.service": true, "../../deploy/systemd/vod-worker.service": false} {
+	for file, want := range map[string]bool{"../../deploy/systemd/vod.service": true, "../../deploy/systemd/vod-worker.service": false,
+		"../../deploy/systemd/vod-encoder.service": true} {
 		b, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
@@ -157,5 +164,39 @@ func TestDeploy_NginxUploadsLocation(t *testing.T) {
 		if !strings.Contains(loc[1], want) {
 			t.Errorf("uploads location lacks %q", want)
 		}
+	}
+}
+
+// The encoder runs ffmpeg at the lowest priority under systemd as well, and
+// is given time to stop ffmpeg (10 s) and put its job back in the queue (10 s).
+func TestDeploy_EncoderService(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/systemd/vod-encoder.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"ExecStart=/usr/local/bin/vod encoder", "Nice=19", "IOSchedulingClass=idle", "TimeoutStopSec=30"} {
+		if !regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(line) + `$`).Match(b) {
+			t.Errorf("vod-encoder.service lacks %q", line)
+		}
+	}
+	raw, err := os.ReadFile("../../deploy/docker/docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Services map[string]struct {
+			Command []string `yaml:"command"`
+			Build   struct {
+				Target string `yaml:"target"`
+			} `yaml:"build"`
+			StopGrace string `yaml:"stop_grace_period"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	enc, ok := doc.Services["encoder"]
+	if !ok || !slices.Equal(enc.Command, []string{"encoder"}) || enc.Build.Target != "encoder" || enc.StopGrace != "30s" {
+		t.Errorf("compose encoder = %+v, want command [encoder], build target encoder, stop_grace_period 30s", enc)
 	}
 }

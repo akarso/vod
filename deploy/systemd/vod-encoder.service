@@ -1,0 +1,27 @@
+[Unit]
+Description=VOD encoder (ffmpeg)
+After=network-online.target postgresql.service vod.service
+Wants=network-online.target
+
+[Service]
+User=vod
+Group=vod
+EnvironmentFile=/etc/vod/vod.env
+ExecStart=/usr/local/bin/vod encoder
+# ffmpeg runs at the lowest CPU and I/O priority (the encoder also sets this on ffmpeg itself).
+Nice=19
+IOSchedulingClass=idle
+# Leave 1–2 cores to vod (serve): with 8 cores, for example
+#AllowedCPUs=2-7
+# Stops ffmpeg (up to 10 s) and puts its job back in the queue (up to 10 s).
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/vod/storage
+
+[Install]
+WantedBy=multi-user.target
