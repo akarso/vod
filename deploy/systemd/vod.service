@@ -13,6 +13,9 @@ Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
 ProtectSystem=strict
+# Images uploaded in the admin panel (media_dir/titles, owned by vod). "-": a missing
+# directory does not stop the unit; `vod doctor` reports it.
+ReadWritePaths=-/srv/vod/media/titles
 ProtectHome=true
 PrivateTmp=true
 
