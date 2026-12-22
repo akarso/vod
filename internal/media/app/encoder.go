@@ -3,6 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"os"
+	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/akarso/vod/internal/media/domain"
@@ -83,3 +89,362 @@ type WorkFiles interface {
 	DeleteEncoded(assetID string) error
 	Free() (int64, error)
 }
+
+// EncoderConfig tunes the encoder process.
+type EncoderConfig struct {
+	Owner        string // host:pid, stored with the lease
+	Preset       string // x264 preset
+	AudioLang    string // ISO 639-2
+	ReserveBytes int64  // free space to leave in storage_dir
+	Concurrency  int    // jobs at once
+	Poll         time.Duration
+	Renew        time.Duration
+	Lease        time.Duration
+}
+
+// sweepEvery is how often orphan attempt directories are removed.
+const sweepEvery = time.Hour
+
+// finalWrite bounds the store writes that end a job; they run even when
+// the encoder is shutting down.
+const finalWrite = 10 * time.Second
+
+var (
+	errCancelRequested = errors.New("cancel requested")
+	errLost            = errors.New("lease lost")
+)
+
+// Encoder takes queued jobs and encodes their originals.
+type Encoder struct {
+	js  JobStore
+	t   Tools
+	f   WorkFiles
+	c   EncoderConfig
+	log *slog.Logger
+}
+
+// NewEncoder builds the encoder; a nil log uses slog.Default.
+func NewEncoder(js JobStore, t Tools, f WorkFiles, c EncoderConfig, log *slog.Logger) *Encoder {
+	if log == nil {
+		log = slog.Default()
+	}
+	if c.Concurrency < 1 {
+		c.Concurrency = 1
+	}
+	return &Encoder{js: js, t: t, f: f, c: c, log: log}
+}
+
+// Run works until ctx ends. Jobs running then are stopped and put back in
+// the queue. It returns nil after a clean stop.
+func (e *Encoder) Run(ctx context.Context) error {
+	if err := e.SweepWork(ctx); err != nil {
+		e.log.Error("encoder.sweep_failed", "error", err)
+	}
+	var wg sync.WaitGroup
+	for range e.c.Concurrency {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.work(ctx)
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		e.housekeeping(ctx)
+	}()
+	wg.Wait()
+	return nil
+}
+
+func (e *Encoder) work(ctx context.Context) {
+	for ctx.Err() == nil {
+		ok, err := e.Step(ctx)
+		if err != nil && ctx.Err() == nil {
+			e.log.Error("encoder.step_failed", "error", err)
+		}
+		if ok {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(e.c.Poll):
+		}
+	}
+}
+
+func (e *Encoder) housekeeping(ctx context.Context) {
+	beat := time.NewTicker(e.c.Poll)
+	defer beat.Stop()
+	sweep := time.NewTicker(sweepEvery)
+	defer sweep.Stop()
+	for {
+		if err := e.js.Beat(ctx, e.c.Owner); err != nil && ctx.Err() == nil {
+			e.log.Warn("encoder.beat_failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-beat.C:
+		case <-sweep.C:
+			if err := e.SweepWork(ctx); err != nil && ctx.Err() == nil {
+				e.log.Error("encoder.sweep_failed", "error", err)
+			}
+		}
+	}
+}
+
+// SweepWork removes attempt directories whose lease is not live: left
+// behind by an encoder that died.
+func (e *Encoder) SweepWork(ctx context.Context) error {
+	tokens, err := e.f.WorkTokens()
+	if err != nil {
+		return err
+	}
+	if len(tokens) == 0 {
+		return nil
+	}
+	live, err := e.js.LiveTokens(ctx)
+	if err != nil {
+		return err
+	}
+	for _, tok := range tokens {
+		if live[tok] {
+			continue
+		}
+		if err := e.f.RemoveWorkToken(tok); err != nil {
+			return err
+		}
+		e.log.Info("encoder.dead_work_removed", "token", tok)
+	}
+	return nil
+}
+
+// Step requeues expired jobs, then takes and processes one job. It
+// reports whether there was a job.
+func (e *Encoder) Step(ctx context.Context) (bool, error) {
+	if n, f, err := e.js.RequeueExpired(ctx); err != nil {
+		return false, err
+	} else if n+f > 0 {
+		e.log.Warn("encoder.expired_leases", "requeued", n, "failed", f)
+	}
+	c, err := e.js.Claim(ctx, e.c.Owner, e.c.Lease)
+	if err != nil || c == nil {
+		return false, err
+	}
+	e.process(ctx, c)
+	return true, nil
+}
+
+// progress is the latest ffmpeg position, shared with the renew loop.
+type progress struct {
+	mu    sync.Mutex
+	frac  float64
+	etaS  int
+	total int64
+}
+
+func (p *progress) set(outMS int64, speed float64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.total <= 0 {
+		return
+	}
+	p.frac = math.Min(float64(outMS)/float64(p.total), 0.99)
+	if speed > 0 {
+		p.etaS = int(float64(p.total-outMS) / 1000 / speed)
+	}
+}
+
+func (p *progress) get() (float64, int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.frac, p.etaS
+}
+
+// failure ends a job with a code (and keeps going: not a system error).
+type failure struct{ code, detail string }
+
+func (f *failure) Error() string { return f.code + ": " + f.detail }
+
+func (e *Encoder) process(ctx context.Context, c *Claimed) {
+	log := e.log.With("job_id", c.Job.ID, "asset_id", c.Asset.ID)
+	jobCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var prog progress
+	renewDone := make(chan struct{})
+	go func() {
+		defer close(renewDone)
+		e.renew(jobCtx, cancel, c, &prog, log)
+	}()
+
+	res, workDir, err := e.encode(jobCtx, c, &prog)
+	cause := context.Cause(jobCtx)
+	cancel(nil) // stop the renew loop before the final write
+	<-renewDone
+
+	final, done := context.WithTimeout(context.WithoutCancel(ctx), finalWrite)
+	defer done()
+	cleanup := func() {
+		if err := e.f.RemoveWork(c.Job.ID, c.Token); err != nil {
+			log.Error("encoder.remove_work_failed", "error", err)
+		}
+	}
+	defer cleanup()
+
+	var serr error
+	var f *failure
+	switch {
+	case errors.Is(cause, errLost):
+		log.Warn("encoder.lease_lost")
+		return
+	case ctx.Err() != nil:
+		log.Info("encoder.released")
+		serr = e.js.Release(final, c.Job.ID, c.Token)
+	case errors.Is(cause, errCancelRequested):
+		log.Info("encoder.cancelled")
+		serr = e.js.Cancel(final, c.Job.ID, c.Token)
+	case errors.As(err, &f):
+		log.Warn("encoder.failed", "code", f.code, "detail", f.detail)
+		serr = e.js.Fail(final, c.Job.ID, c.Token, f.code, f.detail)
+	case err != nil:
+		log.Error("encoder.failed", "error", err)
+		serr = e.js.Fail(final, c.Job.ID, c.Token, domain.CodeFFmpeg, err.Error())
+	default:
+		if perr := e.f.Publish(workDir, c.Asset.ID); perr != nil {
+			log.Error("encoder.publish_failed", "error", perr)
+			serr = e.js.Fail(final, c.Job.ID, c.Token, domain.CodeOutputCheck, perr.Error())
+			break
+		}
+		superseded, err := e.js.Succeed(final, c.Job.ID, c.Token, res)
+		serr = err
+		if err == nil && superseded {
+			log.Info("encoder.superseded_output_deleted")
+			if err := e.f.DeleteEncoded(c.Asset.ID); err != nil {
+				log.Error("encoder.delete_encoded_failed", "error", err)
+			}
+		} else if err == nil {
+			log.Info("encoder.succeeded")
+		}
+	}
+	if serr != nil {
+		log.Error("encoder.store_failed", "error", serr)
+	}
+}
+
+func (e *Encoder) renew(ctx context.Context, cancel context.CancelCauseFunc, c *Claimed, prog *progress, log *slog.Logger) {
+	t := time.NewTicker(e.c.Renew)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		frac, eta := prog.get()
+		stop, err := e.js.Renew(ctx, c.Job.ID, c.Token, frac, eta, e.c.Lease)
+		switch {
+		case errors.Is(err, ErrLeaseLost):
+			cancel(errLost)
+			return
+		case err != nil:
+			if ctx.Err() == nil {
+				log.Warn("encoder.renew_failed", "error", err) // the lease outlasts a few misses
+			}
+		case stop:
+			cancel(errCancelRequested)
+			return
+		}
+	}
+}
+
+// encode runs one attempt in its work directory.
+func (e *Encoder) encode(ctx context.Context, c *Claimed, prog *progress) (EncodeResult, string, error) {
+	dir, err := e.f.NewWork(c.Job.ID, c.Token)
+	if err != nil {
+		return EncodeResult{}, "", err
+	}
+	src, err := e.f.OriginalPath(c.Asset.OriginalKey)
+	if err != nil {
+		return EncodeResult{}, dir, err
+	}
+	p, err := e.t.Probe(ctx, src)
+	var rej *domain.Rejection
+	if errors.As(err, &rej) {
+		return EncodeResult{}, dir, &failure{rej.Code, rej.Detail}
+	}
+	if err != nil {
+		return EncodeResult{}, dir, err
+	}
+	if err := p.Validate(); errors.As(err, &rej) {
+		return EncodeResult{}, dir, &failure{rej.Code, rej.Detail}
+	}
+	rungs := domain.Ladder(p.Width, p.Height)
+	need := 2*domain.EstimateBytes(p.DurationMS, rungs, p.HasAudio) + e.c.ReserveBytes
+	free, err := e.f.Free()
+	if err != nil {
+		return EncodeResult{}, dir, err
+	}
+	if free < need {
+		return EncodeResult{}, dir, &failure{domain.CodeNoSpace, fmt.Sprintf("need %.1f GB, free %.1f GB", gb(need), gb(free))}
+	}
+	prog.mu.Lock()
+	prog.total = p.DurationMS
+	prog.mu.Unlock()
+	in := domain.EncodeInput{Src: src, OutDir: dir, Preset: e.c.Preset, AudioLang: e.c.AudioLang, Probe: p, Rungs: rungs}
+	if tail, err := e.t.Run(ctx, domain.EncodeArgs(in), prog.set); err != nil {
+		if ctx.Err() != nil {
+			return EncodeResult{}, dir, ctx.Err()
+		}
+		return EncodeResult{}, dir, &failure{domain.CodeFFmpeg, tail}
+	}
+	if tail, err := e.t.Run(ctx, domain.ThumbArgs(src, filepath.Join(dir, domain.ThumbFile), p.DurationMS), nil); err != nil {
+		if ctx.Err() != nil {
+			return EncodeResult{}, dir, ctx.Err()
+		}
+		return EncodeResult{}, dir, &failure{domain.CodeFFmpeg, tail}
+	}
+	rends, err := e.check(ctx, dir, p, rungs)
+	if err != nil {
+		return EncodeResult{}, dir, err
+	}
+	return EncodeResult{Probe: p, Renditions: rends}, dir, nil
+}
+
+// check reads every output and refuses incomplete or wrong ones.
+func (e *Encoder) check(ctx context.Context, dir string, p domain.Probe, rungs []domain.Rung) ([]domain.Rendition, error) {
+	bad := func(f, why string) error { return &failure{domain.CodeOutputCheck, f + ": " + why} }
+	want := float64(p.Width) / float64(p.Height)
+	var out []domain.Rendition
+	for _, r := range rungs {
+		f := domain.RungFile(r)
+		info, err := e.t.Output(ctx, filepath.Join(dir, f))
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, bad(f, err.Error())
+		}
+		switch {
+		case info.Width <= 0 || info.Height <= 0 || info.Width > r.BoxW || info.Height > r.BoxH:
+			return nil, bad(f, fmt.Sprintf("%dx%d does not fit %dx%d", info.Width, info.Height, r.BoxW, r.BoxH))
+		case math.Abs(float64(info.Width)/float64(info.Height)-want)/want > 0.02:
+			return nil, bad(f, fmt.Sprintf("%dx%d has not the source's shape %dx%d", info.Width, info.Height, p.Width, p.Height))
+		case info.DurationMS < p.DurationMS-1000 || info.DurationMS > p.DurationMS+1000:
+			return nil, bad(f, fmt.Sprintf("lasts %d ms, the source %d ms", info.DurationMS, p.DurationMS))
+		}
+		out = append(out, domain.Rendition{Name: r.Name, Width: info.Width, Height: info.Height, BitrateK: r.BitrateK})
+	}
+	files := []string{domain.ThumbFile}
+	if p.HasAudio {
+		files = append(files, domain.AudioFile)
+	}
+	for _, f := range files {
+		if st, err := os.Stat(filepath.Join(dir, f)); err != nil || st.Size() == 0 {
+			return nil, bad(f, "missing or empty")
+		}
+	}
+	return out, nil
+}
+
+func gb(b int64) float64 { return float64(b) / (1 << 30) }

@@ -1,0 +1,443 @@
+package app_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/akarso/vod/internal/media/adapters/files"
+	"github.com/akarso/vod/internal/media/app"
+	"github.com/akarso/vod/internal/media/domain"
+)
+
+const (
+	jobID   = "11111111-1111-1111-1111-111111111111"
+	token   = "22222222-2222-2222-2222-222222222222"
+	assetID = "44444444-4444-4444-4444-444444444444"
+)
+
+type call struct{ Op, Code, Detail string }
+
+type fakeStore struct {
+	mu        sync.Mutex
+	claim     *app.Claimed
+	renew     func() (bool, error) // nil: (false, nil)
+	succeedSp bool                 // Succeed reports superseded
+	calls     []call
+	result    *app.EncodeResult
+	live      map[string]bool
+	renewed   chan float64
+}
+
+func (s *fakeStore) add(c call) { s.mu.Lock(); s.calls = append(s.calls, c); s.mu.Unlock() }
+
+func (s *fakeStore) ops() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, c := range s.calls {
+		out = append(out, c.Op)
+	}
+	return out
+}
+
+func (s *fakeStore) last() call {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.calls) == 0 {
+		return call{}
+	}
+	return s.calls[len(s.calls)-1]
+}
+
+func (s *fakeStore) RequeueExpired(context.Context) (int, int, error) { return 0, 0, nil }
+
+func (s *fakeStore) Claim(context.Context, string, time.Duration) (*app.Claimed, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.claim
+	s.claim = nil
+	return c, nil
+}
+
+func (s *fakeStore) Renew(_ context.Context, _, _ string, p float64, _ int, _ time.Duration) (bool, error) {
+	if s.renewed != nil {
+		select {
+		case s.renewed <- p:
+		default:
+		}
+	}
+	if s.renew == nil {
+		return false, nil
+	}
+	return s.renew()
+}
+
+func (s *fakeStore) Succeed(_ context.Context, _, _ string, r app.EncodeResult) (bool, error) {
+	s.add(call{Op: "succeed"})
+	s.mu.Lock()
+	s.result = &r
+	s.mu.Unlock()
+	return s.succeedSp, nil
+}
+
+func (s *fakeStore) Fail(_ context.Context, _, _, code, detail string) error {
+	s.add(call{Op: "fail", Code: code, Detail: detail})
+	return nil
+}
+
+func (s *fakeStore) Cancel(context.Context, string, string) error {
+	s.add(call{Op: "cancel"})
+	return nil
+}
+
+func (s *fakeStore) Release(context.Context, string, string) error {
+	s.add(call{Op: "release"})
+	return nil
+}
+
+func (s *fakeStore) LiveTokens(context.Context) (map[string]bool, error) { return s.live, nil }
+func (s *fakeStore) Beat(context.Context, string) error                  { return nil }
+
+// fakeTools writes small files for every output ffmpeg would write.
+type fakeTools struct {
+	probe    domain.Probe
+	probeErr error
+	run      func(ctx context.Context, args []string, progress func(int64, float64)) (string, error) // nil: write outputs
+	output   map[string]app.OutputInfo                                                               // by file name; default: fits the box
+	runs     int
+}
+
+func writeOutputs(args []string) {
+	for _, a := range args {
+		if strings.HasSuffix(a, ".mp4") || strings.HasSuffix(a, ".jpg") {
+			_ = os.WriteFile(a, []byte("x"), 0o600)
+		}
+	}
+}
+
+func (t *fakeTools) Probe(context.Context, string) (domain.Probe, error) { return t.probe, t.probeErr }
+
+func (t *fakeTools) Run(ctx context.Context, args []string, progress func(int64, float64)) (string, error) {
+	t.runs++
+	if t.run != nil {
+		return t.run(ctx, args, progress)
+	}
+	writeOutputs(args)
+	if progress != nil {
+		progress(t.probe.DurationMS/2, 2)
+	}
+	return "", nil
+}
+
+func (t *fakeTools) Output(_ context.Context, path string) (app.OutputInfo, error) {
+	if o, ok := t.output[filepath.Base(path)]; ok {
+		return o, nil
+	}
+	name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "v"), ".mp4")
+	for _, r := range domain.Ladder(t.probe.Width, t.probe.Height) {
+		if r.Name == name {
+			// fit the source into the box
+			w, h := r.BoxW, r.BoxW*t.probe.Height/t.probe.Width
+			if h > r.BoxH {
+				w, h = r.BoxH*t.probe.Width/t.probe.Height, r.BoxH
+			}
+			return app.OutputInfo{Width: w, Height: h, DurationMS: t.probe.DurationMS}, nil
+		}
+	}
+	return app.OutputInfo{}, errors.New("unexpected output " + path)
+}
+
+var wide = domain.Probe{DurationMS: 120_000, Width: 1920, Height: 800, FrameRate: "24/1", HasAudio: true}
+
+type rig struct {
+	enc   *app.Encoder
+	store *fakeStore
+	tools *fakeTools
+	dir   string
+	st    *files.Storage
+}
+
+func newRig(t *testing.T, p domain.Probe) *rig {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := files.NewStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeStore{claim: &app.Claimed{
+		Job:   domain.Job{ID: jobID, AssetID: assetID, State: domain.JobRunning},
+		Asset: domain.Asset{ID: assetID, OriginalKey: "originals/up1.mov"},
+		Token: token,
+	}}
+	tools := &fakeTools{probe: p}
+	enc := app.NewEncoder(store, tools, st, app.EncoderConfig{
+		Owner: "test", Preset: "veryfast", AudioLang: "pol", Concurrency: 1,
+		Poll: 10 * time.Millisecond, Renew: 10 * time.Millisecond, Lease: time.Minute,
+	}, nil)
+	return &rig{enc: enc, store: store, tools: tools, dir: dir, st: st}
+}
+
+func (r *rig) step(t *testing.T, ctx context.Context) {
+	t.Helper()
+	ok, err := r.enc.Step(ctx)
+	if err != nil || !ok {
+		t.Fatalf("Step = %v, %v", ok, err)
+	}
+}
+
+func (r *rig) workEmpty(t *testing.T) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(r.dir, "work"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("work/ = %v, %v; want empty", entries, err)
+	}
+}
+
+func (r *rig) encoded() bool {
+	_, err := os.Stat(filepath.Join(r.dir, "encoded", assetID))
+	return err == nil
+}
+
+func TestEncoder_SuccessPublishesAndSucceeds(t *testing.T) {
+	r := newRig(t, wide)
+	r.step(t, context.Background())
+	if got := r.store.ops(); len(got) != 1 || got[0] != "succeed" {
+		t.Fatalf("calls = %v", got)
+	}
+	res := r.store.result
+	if res.Probe != wide || len(res.Renditions) != 4 || res.Renditions[0].Name != "1080" || res.Renditions[0].Width != 1920 ||
+		res.Renditions[0].Height != 800 || res.Renditions[0].BitrateK != 5000 || res.Renditions[3].Name != "360" {
+		t.Fatalf("result = %+v", res)
+	}
+	for _, f := range []string{"v1080.mp4", "v360.mp4", "audio.mp4", "thumb.jpg"} {
+		if _, err := os.Stat(filepath.Join(r.dir, "encoded", assetID, f)); err != nil {
+			t.Error(err)
+		}
+	}
+	r.workEmpty(t)
+	if r.tools.runs != 2 {
+		t.Fatalf("ffmpeg runs = %d, want 2 (ladder, thumbnail)", r.tools.runs)
+	}
+}
+
+func TestEncoder_EmptyQueue(t *testing.T) {
+	r := newRig(t, wide)
+	r.store.claim = nil
+	if ok, err := r.enc.Step(context.Background()); ok || err != nil {
+		t.Fatalf("Step = %v, %v", ok, err)
+	}
+}
+
+func TestEncoder_RejectionFailsWithoutEncoding(t *testing.T) {
+	p := wide
+	p.HDR = true
+	r := newRig(t, p)
+	r.step(t, context.Background())
+	if c := r.store.last(); c.Op != "fail" || c.Code != domain.CodeHDR {
+		t.Fatalf("last call = %+v", c)
+	}
+	if r.tools.runs != 0 {
+		t.Fatal("ffmpeg ran for a rejected source")
+	}
+	r.workEmpty(t)
+}
+
+func TestEncoder_UnreadableFails(t *testing.T) {
+	r := newRig(t, wide)
+	r.tools.probeErr = &domain.Rejection{Code: domain.CodeUnreadable, Detail: "moov atom not found"}
+	r.step(t, context.Background())
+	if c := r.store.last(); c.Op != "fail" || c.Code != domain.CodeUnreadable || c.Detail != "moov atom not found" {
+		t.Fatalf("last call = %+v", c)
+	}
+}
+
+func TestEncoder_NoSpaceFails(t *testing.T) {
+	p := wide
+	p.DurationMS = 1000 * 3600 * 24 * 365 * 50 // a recording no disk can hold
+	r := newRig(t, p)
+	r.step(t, context.Background())
+	c := r.store.last()
+	if c.Op != "fail" || c.Code != domain.CodeNoSpace || !strings.Contains(c.Detail, "GB") {
+		t.Fatalf("last call = %+v", c)
+	}
+	if r.tools.runs != 0 {
+		t.Fatal("ffmpeg ran without space")
+	}
+}
+
+// blockingRun waits for ctx like a long ffmpeg run, reporting progress.
+func blockingRun(ctx context.Context, _ []string, progress func(int64, float64)) (string, error) {
+	progress(30_000, 1.5)
+	<-ctx.Done()
+	return "killed", ctx.Err()
+}
+
+func TestEncoder_CancelStopsFFmpeg(t *testing.T) {
+	r := newRig(t, wide)
+	r.tools.run = blockingRun
+	r.store.renew = func() (bool, error) { return true, nil }
+	r.step(t, context.Background())
+	if got := r.store.ops(); len(got) != 1 || got[0] != "cancel" {
+		t.Fatalf("calls = %v", got)
+	}
+	r.workEmpty(t)
+	if r.encoded() {
+		t.Fatal("cancelled job published output")
+	}
+}
+
+func TestEncoder_RenewReportsProgress(t *testing.T) {
+	r := newRig(t, wide)
+	r.store.renewed = make(chan float64, 1)
+	r.tools.run = blockingRun
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		p := <-r.store.renewed
+		for p == 0 {
+			p = <-r.store.renewed
+		}
+		if p < 0.24 || p > 0.26 {
+			t.Errorf("progress = %v, want 0.25 (30 s of 120 s)", p)
+		}
+		cancel()
+	}()
+	r.step(t, ctx)
+}
+
+func TestEncoder_LostLeaseWritesNothing(t *testing.T) {
+	r := newRig(t, wide)
+	r.tools.run = blockingRun
+	r.store.renew = func() (bool, error) { return false, app.ErrLeaseLost }
+	r.step(t, context.Background())
+	if got := r.store.ops(); len(got) != 0 {
+		t.Fatalf("calls after lost lease = %v, want none", got)
+	}
+	r.workEmpty(t)
+}
+
+func TestEncoder_ShutdownReleases(t *testing.T) {
+	r := newRig(t, wide)
+	started := make(chan struct{})
+	r.tools.run = func(ctx context.Context, a []string, p func(int64, float64)) (string, error) {
+		close(started)
+		return blockingRun(ctx, a, p)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-started; cancel() }()
+	r.step(t, ctx)
+	if got := r.store.ops(); len(got) != 1 || got[0] != "release" {
+		t.Fatalf("calls = %v", got)
+	}
+	r.workEmpty(t)
+}
+
+func TestEncoder_OutputCheckFails(t *testing.T) {
+	for name, bad := range map[string]app.OutputInfo{
+		"too big":    {Width: 1920, Height: 1080, DurationMS: 120_000},
+		"too short":  {Width: 1920, Height: 800, DurationMS: 115_000},
+		"wrong form": {Width: 1440, Height: 800, DurationMS: 120_000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, wide)
+			r.tools.output = map[string]app.OutputInfo{"v1080.mp4": bad}
+			r.step(t, context.Background())
+			if c := r.store.last(); c.Op != "fail" || c.Code != domain.CodeOutputCheck || !strings.Contains(c.Detail, "v1080.mp4") {
+				t.Fatalf("last call = %+v", c)
+			}
+			if r.encoded() {
+				t.Fatal("bad output published")
+			}
+			r.workEmpty(t)
+		})
+	}
+}
+
+func TestEncoder_MissingAudioFails(t *testing.T) {
+	r := newRig(t, wide)
+	r.tools.run = func(_ context.Context, args []string, _ func(int64, float64)) (string, error) {
+		var keep []string
+		for _, a := range args {
+			if !strings.HasSuffix(a, "audio.mp4") {
+				keep = append(keep, a)
+			}
+		}
+		writeOutputs(keep)
+		return "", nil
+	}
+	r.step(t, context.Background())
+	if c := r.store.last(); c.Op != "fail" || c.Code != domain.CodeOutputCheck {
+		t.Fatalf("last call = %+v", c)
+	}
+}
+
+func TestEncoder_SupersededAtFinishDiscardsOutput(t *testing.T) {
+	r := newRig(t, wide)
+	r.store.succeedSp = true
+	r.step(t, context.Background())
+	if r.encoded() {
+		t.Fatal("output of a superseded asset kept")
+	}
+}
+
+func TestEncoder_FFmpegErrorStoresStderrTail(t *testing.T) {
+	r := newRig(t, wide)
+	r.tools.run = func(context.Context, []string, func(int64, float64)) (string, error) {
+		return "Error while decoding stream #0:0", errors.New("exit status 1")
+	}
+	r.step(t, context.Background())
+	if c := r.store.last(); c.Op != "fail" || c.Code != domain.CodeFFmpeg || !strings.Contains(c.Detail, "decoding stream") {
+		t.Fatalf("last call = %+v", c)
+	}
+	r.workEmpty(t)
+}
+
+func TestEncoder_ExpiredLeaseRequeuedAndDeadWorkRemoved(t *testing.T) {
+	r := newRig(t, wide)
+	dead, err := r.st.NewWork(jobID, "55555555-5555-5555-5555-555555555555")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alive, err := r.st.NewWork(jobID, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.store.live = map[string]bool{token: true}
+	if err := r.enc.SweepWork(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dead); !os.IsNotExist(err) {
+		t.Fatal("dead attempt kept")
+	}
+	if _, err := os.Stat(alive); err != nil {
+		t.Fatal("live attempt removed")
+	}
+}
+
+func TestEncoder_RunStopsOnCancel(t *testing.T) {
+	r := newRig(t, wide)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.enc.Run(ctx) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(r.store.ops()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return")
+	}
+	if got := r.store.ops(); len(got) != 1 || got[0] != "succeed" {
+		t.Fatalf("calls = %v", got)
+	}
+}
