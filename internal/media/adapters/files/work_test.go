@@ -107,3 +107,17 @@ func TestStorage_OriginalPath(t *testing.T) {
 		t.Fatalf("Free = %d, %v", f, err)
 	}
 }
+
+func TestStorage_EncodedDirs(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := files.NewStorage(dir)
+	w, _ := st.NewWork(job, tok)
+	if err := st.Publish(w, asset); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "encoded", "not-an-id", "x"), "x")
+	got, err := st.EncodedDirs(t.Context())
+	if err != nil || len(got) != 1 || got[0].Key != asset || got[0].ModTime.IsZero() {
+		t.Fatalf("EncodedDirs = %+v, %v", got, err)
+	}
+}

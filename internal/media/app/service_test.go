@@ -24,6 +24,7 @@ type fakeRepo struct {
 	superseded []domain.Asset
 	known      map[string]bool
 
+	states     map[string]domain.AssetState
 	jobs       map[string]*domain.Job // latest job per asset
 	seen       time.Time
 	renditions []domain.Rendition
@@ -43,6 +44,16 @@ func (r *fakeRepo) RequestCancel(_ context.Context, assetID string) error {
 func (r *fakeRepo) Retry(_ context.Context, assetID, _ string) error {
 	r.retried = append(r.retried, assetID)
 	return nil
+}
+
+func (r *fakeRepo) AssetStates(_ context.Context, ids []string) (map[string]domain.AssetState, error) {
+	out := map[string]domain.AssetState{}
+	for _, id := range ids {
+		if st, ok := r.states[id]; ok {
+			out[id] = st
+		}
+	}
+	return out, nil
 }
 
 func (r *fakeRepo) EncoderSeen(context.Context) (time.Time, error) { return r.seen, nil }
@@ -98,6 +109,23 @@ type fakeStorage struct {
 	files   map[string]time.Time
 	adopted [][2]string
 	deleted []string
+
+	encoded        map[string]time.Time // asset id → mtime
+	deletedEncoded []string
+}
+
+func (s *fakeStorage) DeleteEncoded(assetID string) error {
+	s.deletedEncoded = append(s.deletedEncoded, assetID)
+	delete(s.encoded, assetID)
+	return nil
+}
+
+func (s *fakeStorage) EncodedDirs(context.Context) ([]app.StoredFile, error) {
+	var out []app.StoredFile
+	for id, at := range s.encoded {
+		out = append(out, app.StoredFile{Key: id, ModTime: at})
+	}
+	return out, nil
 }
 
 func newStorage(src ...string) *fakeStorage {
@@ -231,6 +259,32 @@ func TestService_FinishSupersedesAndDeletesOld(t *testing.T) {
 	}
 	if !slices.Equal(st.deleted, []string{"originals/old.mp4"}) {
 		t.Fatalf("deleted = %v", st.deleted)
+	}
+}
+
+func TestService_FinishDeletesSupersededEncoded(t *testing.T) {
+	repo := &fakeRepo{superseded: []domain.Asset{{ID: "old", OriginalKey: "originals/old.mp4", State: domain.StateEncoded}}}
+	st := newStorage("/up/abc")
+	if err := newService(repo, st).Finish(context.Background(), input("abc")); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(st.deletedEncoded, []string{"old"}) {
+		t.Fatalf("deleted encoded = %v", st.deletedEncoded)
+	}
+}
+
+func TestService_SweepEncoded(t *testing.T) {
+	old := t0.Add(-25 * time.Hour)
+	repo := &fakeRepo{states: map[string]domain.AssetState{"live": domain.StateEncoded, "sup": domain.StateSuperseded, "fresh-sup": domain.StateSuperseded}}
+	st := newStorage()
+	st.encoded = map[string]time.Time{"live": old, "sup": old, "gone": old, "fresh-sup": t0.Add(-time.Hour)}
+	n, err := newService(repo, st).SweepEncoded(context.Background())
+	if err != nil || n != 2 {
+		t.Fatalf("SweepEncoded = %d, %v", n, err)
+	}
+	slices.Sort(st.deletedEncoded)
+	if !slices.Equal(st.deletedEncoded, []string{"gone", "sup"}) {
+		t.Fatalf("deleted = %v", st.deletedEncoded)
 	}
 }
 

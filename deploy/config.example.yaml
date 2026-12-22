@@ -9,6 +9,11 @@ storage_dir: /srv/vod/storage      # nagrania wgrane w panelu (uploads/, origina
 upload_max_gb: 200       # największe przyjmowane nagranie (1–10000)
 upload_reserve_gb: 20    # tyle GB musi zostać wolne w storage_dir po wgraniu (0–10000)
 upload_chunk_mb: 32      # kawałek wysyłany przez przeglądarkę (1–32); nginx przyjmuje do 40m na żądanie
+# Encoder (proces vod encoder, osobny od serve i worker):
+encode_preset: medium    # preset x264: veryfast, faster, fast, medium, slow (medium: ~8 rdzenio-s na sekundę filmu)
+encoder_concurrency: 1   # ile nagrań naraz na proces (1–16)
+encoder_ffmpeg: ffmpeg   # nazwa w PATH albo pełna ścieżka
+encoder_ffprobe: ffprobe
 default_locale: pl
 # Lista języków i kolejność: theme.yaml motywu; default_locale musi na niej być.
 log_level: info

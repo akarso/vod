@@ -488,3 +488,12 @@ func TestMigration_BackfillQueuesUploadedAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestRepo_AssetStates(t *testing.T) {
+	r, _, pool := newJobs(t)
+	a := uploaded(t, r, pool, "wesele")
+	got, err := r.AssetStates(context.Background(), []string{a.ID, "00000000-0000-0000-0000-000000000009", "junk"})
+	if err != nil || len(got) != 1 || got[a.ID] != domain.StateUploaded {
+		t.Fatalf("AssetStates = %v, %v", got, err)
+	}
+}

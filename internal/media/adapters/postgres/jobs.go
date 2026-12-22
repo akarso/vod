@@ -452,3 +452,22 @@ func (r *Repo) enqueue(ctx context.Context, tx pgx.Tx, a uuid.UUID, title uuid.U
 	}
 	return nil
 }
+
+// AssetStates reports the state of each existing asset of ids.
+func (r *Repo) AssetStates(ctx context.Context, ids []string) (map[string]domain.AssetState, error) {
+	us := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if u, err := uuid.Parse(id); err == nil {
+			us = append(us, u)
+		}
+	}
+	rows, err := gen.New(r.pool).AssetStates(ctx, us)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]domain.AssetState, len(rows))
+	for _, x := range rows {
+		out[x.ID.String()] = domain.AssetState(x.State)
+	}
+	return out, nil
+}

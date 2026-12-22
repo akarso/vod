@@ -37,6 +37,8 @@ type Repository interface {
 	Retry(ctx context.Context, assetID, by string) error
 	// EncoderSeen is the last heartbeat of any encoder (zero: never).
 	EncoderSeen(ctx context.Context) (time.Time, error)
+	// AssetStates reports the state of each of ids that exists.
+	AssetStates(ctx context.Context, ids []string) (map[string]domain.AssetState, error)
 	// Renditions are the asset's encoded rungs, largest first.
 	Renditions(ctx context.Context, assetID string) ([]domain.Rendition, error)
 }
@@ -54,6 +56,10 @@ type Storage interface {
 	Adopt(ctx context.Context, srcPath, key string) error
 	Delete(ctx context.Context, key string) error
 	List(ctx context.Context, prefix string) ([]StoredFile, error)
+	// DeleteEncoded removes an asset's encoding; a missing one is not an error.
+	DeleteEncoded(assetID string) error
+	// EncodedDirs lists encoded/ (Key: the asset id).
+	EncodedDirs(ctx context.Context) ([]StoredFile, error)
 }
 
 // Titles answers whether a title exists.
@@ -152,6 +158,9 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) error {
 		if err := s.st.Delete(ctx, old.OriginalKey); err != nil {
 			s.log.Error("media.superseded_delete_failed", "asset_id", old.ID, "key", old.OriginalKey, "err", err)
 		}
+		if err := s.st.DeleteEncoded(old.ID); err != nil {
+			s.log.Error("media.superseded_delete_failed", "asset_id", old.ID, "key", "encoded", "err", err)
+		}
 	}
 	return nil
 }
@@ -197,6 +206,44 @@ func (s *Service) SweepOriginals(ctx context.Context) (int, error) {
 		}
 		if err := s.st.Delete(ctx, k); err != nil {
 			return deleted, fmt.Errorf("media: delete orphan %s: %w", k, err)
+		}
+		deleted++
+	}
+	return deleted, nil
+}
+
+// SweepEncoded deletes encodings older than OrphanAge whose asset is gone
+// or superseded (a finish that crashed between commit and delete, or an
+// encoder that published for an asset superseded meanwhile).
+func (s *Service) SweepEncoded(ctx context.Context) (int, error) {
+	if !s.Enabled() {
+		return 0, nil
+	}
+	dirs, err := s.st.EncodedDirs(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("media: list encoded: %w", err)
+	}
+	cutoff := s.now().Add(-OrphanAge)
+	var old []string
+	for _, d := range dirs {
+		if !d.ModTime.After(cutoff) {
+			old = append(old, d.Key)
+		}
+	}
+	if len(old) == 0 {
+		return 0, nil
+	}
+	states, err := s.repo.AssetStates(ctx, old)
+	if err != nil {
+		return 0, fmt.Errorf("media: asset states: %w", err)
+	}
+	deleted := 0
+	for _, id := range old {
+		if st, ok := states[id]; ok && st != domain.StateSuperseded {
+			continue
+		}
+		if err := s.st.DeleteEncoded(id); err != nil {
+			return deleted, fmt.Errorf("media: delete encoding %s: %w", id, err)
 		}
 		deleted++
 	}

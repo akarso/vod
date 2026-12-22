@@ -45,3 +45,6 @@ ON CONFLICT (asset_id, name) DO UPDATE SET width = EXCLUDED.width, height = EXCL
 -- name: Renditions :many
 SELECT name, width, height, bitrate_kbps FROM asset_renditions
 WHERE asset_id = $1 ORDER BY height DESC, name;
+
+-- name: AssetStates :many
+SELECT id, state FROM assets WHERE id = ANY(sqlc.arg(ids)::uuid[]);

@@ -13,6 +13,35 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const assetStates = `-- name: AssetStates :many
+SELECT id, state FROM assets WHERE id = ANY($1::uuid[])
+`
+
+type AssetStatesRow struct {
+	ID    uuid.UUID
+	State string
+}
+
+func (q *Queries) AssetStates(ctx context.Context, ids []uuid.UUID) ([]AssetStatesRow, error) {
+	rows, err := q.db.Query(ctx, assetStates, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AssetStatesRow
+	for rows.Next() {
+		var i AssetStatesRow
+		if err := rows.Scan(&i.ID, &i.State); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const currentAsset = `-- name: CurrentAsset :many
 SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
 FROM assets

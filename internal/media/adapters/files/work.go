@@ -1,6 +1,7 @@
 package files
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -8,6 +9,8 @@ import (
 	"path/filepath"
 
 	"github.com/google/uuid"
+
+	"github.com/akarso/vod/internal/media/app"
 )
 
 const (
@@ -155,3 +158,28 @@ func (s *Storage) DeleteEncoded(assetID string) error {
 
 // Free is the space an unprivileged user may still write in the storage dir.
 func (s *Storage) Free() (int64, error) { return FreeBytes(s.dir) }
+
+// EncodedDirs lists encoded/: Key is the asset id.
+func (s *Storage) EncodedDirs(context.Context) ([]app.StoredFile, error) {
+	f, err := s.root.Open(EncodedDir)
+	if err != nil {
+		return nil, fmt.Errorf("storage: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, fmt.Errorf("storage: %w", err)
+	}
+	var out []app.StoredFile
+	for _, e := range entries {
+		if !e.IsDir() || !validID(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, app.StoredFile{Key: e.Name(), ModTime: info.ModTime()})
+	}
+	return out, nil
+}
