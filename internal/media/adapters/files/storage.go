@@ -117,7 +117,7 @@ func (s *Storage) List(_ context.Context, prefix string) ([]app.StoredFile, erro
 	if err != nil {
 		return nil, fmt.Errorf("storage: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	entries, err := f.ReadDir(-1)
 	if err != nil {
 		return nil, fmt.Errorf("storage: %w", err)
