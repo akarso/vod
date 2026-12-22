@@ -86,6 +86,7 @@ type Title struct {
 	UpdatedAt        time.Time
 	Version          int32
 	FirstPublishedAt pgtype.Timestamptz
+	PanelEditedAt    pgtype.Timestamptz
 }
 
 type TitleContributor struct {

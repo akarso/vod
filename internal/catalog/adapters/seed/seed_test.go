@@ -135,3 +135,13 @@ func TestParse_DirectoryNamedLikeImageRejected(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// titles/ belongs to the admin panel: the panel deletes files there, so the file
+// must not point at it (an operator's photo would be deleted with a panel image).
+func TestParse_RefusesPanelImagePaths(t *testing.T) {
+	m := media(t, "titles/wesele/a.jpg")
+	src := strings.Replace(valid, "posters/wesele.jpg]", "titles/wesele/a.jpg]", 1)
+	if _, err := seed.Parse(strings.NewReader(src), opts(m)); err == nil || !strings.Contains(err.Error(), "titles/") {
+		t.Fatalf("err = %v", err)
+	}
+}

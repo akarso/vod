@@ -159,7 +159,8 @@ func TestImport_KeepsPublishedOfExistingTitle(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := admin.Get(ctx, w.ID)
-	if err := postgres.Import(ctx, pool, parse(t, doc)); err != nil {
+	// forced, so the import does write this panel-edited title; publication still stays
+	if _, err := postgres.ImportWith(ctx, pool, parse(t, doc), postgres.ImportOptions{Force: true}); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := admin.Get(ctx, w.ID)
@@ -204,4 +205,63 @@ func TestListSitemap(t *testing.T) {
 	if len(got[0].Locales) != 1 || got[0].Locales[0] != "pl" || len(got[1].Locales) != 2 {
 		t.Fatalf("locales: %+v", got)
 	}
+}
+
+// A title changed in the panel is the panel's: a re-import leaves it alone, unless forced.
+func TestImport_SkipsTitlesEditedInPanel(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	if _, err := postgres.ImportWith(ctx, pool, parse(t, doc), postgres.ImportOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	admin := postgres.NewAdminRepo(pool, nopPublisher{}, time.Now)
+	w := adminBySlug(t, admin, "wesele")
+	edit := domain.TitleInput{Slug: "wesele", Year: 2019, Texts: map[string]domain.Translation{"pl": {Name: "Wesele (panel)"}}}
+	if err := admin.Update(ctx, w.ID, w.Version, edit); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.AddImage(ctx, w.ID, w.Version+1, "titles/wesele/p.jpg"); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := postgres.ImportWith(ctx, pool, parse(t, doc), postgres.ImportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Skipped) != 1 || res.Skipped[0] != "wesele" || len(res.DroppedPanelImages) != 0 {
+		t.Fatalf("result = %+v", res)
+	}
+	got := adminBySlug(t, admin, "wesele")
+	if got.Texts["pl"].Name != "Wesele (panel)" || len(got.Images) != 3 || got.Images[2] != "titles/wesele/p.jpg" {
+		t.Fatalf("panel work lost: %+v", got)
+	}
+	if lalka := adminBySlug(t, admin, "lalka"); lalka.Texts["pl"].Name != "Lalka" {
+		t.Fatalf("untouched title not imported: %+v", lalka)
+	}
+
+	res, err = postgres.ImportWith(ctx, pool, parse(t, doc), postgres.ImportOptions{Force: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Skipped) != 0 || len(res.DroppedPanelImages) != 1 || res.DroppedPanelImages[0] != "titles/wesele/p.jpg" {
+		t.Fatalf("forced result = %+v", res)
+	}
+	if got := adminBySlug(t, admin, "wesele"); got.Texts["pl"].Name != "Wesele" || len(got.Images) != 2 {
+		t.Fatalf("force did not overwrite: %+v", got)
+	}
+}
+
+func adminBySlug(t *testing.T, r *postgres.AdminRepo, slug string) domain.AdminTitle {
+	t.Helper()
+	list, err := r.ListAll(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range list {
+		if x.Slug == slug {
+			return x
+		}
+	}
+	t.Fatalf("no title %q", slug)
+	return domain.AdminTitle{}
 }

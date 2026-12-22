@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -163,13 +164,35 @@ func (r *Repo) hydrate(ctx context.Context, rows []titleRow) ([]domain.Title, er
 	return out, nil
 }
 
-// Import writes a validated seed document in one transaction. It is idempotent:
+// ImportOptions control media:import.
+type ImportOptions struct {
+	// Force overwrites titles changed in the admin panel too.
+	Force bool
+}
+
+// ImportResult says what the import left out or unlinked.
+type ImportResult struct {
+	Skipped            []string // slugs of titles changed in the panel, left alone (no Force)
+	DroppedPanelImages []string // panel uploads (titles/…) no longer linked after a forced import
+}
+
+// Import is ImportWith without options.
+func Import(ctx context.Context, pool *pgxpool.Pool, d seed.Doc) error {
+	_, err := ImportWith(ctx, pool, d, ImportOptions{})
+	return err
+}
+
+// ImportWith writes a validated seed document in one transaction. It is idempotent:
 // titles, contributors and collections are upserted by slug, and the children of every
 // title and collection in the document (translations, images, credits, membership)
 // are replaced. Records absent from the document are left alone, except that the
-// membership of the collections it defines is rebuilt from it.
-func Import(ctx context.Context, pool *pgxpool.Pool, d seed.Doc) error {
-	return db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+// membership of the collections it defines is rebuilt from it. A title changed in the
+// admin panel keeps its data (only its collection membership follows the file) unless
+// opts.Force; publication of an existing title is never changed.
+func ImportWith(ctx context.Context, pool *pgxpool.Pool, d seed.Doc, opts ImportOptions) (ImportResult, error) {
+	var res ImportResult
+	err := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		res = ImportResult{}
 		q := gen.New(tx)
 		contributors := map[string]uuid.UUID{}
 		for _, c := range d.Contributors {
@@ -203,6 +226,30 @@ func Import(ctx context.Context, pool *pgxpool.Pool, d seed.Doc) error {
 			if kind == "" {
 				kind = "performance"
 			}
+			state, err := q.ImportTitleState(ctx, t.Slug)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+			case err != nil:
+				return fmt.Errorf("import title %s: %w", t.Slug, err)
+			case state.PanelEdited && !opts.Force:
+				res.Skipped = append(res.Skipped, t.Slug)
+				for _, cs := range t.Collections {
+					if err := q.InsertCollectionTitle(ctx, gen.InsertCollectionTitleParams{CollectionID: collections[cs], TitleID: state.ID, Position: int32(pos)}); err != nil {
+						return err
+					}
+				}
+				continue
+			default:
+				old, err := q.AdminTitleImagePaths(ctx, state.ID)
+				if err != nil {
+					return err
+				}
+				for _, p := range old {
+					if strings.HasPrefix(p, "titles/") { // the file never lists titles/ (seed rule)
+						res.DroppedPanelImages = append(res.DroppedPanelImages, p)
+					}
+				}
+			}
 			id, err := q.UpsertTitle(ctx, gen.UpsertTitleParams{ID: uuid.New(), Slug: t.Slug, Kind: kind, Year: int32(t.Year), DurationMin: int32(t.DurationMin), Published: t.Published})
 			if err != nil {
 				return fmt.Errorf("import title %s: %w", t.Slug, err)
@@ -235,4 +282,5 @@ func Import(ctx context.Context, pool *pgxpool.Pool, d seed.Doc) error {
 		}
 		return nil
 	})
+	return res, err
 }

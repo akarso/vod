@@ -10,7 +10,7 @@ FROM titles WHERE id = $1;
 SELECT slug, published, version FROM titles WHERE id = $1 FOR UPDATE;
 
 -- name: AdminInsertTitle :exec
-INSERT INTO titles (id, slug, year, duration_min) VALUES ($1, $2, $3, $4);
+INSERT INTO titles (id, slug, year, duration_min, panel_edited_at) VALUES ($1, $2, $3, $4, now());
 
 -- name: AdminUpdateTitle :exec
 UPDATE titles SET slug = $2, year = $3, duration_min = $4 WHERE id = $1;
@@ -21,7 +21,7 @@ UPDATE titles SET published = @published::boolean,
 WHERE id = @id;
 
 -- name: AdminBumpVersion :exec
-UPDATE titles SET version = version + 1, updated_at = now() WHERE id = $1;
+UPDATE titles SET version = version + 1, updated_at = now(), panel_edited_at = now() WHERE id = $1;
 
 -- name: AdminTitleImagePaths :many
 SELECT path FROM title_images WHERE title_id = $1 ORDER BY position;

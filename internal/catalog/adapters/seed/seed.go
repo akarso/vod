@@ -169,6 +169,10 @@ func (d Doc) validate(o Options) error {
 				bad("title %q: invalid image path %q", t.Slug, img)
 				continue
 			}
+			if strings.HasPrefix(img, "titles/") {
+				bad("title %q: image %q is under titles/, which is reserved for images uploaded in the admin panel", t.Slug, img)
+				continue
+			}
 			if !domain.ImageExt(img) {
 				bad("title %q: image %q is not a servable image type (jpg, jpeg, png, webp, gif, avif)", t.Slug, img)
 				continue

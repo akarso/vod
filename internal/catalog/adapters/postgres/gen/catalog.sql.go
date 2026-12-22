@@ -121,6 +121,22 @@ func (q *Queries) GetPublishedTitle(ctx context.Context, slug string) (GetPublis
 	return i, err
 }
 
+const importTitleState = `-- name: ImportTitleState :one
+SELECT id, (panel_edited_at IS NOT NULL)::boolean AS panel_edited FROM titles WHERE slug = $1
+`
+
+type ImportTitleStateRow struct {
+	ID          uuid.UUID
+	PanelEdited bool
+}
+
+func (q *Queries) ImportTitleState(ctx context.Context, slug string) (ImportTitleStateRow, error) {
+	row := q.db.QueryRow(ctx, importTitleState, slug)
+	var i ImportTitleStateRow
+	err := row.Scan(&i.ID, &i.PanelEdited)
+	return i, err
+}
+
 const insertCollectionTitle = `-- name: InsertCollectionTitle :exec
 INSERT INTO collection_titles (collection_id, title_id, position) VALUES ($1, $2, $3)
 `
@@ -512,7 +528,8 @@ const upsertTitle = `-- name: UpsertTitle :one
 INSERT INTO titles (id, slug, kind, year, duration_min, published, first_published_at)
 VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6::boolean THEN now() END)
 ON CONFLICT (slug) DO UPDATE SET kind = EXCLUDED.kind, year = EXCLUDED.year,
-  duration_min = EXCLUDED.duration_min, version = titles.version + 1, updated_at = now()
+  duration_min = EXCLUDED.duration_min, version = titles.version + 1, updated_at = now(),
+  panel_edited_at = NULL
 RETURNING id
 `
 

@@ -14,7 +14,7 @@ import (
 )
 
 const adminBumpVersion = `-- name: AdminBumpVersion :exec
-UPDATE titles SET version = version + 1, updated_at = now() WHERE id = $1
+UPDATE titles SET version = version + 1, updated_at = now(), panel_edited_at = now() WHERE id = $1
 `
 
 func (q *Queries) AdminBumpVersion(ctx context.Context, id uuid.UUID) error {
@@ -55,7 +55,7 @@ func (q *Queries) AdminGetTitle(ctx context.Context, id uuid.UUID) (AdminGetTitl
 }
 
 const adminInsertTitle = `-- name: AdminInsertTitle :exec
-INSERT INTO titles (id, slug, year, duration_min) VALUES ($1, $2, $3, $4)
+INSERT INTO titles (id, slug, year, duration_min, panel_edited_at) VALUES ($1, $2, $3, $4, now())
 `
 
 type AdminInsertTitleParams struct {
