@@ -44,6 +44,12 @@ type Config struct {
 	UploadReserveGB int    `yaml:"upload_reserve_gb"` // free space an upload must leave in storage_dir
 	UploadChunkMB   int    `yaml:"upload_chunk_mb"`   // browser chunk size; nginx allows 40m per request
 
+	// The encoder process (vod encoder).
+	EncodePreset       string `yaml:"encode_preset"`       // x264 preset: veryfast, faster, fast, medium, slow
+	EncoderConcurrency int    `yaml:"encoder_concurrency"` // jobs at once per encoder process
+	EncoderFFmpeg      string `yaml:"encoder_ffmpeg"`      // program name or path
+	EncoderFFprobe     string `yaml:"encoder_ffprobe"`
+
 	// TrustedProxies are the peers whose X-Real-IP is believed (the reverse proxy in front).
 	TrustedProxies []netip.Prefix `yaml:"trusted_proxies"`
 }
@@ -75,6 +81,11 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		UploadMaxGB:     200,
 		UploadReserveGB: 20,
 		UploadChunkMB:   32,
+
+		EncodePreset:       "medium",
+		EncoderConcurrency: 1,
+		EncoderFFmpeg:      "ffmpeg",
+		EncoderFFprobe:     "ffprobe",
 	}
 	if path != "" {
 		b, err := os.ReadFile(path)
@@ -106,6 +117,9 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	set(&cfg.SMTPFrom, "VOD_SMTP_FROM")
 	set(&cfg.SMTPTLS, "VOD_SMTP_TLS")
 	set(&cfg.StorageDir, "VOD_STORAGE_DIR")
+	set(&cfg.EncodePreset, "VOD_ENCODE_PRESET")
+	set(&cfg.EncoderFFmpeg, "VOD_ENCODER_FFMPEG")
+	set(&cfg.EncoderFFprobe, "VOD_ENCODER_FFPROBE")
 	for _, n := range []struct {
 		dst      *int
 		key      string
@@ -114,6 +128,7 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		{&cfg.UploadMaxGB, "upload_max_gb", 1, 10000},
 		{&cfg.UploadReserveGB, "upload_reserve_gb", 0, 10000},
 		{&cfg.UploadChunkMB, "upload_chunk_mb", 1, 32},
+		{&cfg.EncoderConcurrency, "encoder_concurrency", 1, 16},
 	} {
 		env := "VOD_" + strings.ToUpper(n.key)
 		if v := getenv(env); v != "" {
@@ -126,6 +141,11 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		if *n.dst < n.min || *n.dst > n.max {
 			return Config{}, fmt.Errorf("config: %s %d is out of range (%d to %d)", n.key, *n.dst, n.min, n.max)
 		}
+	}
+	switch cfg.EncodePreset {
+	case "veryfast", "faster", "fast", "medium", "slow":
+	default:
+		return Config{}, fmt.Errorf("config: encode_preset %q is not one of veryfast, faster, fast, medium, slow", cfg.EncodePreset)
 	}
 	if v := strings.TrimSpace(getenv("VOD_TRUSTED_PROXIES")); v != "" {
 		cfg.TrustedProxies = nil

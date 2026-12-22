@@ -6,11 +6,11 @@ RETURNING id;
 
 -- name: SupersedeOthers :many
 UPDATE assets SET state = 'superseded'
-WHERE title_id = $1 AND id <> $2 AND state <> 'superseded'
-RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at;
+WHERE title_id = $1 AND id <> $2 AND state NOT IN ('superseded', 'ready')
+RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio;
 
 -- name: CurrentAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
 FROM assets
 WHERE title_id = $1 AND state <> 'superseded'
 ORDER BY created_at DESC, id DESC
@@ -24,3 +24,27 @@ SELECT EXISTS (SELECT 1 FROM titles WHERE id = $1);
 
 -- name: SavedSize :many
 SELECT size_bytes FROM assets WHERE upload_id = $1;
+
+-- name: GetAsset :many
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+FROM assets WHERE id = $1;
+
+-- name: LockAsset :many
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+FROM assets WHERE id = $1 FOR UPDATE;
+
+-- name: MarkAssetEncoded :exec
+UPDATE assets SET state = 'encoded', duration_ms = $2, width = $3, height = $4, has_audio = $5
+WHERE id = $1;
+
+-- name: InsertRendition :exec
+INSERT INTO asset_renditions (asset_id, name, width, height, bitrate_kbps)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (asset_id, name) DO UPDATE SET width = EXCLUDED.width, height = EXCLUDED.height, bitrate_kbps = EXCLUDED.bitrate_kbps;
+
+-- name: Renditions :many
+SELECT name, width, height, bitrate_kbps FROM asset_renditions
+WHERE asset_id = $1 ORDER BY height DESC, name;
+
+-- name: AssetStates :many
+SELECT id, state FROM assets WHERE id = ANY(sqlc.arg(ids)::uuid[]);

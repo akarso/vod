@@ -13,8 +13,37 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const assetStates = `-- name: AssetStates :many
+SELECT id, state FROM assets WHERE id = ANY($1::uuid[])
+`
+
+type AssetStatesRow struct {
+	ID    uuid.UUID
+	State string
+}
+
+func (q *Queries) AssetStates(ctx context.Context, ids []uuid.UUID) ([]AssetStatesRow, error) {
+	rows, err := q.db.Query(ctx, assetStates, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AssetStatesRow
+	for rows.Next() {
+		var i AssetStatesRow
+		if err := rows.Scan(&i.ID, &i.State); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const currentAsset = `-- name: CurrentAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
 FROM assets
 WHERE title_id = $1 AND state <> 'superseded'
 ORDER BY created_at DESC, id DESC
@@ -40,6 +69,49 @@ func (q *Queries) CurrentAsset(ctx context.Context, titleID uuid.UUID) ([]Asset,
 			&i.UploadID,
 			&i.UploadedBy,
 			&i.CreatedAt,
+			&i.DurationMs,
+			&i.Width,
+			&i.Height,
+			&i.HasAudio,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getAsset = `-- name: GetAsset :many
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+FROM assets WHERE id = $1
+`
+
+func (q *Queries) GetAsset(ctx context.Context, id uuid.UUID) ([]Asset, error) {
+	rows, err := q.db.Query(ctx, getAsset, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Asset
+	for rows.Next() {
+		var i Asset
+		if err := rows.Scan(
+			&i.ID,
+			&i.TitleID,
+			&i.State,
+			&i.OriginalKey,
+			&i.OriginalName,
+			&i.SizeBytes,
+			&i.UploadID,
+			&i.UploadedBy,
+			&i.CreatedAt,
+			&i.DurationMs,
+			&i.Width,
+			&i.Height,
+			&i.HasAudio,
 		); err != nil {
 			return nil, err
 		}
@@ -100,6 +172,31 @@ func (q *Queries) InsertAsset(ctx context.Context, arg InsertAssetParams) ([]uui
 	return items, nil
 }
 
+const insertRendition = `-- name: InsertRendition :exec
+INSERT INTO asset_renditions (asset_id, name, width, height, bitrate_kbps)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (asset_id, name) DO UPDATE SET width = EXCLUDED.width, height = EXCLUDED.height, bitrate_kbps = EXCLUDED.bitrate_kbps
+`
+
+type InsertRenditionParams struct {
+	AssetID     uuid.UUID
+	Name        string
+	Width       int32
+	Height      int32
+	BitrateKbps int32
+}
+
+func (q *Queries) InsertRendition(ctx context.Context, arg InsertRenditionParams) error {
+	_, err := q.db.Exec(ctx, insertRendition,
+		arg.AssetID,
+		arg.Name,
+		arg.Width,
+		arg.Height,
+		arg.BitrateKbps,
+	)
+	return err
+}
+
 const knownKeys = `-- name: KnownKeys :many
 SELECT original_key FROM assets WHERE original_key = ANY($1::text[])
 `
@@ -117,6 +214,106 @@ func (q *Queries) KnownKeys(ctx context.Context, dollar_1 []string) ([]string, e
 			return nil, err
 		}
 		items = append(items, original_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockAsset = `-- name: LockAsset :many
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+FROM assets WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockAsset(ctx context.Context, id uuid.UUID) ([]Asset, error) {
+	rows, err := q.db.Query(ctx, lockAsset, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Asset
+	for rows.Next() {
+		var i Asset
+		if err := rows.Scan(
+			&i.ID,
+			&i.TitleID,
+			&i.State,
+			&i.OriginalKey,
+			&i.OriginalName,
+			&i.SizeBytes,
+			&i.UploadID,
+			&i.UploadedBy,
+			&i.CreatedAt,
+			&i.DurationMs,
+			&i.Width,
+			&i.Height,
+			&i.HasAudio,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markAssetEncoded = `-- name: MarkAssetEncoded :exec
+UPDATE assets SET state = 'encoded', duration_ms = $2, width = $3, height = $4, has_audio = $5
+WHERE id = $1
+`
+
+type MarkAssetEncodedParams struct {
+	ID         uuid.UUID
+	DurationMs pgtype.Int8
+	Width      pgtype.Int4
+	Height     pgtype.Int4
+	HasAudio   pgtype.Bool
+}
+
+func (q *Queries) MarkAssetEncoded(ctx context.Context, arg MarkAssetEncodedParams) error {
+	_, err := q.db.Exec(ctx, markAssetEncoded,
+		arg.ID,
+		arg.DurationMs,
+		arg.Width,
+		arg.Height,
+		arg.HasAudio,
+	)
+	return err
+}
+
+const renditions = `-- name: Renditions :many
+SELECT name, width, height, bitrate_kbps FROM asset_renditions
+WHERE asset_id = $1 ORDER BY height DESC, name
+`
+
+type RenditionsRow struct {
+	Name        string
+	Width       int32
+	Height      int32
+	BitrateKbps int32
+}
+
+func (q *Queries) Renditions(ctx context.Context, assetID uuid.UUID) ([]RenditionsRow, error) {
+	rows, err := q.db.Query(ctx, renditions, assetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RenditionsRow
+	for rows.Next() {
+		var i RenditionsRow
+		if err := rows.Scan(
+			&i.Name,
+			&i.Width,
+			&i.Height,
+			&i.BitrateKbps,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -150,8 +347,8 @@ func (q *Queries) SavedSize(ctx context.Context, uploadID string) ([]int64, erro
 
 const supersedeOthers = `-- name: SupersedeOthers :many
 UPDATE assets SET state = 'superseded'
-WHERE title_id = $1 AND id <> $2 AND state <> 'superseded'
-RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at
+WHERE title_id = $1 AND id <> $2 AND state NOT IN ('superseded', 'ready')
+RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
 `
 
 type SupersedeOthersParams struct {
@@ -178,6 +375,10 @@ func (q *Queries) SupersedeOthers(ctx context.Context, arg SupersedeOthersParams
 			&i.UploadID,
 			&i.UploadedBy,
 			&i.CreatedAt,
+			&i.DurationMs,
+			&i.Width,
+			&i.Height,
+			&i.HasAudio,
 		); err != nil {
 			return nil, err
 		}

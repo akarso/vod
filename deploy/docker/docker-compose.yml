@@ -62,7 +62,7 @@ services:
     environment:
       <<: *app-env
       VOD_STORAGE_DIR: /srv/vod/storage
-    # The only directories the app writes to, both owned by the image's user (create them first:
+    # The only directories the app writes to (storage also by the encoder), both owned by the image's user (create them first:
     # mkdir -p media/titles storage && sudo chown 65532:65532 media/titles storage):
     # media/titles = images uploaded in the panel (served by nginx);
     # storage = recordings uploaded in the panel (never served; keep it outside media/).
@@ -84,6 +84,35 @@ services:
     restart: unless-stopped
     # Worst case stop = VOD_SHUTDOWN_TIMEOUT (default 30s) + 5s cancel phase; keep a margin on top.
     stop_grace_period: 45s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # Encodes uploaded recordings with ffmpeg, one at a time, at the lowest CPU and I/O priority.
+  # A process of its own, so a CPU limit covers ffmpeg only: set VOD_ENCODER_CPUS (e.g. 6 of 8
+  # cores) to leave 1–2 cores to vod, or pin it with cpuset (e.g. cpuset: "2-7").
+  encoder:
+    <<: *app
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+      target: encoder
+    command: ["encoder"]
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      VOD_STORAGE_DIR: /srv/vod/storage
+      VOD_ENCODE_PRESET: ${VOD_ENCODE_PRESET:-medium}
+    cpus: ${VOD_ENCODER_CPUS:-0}
+    # lowest CPU weight (default 1024): under full load the app gets the cores
+    # first; nice inside the container does not reach across containers
+    cpu_shares: 2
+    # stops ffmpeg (up to 10 s) and puts its job back in the queue (up to 10 s)
+    stop_grace_period: 30s
+    volumes:
+      - ./storage:/srv/vod/storage
     depends_on:
       postgres:
         condition: service_healthy

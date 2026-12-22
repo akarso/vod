@@ -1,6 +1,7 @@
 // Package files keeps uploaded recordings on the local disk, under the
 // storage dir: uploads/ holds tus uploads in progress, originals/ the
-// finished ones. Nothing here is under media_dir, so nginx never serves it.
+// finished ones, work/ encoding attempts in progress and encoded/ their
+// results. Nothing here is under media_dir, so nginx never serves it.
 package files
 
 import (
@@ -42,7 +43,7 @@ func NewStorage(dir string) (*Storage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("storage: %w", err)
 	}
-	for _, d := range []string{UploadsDir, strings.TrimSuffix(originals, "/")} {
+	for _, d := range []string{UploadsDir, strings.TrimSuffix(originals, "/"), WorkDir, EncodedDir} {
 		if err := root.MkdirAll(d, 0o750); err != nil {
 			return nil, fmt.Errorf("storage: %w", err)
 		}

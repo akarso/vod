@@ -16,6 +16,7 @@ import (
 	catalogadmin "github.com/akarso/vod/internal/catalog/adapters/adminweb"
 	mediafiles "github.com/akarso/vod/internal/media/adapters/files"
 	mediapg "github.com/akarso/vod/internal/media/adapters/postgres"
+	"github.com/akarso/vod/internal/media/adapters/recordingweb"
 	"github.com/akarso/vod/internal/media/adapters/uploadweb"
 	mediaapp "github.com/akarso/vod/internal/media/app"
 	"github.com/akarso/vod/internal/media/domain"
@@ -29,9 +30,10 @@ const uploadsMaxAge = 7 * 24 * time.Hour
 // media is the recordings module as serve wires it. uploads is nil when
 // storage_dir is not set (the panel then says uploads are off).
 type media struct {
-	svc     *mediaapp.Service
-	uploads *uploadweb.Uploads
-	dir     string
+	svc        *mediaapp.Service
+	uploads    *uploadweb.Uploads
+	recordings *recordingweb.Web
+	dir        string
 }
 
 // checkStorageDir: originals must never be under media_dir, which nginx
@@ -76,12 +78,13 @@ func newMedia(cfg config.Config, pool *pgxpool.Pool, bus *eventbus.Bus, sameOrig
 	}
 	limits := domain.Limits{MaxBytes: int64(cfg.UploadMaxGB) << 30, ReserveBytes: int64(cfg.UploadReserveGB) << 30}
 	var st mediaapp.Storage
+	var files *mediafiles.Storage
 	if cfg.StorageDir != "" {
 		s, err := mediafiles.NewStorage(cfg.StorageDir)
 		if err != nil {
 			return media{}, err
 		}
-		st = s
+		st, files = s, s
 	}
 	free := freeForUploads(cfg.StorageDir)
 	svc := mediaapp.NewService(mediapg.NewRepo(pool, bus, time.Now), st, mediapg.NewTitles(pool), free, limits, time.Now)
@@ -95,6 +98,7 @@ func newMedia(cfg config.Config, pool *pgxpool.Pool, bus *eventbus.Bus, sameOrig
 		return media{}, err
 	}
 	m.uploads = u
+	m.recordings = recordingweb.New(recordingweb.Deps{Service: svc, SameOrigin: sameOrigin, Thumb: files.ThumbPath, Log: log})
 	return m, nil
 }
 
@@ -123,12 +127,17 @@ func (m media) recording(cfg config.Config, locale string) func(context.Context,
 	accept := strings.Join(exts, ",")
 	return func(ctx context.Context, titleID string) (catalogadmin.RecordingVM, error) {
 		vm := catalogadmin.RecordingVM{Enabled: m.svc.Enabled(), Accept: accept, ChunkBytes: int64(cfg.UploadChunkMB) << 20}
-		a, err := m.svc.Current(ctx, titleID)
-		if err != nil || a == nil {
+		rs, err := m.svc.Status(ctx, titleID)
+		if err != nil || rs.Asset == nil {
 			return vm, err
 		}
+		a := rs.Asset
 		vm.Has, vm.Name, vm.Size = true, a.OriginalName, humanSize(a.SizeBytes, locale)
 		vm.UploadedAt = a.CreatedAt.Local().Format("2006-01-02 15:04")
+		v := recordingweb.Describe(rs)
+		vm.Status, vm.Pct, vm.ETA, vm.Duration, vm.Qualities = v.Status, v.Pct, v.ETA, v.Duration, v.Qualities
+		vm.ErrorCode, vm.ErrorDetail, vm.ThumbURL = v.ErrorCode, v.ErrorDetail, v.ThumbURL
+		vm.CanCancel, vm.CanRetry, vm.UploadOther, vm.EncoderDown = v.CanCancel, v.CanRetry, v.UploadOther, v.EncoderDown
 		return vm, nil
 	}
 }
@@ -165,6 +174,11 @@ func (m media) sweep(ctx context.Context, log *slog.Logger) {
 			log.Error("media sweep originals", "error", err)
 		} else if n > 0 {
 			log.Info("media sweep originals", "removed", n)
+		}
+		if n, err := m.svc.SweepEncoded(ctx); err != nil && ctx.Err() == nil {
+			log.Error("media sweep encoded", "error", err)
+		} else if n > 0 {
+			log.Info("media sweep encoded", "removed", n)
 		}
 		select {
 		case <-ctx.Done():

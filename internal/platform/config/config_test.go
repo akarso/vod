@@ -296,3 +296,32 @@ func TestLoad_UploadSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_EncoderDefaults(t *testing.T) {
+	cfg, err := config.Load("", env(map[string]string{"VOD_DATABASE_URL": "postgres://x"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.EncodePreset != "medium" || cfg.EncoderConcurrency != 1 || cfg.EncoderFFmpeg != "ffmpeg" || cfg.EncoderFFprobe != "ffprobe" {
+		t.Fatalf("defaults = %q %d %q %q", cfg.EncodePreset, cfg.EncoderConcurrency, cfg.EncoderFFmpeg, cfg.EncoderFFprobe)
+	}
+	p := writeFile(t, "database_url: postgres://x\nencode_preset: slow\nencoder_concurrency: 2\nencoder_ffmpeg: /opt/ff/ffmpeg\nencoder_ffprobe: /opt/ff/ffprobe\n")
+	cfg, err = config.Load(p, env(nil))
+	if err != nil || cfg.EncodePreset != "slow" || cfg.EncoderConcurrency != 2 || cfg.EncoderFFmpeg != "/opt/ff/ffmpeg" || cfg.EncoderFFprobe != "/opt/ff/ffprobe" {
+		t.Fatalf("file = %+v, %v", cfg, err)
+	}
+	cfg, err = config.Load(p, env(map[string]string{"VOD_ENCODE_PRESET": "veryfast", "VOD_ENCODER_CONCURRENCY": "3",
+		"VOD_ENCODER_FFMPEG": "ff", "VOD_ENCODER_FFPROBE": "fp"}))
+	if err != nil || cfg.EncodePreset != "veryfast" || cfg.EncoderConcurrency != 3 || cfg.EncoderFFmpeg != "ff" || cfg.EncoderFFprobe != "fp" {
+		t.Fatalf("env = %+v, %v", cfg, err)
+	}
+}
+
+func TestLoad_EncodePresetInvalid(t *testing.T) {
+	for k, v := range map[string]string{"VOD_ENCODE_PRESET": "ultrafast", "VOD_ENCODER_CONCURRENCY": "0"} {
+		_, err := config.Load("", env(map[string]string{"VOD_DATABASE_URL": "postgres://x", k: v}))
+		if err == nil || !strings.Contains(err.Error(), strings.ToLower(strings.TrimPrefix(k, "VOD_"))) {
+			t.Errorf("%s=%s: err = %v", k, v, err)
+		}
+	}
+}

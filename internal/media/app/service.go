@@ -26,6 +26,21 @@ type Repository interface {
 	KnownKeys(ctx context.Context, keys []string) (map[string]bool, error)
 	// SavedSize is the size of the asset stored from upload uploadID, if any.
 	SavedSize(ctx context.Context, uploadID string) (size int64, ok bool, err error)
+
+	// LatestJob is the asset's newest encoding job, or nil.
+	LatestJob(ctx context.Context, assetID string) (*domain.Job, error)
+	// RequestCancel cancels a queued job at once and asks the encoder to
+	// stop a running one. Without an active job it does nothing.
+	RequestCancel(ctx context.Context, assetID string) error
+	// Retry queues a new job when the latest one failed or was cancelled
+	// and the asset is not encoded; otherwise domain.ErrJobState.
+	Retry(ctx context.Context, assetID, by string) error
+	// EncoderSeen is the last heartbeat of any encoder (zero: never).
+	EncoderSeen(ctx context.Context) (time.Time, error)
+	// AssetStates reports the state of each of ids that exists.
+	AssetStates(ctx context.Context, ids []string) (map[string]domain.AssetState, error)
+	// Renditions are the asset's encoded rungs, largest first.
+	Renditions(ctx context.Context, assetID string) ([]domain.Rendition, error)
 }
 
 // StoredFile is one file in Storage.
@@ -41,6 +56,10 @@ type Storage interface {
 	Adopt(ctx context.Context, srcPath, key string) error
 	Delete(ctx context.Context, key string) error
 	List(ctx context.Context, prefix string) ([]StoredFile, error)
+	// DeleteEncoded removes an asset's encoding; a missing one is not an error.
+	DeleteEncoded(assetID string) error
+	// EncodedDirs lists encoded/ (Key: the asset id).
+	EncodedDirs(ctx context.Context) ([]StoredFile, error)
 }
 
 // Titles answers whether a title exists.
@@ -139,6 +158,9 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) error {
 		if err := s.st.Delete(ctx, old.OriginalKey); err != nil {
 			s.log.Error("media.superseded_delete_failed", "asset_id", old.ID, "key", old.OriginalKey, "err", err)
 		}
+		if err := s.st.DeleteEncoded(old.ID); err != nil {
+			s.log.Error("media.superseded_delete_failed", "asset_id", old.ID, "key", "encoded", "err", err)
+		}
 	}
 	return nil
 }
@@ -188,4 +210,109 @@ func (s *Service) SweepOriginals(ctx context.Context) (int, error) {
 		deleted++
 	}
 	return deleted, nil
+}
+
+// SweepEncoded deletes encodings older than OrphanAge whose asset is gone
+// or superseded (a finish that crashed between commit and delete, or an
+// encoder that published for an asset superseded meanwhile).
+func (s *Service) SweepEncoded(ctx context.Context) (int, error) {
+	if !s.Enabled() {
+		return 0, nil
+	}
+	dirs, err := s.st.EncodedDirs(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("media: list encoded: %w", err)
+	}
+	cutoff := s.now().Add(-OrphanAge)
+	var old []string
+	for _, d := range dirs {
+		if !d.ModTime.After(cutoff) {
+			old = append(old, d.Key)
+		}
+	}
+	if len(old) == 0 {
+		return 0, nil
+	}
+	states, err := s.repo.AssetStates(ctx, old)
+	if err != nil {
+		return 0, fmt.Errorf("media: asset states: %w", err)
+	}
+	deleted := 0
+	for _, id := range old {
+		if st, ok := states[id]; ok && st != domain.StateSuperseded {
+			continue
+		}
+		if err := s.st.DeleteEncoded(id); err != nil {
+			return deleted, fmt.Errorf("media: delete encoding %s: %w", id, err)
+		}
+		deleted++
+	}
+	return deleted, nil
+}
+
+// Encoder liveness, as the panel sees it: a job waiting longer than
+// queuedTooLong while no encoder beat within beatTooOld.
+const (
+	queuedTooLong = 2 * time.Minute
+	beatTooOld    = 30 * time.Second
+)
+
+// RecordingStatus is the title's current recording and its processing.
+type RecordingStatus struct {
+	Asset       *domain.Asset // nil: no recording
+	Job         *domain.Job   // its latest job, nil when none
+	Renditions  []domain.Rendition
+	EncoderDown bool // a job waits and no encoder is alive
+}
+
+// Status describes the title's current recording.
+func (s *Service) Status(ctx context.Context, titleID string) (RecordingStatus, error) {
+	a, err := s.repo.Current(ctx, titleID)
+	if err != nil || a == nil {
+		return RecordingStatus{}, err
+	}
+	rs := RecordingStatus{Asset: a}
+	if rs.Job, err = s.repo.LatestJob(ctx, a.ID); err != nil {
+		return RecordingStatus{}, err
+	}
+	if a.State == domain.StateEncoded {
+		if rs.Renditions, err = s.repo.Renditions(ctx, a.ID); err != nil {
+			return RecordingStatus{}, err
+		}
+	}
+	// Only encoders requeue an expired lease: with none running, a job
+	// stays "running" for good.
+	if rs.Job != nil && rs.Job.State == domain.JobRunning && !rs.Job.LeaseUntil.IsZero() {
+		rs.EncoderDown = s.now().Sub(rs.Job.LeaseUntil) > beatTooOld
+	}
+	if rs.Job != nil && rs.Job.State == domain.JobQueued && s.now().Sub(rs.Job.CreatedAt) > queuedTooLong {
+		seen, err := s.repo.EncoderSeen(ctx)
+		if err != nil {
+			return RecordingStatus{}, err
+		}
+		rs.EncoderDown = s.now().Sub(seen) > beatTooOld
+	}
+	return rs, nil
+}
+
+// CancelJob stops the processing of the title's current recording.
+func (s *Service) CancelJob(ctx context.Context, titleID string) error {
+	a, err := s.repo.Current(ctx, titleID)
+	if err != nil || a == nil {
+		return err
+	}
+	return s.repo.RequestCancel(ctx, a.ID)
+}
+
+// RetryJob processes the title's current recording again after a failure
+// or a cancel.
+func (s *Service) RetryJob(ctx context.Context, titleID, by string) error {
+	a, err := s.repo.Current(ctx, titleID)
+	if err != nil {
+		return err
+	}
+	if a == nil {
+		return domain.ErrJobState
+	}
+	return s.repo.Retry(ctx, a.ID, by)
 }

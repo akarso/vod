@@ -17,9 +17,10 @@ func CheckFixtures() map[string]any {
 			FieldErr:  map[string]string{"slug": "x", "year": "x", "duration_min": "x"},
 			Locales:   []localeVM{{Code: "pl", Label: "Polski", Name: "Wesele", Synopsis: "Opis", NameErr: "x", SynopsisErr: "x"}},
 			Published: true, PublicURL: "/catalog/wesele", ImagesEnabled: true, ImageError: "x",
-			Entered:   map[string]string{"slug": "x", "year": "x", "duration_min": "x", "name.pl": "x", "synopsis.pl": "x"},
-			Recording: &RecordingVM{Enabled: true, Has: true, Name: "Wesele.MOV", Size: "4,5 GB", UploadedAt: "2026-12-22 12:00", Accept: ".mp4", ChunkBytes: 1 << 20},
-			Images:    []imageVM{{Path: "titles/wesele/a.jpg", URL: "/media/titles/wesele/a.jpg", First: true}, {Path: "b.jpg", URL: "/media/b.jpg"}},
+			Entered: map[string]string{"slug": "x", "year": "x", "duration_min": "x", "name.pl": "x", "synopsis.pl": "x"},
+			Recording: &RecordingVM{Enabled: true, Has: true, Name: "Wesele.MOV", Size: "4,5 GB", UploadedAt: "2026-12-22 12:00", Accept: ".mp4", ChunkBytes: 1 << 20,
+				Status: "failed", ErrorCode: "hdr", ErrorDetail: "x", UploadOther: true, EncoderDown: true},
+			Images: []imageVM{{Path: "titles/wesele/a.jpg", URL: "/media/titles/wesele/a.jpg", First: true}, {Path: "b.jpg", URL: "/media/b.jpg"}},
 		},
 	}
 }

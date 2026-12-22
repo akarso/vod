@@ -1,0 +1,476 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/akarso/vod/internal/media/adapters/postgres/gen"
+	"github.com/akarso/vod/internal/media/app"
+	"github.com/akarso/vod/internal/media/domain"
+	"github.com/akarso/vod/internal/platform/db"
+	"github.com/akarso/vod/internal/platform/eventbus"
+)
+
+// Encoding events. Payload: {"job_id","asset_id","title_id"}, plus "code"
+// on EncodingFailed (also "cancelled").
+const (
+	EventEncodingStarted   = "EncodingStarted"
+	EventEncodingFailed    = "EncodingFailed"
+	EventEncodingCompleted = "EncodingCompleted"
+)
+
+// Jobs implements app.JobStore.
+type Jobs struct {
+	pool *pgxpool.Pool
+	pub  Publisher
+	now  func() time.Time
+}
+
+func NewJobs(pool *pgxpool.Pool, pub Publisher, now func() time.Time) *Jobs {
+	return &Jobs{pool: pool, pub: pub, now: now}
+}
+
+var _ app.JobStore = (*Jobs)(nil)
+
+func publishJob(ctx context.Context, tx pgx.Tx, pub Publisher, at time.Time, typ string, jobID, assetID, titleID uuid.UUID, code string) error {
+	p := map[string]any{"job_id": jobID.String(), "asset_id": assetID.String(), "title_id": titleID.String()}
+	if code != "" {
+		p["code"] = code
+	}
+	payload, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	if err := pub.Publish(ctx, tx, eventbus.Event{Type: typ, Payload: payload, OccurredAt: at}); err != nil {
+		return fmt.Errorf("publish %s: %w", typ, err)
+	}
+	return nil
+}
+
+// publishForAsset publishes a job event, reading the asset's title.
+func publishForAsset(ctx context.Context, tx pgx.Tx, pub Publisher, at time.Time, typ string, jobID, assetID uuid.UUID, code string) error {
+	rows, err := gen.New(tx).GetAsset(ctx, assetID)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return fmt.Errorf("asset %s not found", assetID)
+	}
+	return publishJob(ctx, tx, pub, at, typ, jobID, assetID, rows[0].TitleID, code)
+}
+
+func tokenOf(s string) (pgtype.UUID, error) {
+	u, err := uuid.Parse(s)
+	if err != nil {
+		return pgtype.UUID{}, app.ErrLeaseLost
+	}
+	return pgtype.UUID{Bytes: u, Valid: true}, nil
+}
+
+func ids(jobID, token string) (uuid.UUID, pgtype.UUID, error) {
+	id, err := uuid.Parse(jobID)
+	if err != nil {
+		return uuid.Nil, pgtype.UUID{}, app.ErrLeaseLost
+	}
+	tok, err := tokenOf(token)
+	return id, tok, err
+}
+
+func (j *Jobs) RequeueExpired(ctx context.Context) (int, int, error) {
+	var requeued, failed int
+	err := db.WithTx(ctx, j.pool, func(tx pgx.Tx) error {
+		requeued, failed = 0, 0
+		rows, err := gen.New(tx).RequeueExpired(ctx)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if r.State == string(domain.JobQueued) {
+				requeued++
+				continue
+			}
+			if r.State == string(domain.JobFailed) {
+				failed++
+			}
+			if err := publishForAsset(ctx, tx, j.pub, j.now(), EventEncodingFailed, r.ID, r.AssetID, r.ErrorCode.String); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return requeued, failed, err
+}
+
+func (j *Jobs) Claim(ctx context.Context, owner string, lease time.Duration) (*app.Claimed, error) {
+	var out *app.Claimed
+	err := db.WithTx(ctx, j.pool, func(tx pgx.Tx) error {
+		out = nil
+		q := gen.New(tx)
+		token := uuid.New()
+		rows, err := q.ClaimJob(ctx, gen.ClaimJobParams{
+			Owner: pgtype.Text{String: owner, Valid: true}, Token: pgtype.UUID{Bytes: token, Valid: true}, LeaseSecs: lease.Seconds(),
+		})
+		if err != nil || len(rows) == 0 {
+			return err
+		}
+		job := rows[0]
+		assets, err := q.GetAsset(ctx, job.AssetID)
+		if err != nil {
+			return err
+		}
+		if len(assets) == 0 {
+			return fmt.Errorf("asset %s of job %s not found", job.AssetID, job.ID)
+		}
+		a := toDomain(assets[0])
+		if err := publishJob(ctx, tx, j.pub, j.now(), EventEncodingStarted, job.ID, job.AssetID, assets[0].TitleID, ""); err != nil {
+			return err
+		}
+		out = &app.Claimed{Job: jobToDomain(job), Asset: a, Token: token.String()}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (j *Jobs) Renew(ctx context.Context, jobID, token string, progress float64, eta int, lease time.Duration) (bool, error) {
+	id, tok, err := ids(jobID, token)
+	if err != nil {
+		return false, err
+	}
+	e := pgtype.Int4{}
+	if eta > 0 {
+		e = pgtype.Int4{Int32: int32(eta), Valid: true}
+	}
+	rows, err := gen.New(j.pool).RenewJob(ctx, gen.RenewJobParams{
+		ID: id, LeaseToken: tok, Progress: float32(progress), EtaSeconds: e, LeaseSecs: lease.Seconds(),
+	})
+	if err != nil {
+		return false, err
+	}
+	if len(rows) == 0 {
+		return false, app.ErrLeaseLost
+	}
+	return rows[0], nil
+}
+
+func (j *Jobs) Succeed(ctx context.Context, jobID, token string, r app.EncodeResult) (bool, error) {
+	id, tok, err := ids(jobID, token)
+	if err != nil {
+		return false, err
+	}
+	var superseded bool
+	err = db.WithTx(ctx, j.pool, func(tx pgx.Tx) error {
+		q := gen.New(tx)
+		held, err := q.JobAsset(ctx, gen.JobAssetParams{ID: id, LeaseToken: tok})
+		if err != nil {
+			return err
+		}
+		if len(held) == 0 {
+			return app.ErrLeaseLost
+		}
+		// Lock the asset before the job, in the same order as Repo.Insert.
+		assets, err := q.LockAsset(ctx, held[0])
+		if err != nil {
+			return err
+		}
+		if len(assets) == 0 {
+			return fmt.Errorf("asset %s not found", held[0])
+		}
+		a := assets[0]
+		superseded = a.State == string(domain.StateSuperseded)
+		if superseded {
+			return j.finish(ctx, tx, id, tok, domain.JobCancelled, domain.CodeCancelled, "")
+		}
+		done, err := q.FinishJob(ctx, gen.FinishJobParams{State: string(domain.JobSucceeded), ID: id, Token: tok})
+		if err != nil {
+			return err
+		}
+		if len(done) == 0 {
+			return app.ErrLeaseLost
+		}
+		p := r.Probe
+		if err := q.MarkAssetEncoded(ctx, gen.MarkAssetEncodedParams{
+			ID:         a.ID,
+			DurationMs: pgtype.Int8{Int64: p.DurationMS, Valid: true},
+			Width:      pgtype.Int4{Int32: int32(p.Width), Valid: true},
+			Height:     pgtype.Int4{Int32: int32(p.Height), Valid: true},
+			HasAudio:   pgtype.Bool{Bool: p.HasAudio, Valid: true},
+		}); err != nil {
+			return err
+		}
+		for _, rd := range r.Renditions {
+			if err := q.InsertRendition(ctx, gen.InsertRenditionParams{
+				AssetID: a.ID, Name: rd.Name, Width: int32(rd.Width), Height: int32(rd.Height), BitrateKbps: int32(rd.BitrateK),
+			}); err != nil {
+				return err
+			}
+		}
+		return publishJob(ctx, tx, j.pub, j.now(), EventEncodingCompleted, id, a.ID, a.TitleID, "")
+	})
+	if err != nil {
+		return false, err
+	}
+	return superseded, nil
+}
+
+// finish ends a held job as failed or cancelled and publishes EncodingFailed.
+func (j *Jobs) finish(ctx context.Context, tx pgx.Tx, id uuid.UUID, tok pgtype.UUID, state domain.JobState, code, detail string) error {
+	p := gen.FinishJobParams{State: string(state), ID: id, Token: tok, ErrorCode: pgtype.Text{String: code, Valid: code != ""}}
+	if detail != "" {
+		p.ErrorDetail = pgtype.Text{String: detail, Valid: true}
+	}
+	rows, err := gen.New(tx).FinishJob(ctx, p)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return app.ErrLeaseLost
+	}
+	return publishForAsset(ctx, tx, j.pub, j.now(), EventEncodingFailed, id, rows[0], code)
+}
+
+func (j *Jobs) Fail(ctx context.Context, jobID, token, code, detail string) error {
+	id, tok, err := ids(jobID, token)
+	if err != nil {
+		return err
+	}
+	return db.WithTx(ctx, j.pool, func(tx pgx.Tx) error {
+		return j.finish(ctx, tx, id, tok, domain.JobFailed, code, detail)
+	})
+}
+
+func (j *Jobs) Cancel(ctx context.Context, jobID, token string) error {
+	id, tok, err := ids(jobID, token)
+	if err != nil {
+		return err
+	}
+	return db.WithTx(ctx, j.pool, func(tx pgx.Tx) error {
+		return j.finish(ctx, tx, id, tok, domain.JobCancelled, domain.CodeCancelled, "")
+	})
+}
+
+func (j *Jobs) Release(ctx context.Context, jobID, token string) error {
+	id, tok, err := ids(jobID, token)
+	if err != nil {
+		return err
+	}
+	return db.WithTx(ctx, j.pool, func(tx pgx.Tx) error {
+		rows, err := gen.New(tx).ReleaseJob(ctx, gen.ReleaseJobParams{ID: id, LeaseToken: tok})
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return app.ErrLeaseLost
+		}
+		if rows[0].State == string(domain.JobCancelled) { // cancel was requested meanwhile
+			return publishForAsset(ctx, tx, j.pub, j.now(), EventEncodingFailed, id, rows[0].AssetID, domain.CodeCancelled)
+		}
+		return nil
+	})
+}
+
+func (j *Jobs) LiveTokens(ctx context.Context) (map[string]bool, error) {
+	rows, err := gen.New(j.pool).LiveTokens(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(rows))
+	for _, t := range rows {
+		out[t.String()] = true
+	}
+	return out, nil
+}
+
+func (j *Jobs) Beat(ctx context.Context, owner string) error {
+	return gen.New(j.pool).Beat(ctx, owner)
+}
+
+func jobToDomain(r gen.EncodingJob) domain.Job {
+	j := domain.Job{
+		ID: r.ID.String(), AssetID: r.AssetID.String(), State: domain.JobState(r.State),
+		Progress: float64(r.Progress), ErrorCode: r.ErrorCode.String, ErrorDetail: r.ErrorDetail.String,
+		CancelRequested: r.CancelRequested, Interruptions: int(r.Interruptions), CreatedAt: r.CreatedAt,
+	}
+	if r.EtaSeconds.Valid {
+		j.ETASeconds = int(r.EtaSeconds.Int32)
+	}
+	if r.StartedAt.Valid {
+		j.StartedAt = r.StartedAt.Time
+	}
+	if r.FinishedAt.Valid {
+		j.FinishedAt = r.FinishedAt.Time
+	}
+	if r.LeaseUntil.Valid {
+		j.LeaseUntil = r.LeaseUntil.Time
+	}
+	return j
+}
+
+// LatestJob is the asset's newest job, or nil.
+func (r *Repo) LatestJob(ctx context.Context, assetID string) (*domain.Job, error) {
+	id, err := uuid.Parse(assetID)
+	if err != nil {
+		return nil, nil
+	}
+	rows, err := gen.New(r.pool).LatestJob(ctx, id)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	j := jobToDomain(rows[0])
+	return &j, nil
+}
+
+// RequestCancel cancels the asset's queued job, or asks the encoder to
+// stop its running one. Without an active job it does nothing.
+func (r *Repo) RequestCancel(ctx context.Context, assetID string) error {
+	id, err := uuid.Parse(assetID)
+	if err != nil {
+		return nil
+	}
+	return db.WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		q := gen.New(tx)
+		rows, err := q.LockLatestJob(ctx, id)
+		if err != nil || len(rows) == 0 {
+			return err
+		}
+		job := rows[0]
+		switch domain.JobState(job.State) {
+		case domain.JobQueued:
+			done, err := q.CancelQueuedJob(ctx, job.ID)
+			if err != nil || len(done) == 0 {
+				return err
+			}
+			return publishForAsset(ctx, tx, r.pub, r.now(), EventEncodingFailed, job.ID, id, domain.CodeCancelled)
+		case domain.JobRunning:
+			return q.RequestCancelJob(ctx, job.ID)
+		}
+		return nil
+	})
+}
+
+// Retry queues a new job after a failed or cancelled one.
+func (r *Repo) Retry(ctx context.Context, assetID, by string) error {
+	id, err := uuid.Parse(assetID)
+	if err != nil {
+		return domain.ErrJobState
+	}
+	var author pgtype.UUID
+	if u, err := uuid.Parse(by); err == nil {
+		author = pgtype.UUID{Bytes: u, Valid: true}
+	}
+	return db.WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		q := gen.New(tx)
+		assets, err := q.LockAsset(ctx, id)
+		if err != nil {
+			return err
+		}
+		if len(assets) == 0 || assets[0].State != string(domain.StateUploaded) {
+			return domain.ErrJobState
+		}
+		latest, err := q.LockLatestJob(ctx, id)
+		if err != nil {
+			return err
+		}
+		if len(latest) > 0 {
+			switch domain.JobState(latest[0].State) {
+			case domain.JobFailed, domain.JobCancelled:
+			default:
+				return domain.ErrJobState
+			}
+		}
+		n, err := q.InsertJob(ctx, gen.InsertJobParams{ID: uuid.New(), AssetID: id, CreatedBy: author})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return domain.ErrJobState
+		}
+		return nil
+	})
+}
+
+// EncoderSeen is the newest encoder heartbeat; zero when none was ever seen.
+func (r *Repo) EncoderSeen(ctx context.Context) (time.Time, error) {
+	t, err := gen.New(r.pool).EncoderSeen(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if t.Unix() <= 0 {
+		return time.Time{}, nil
+	}
+	return t, nil
+}
+
+// Renditions are the asset's encoded rungs, largest first.
+func (r *Repo) Renditions(ctx context.Context, assetID string) ([]domain.Rendition, error) {
+	id, err := uuid.Parse(assetID)
+	if err != nil {
+		return nil, nil
+	}
+	rows, err := gen.New(r.pool).Renditions(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.Rendition, len(rows))
+	for i, x := range rows {
+		out[i] = domain.Rendition{Name: x.Name, Width: int(x.Width), Height: int(x.Height), BitrateK: int(x.BitrateKbps)}
+	}
+	return out, nil
+}
+
+// enqueue queues the new asset's first job and cancels the active jobs of
+// the assets it supersedes, inside Insert's transaction.
+func (r *Repo) enqueue(ctx context.Context, tx pgx.Tx, a uuid.UUID, title uuid.UUID, by pgtype.UUID, old []gen.Asset) error {
+	q := gen.New(tx)
+	if _, err := q.InsertJob(ctx, gen.InsertJobParams{ID: uuid.New(), AssetID: a, CreatedBy: by}); err != nil {
+		return fmt.Errorf("queue encoding: %w", err)
+	}
+	if len(old) == 0 {
+		return nil
+	}
+	oldIDs := make([]uuid.UUID, len(old))
+	for i, o := range old {
+		oldIDs[i] = o.ID
+	}
+	cancelled, err := q.CancelQueuedJobs(ctx, oldIDs)
+	if err != nil {
+		return err
+	}
+	for _, c := range cancelled {
+		if err := publishJob(ctx, tx, r.pub, r.now(), EventEncodingFailed, c.ID, c.AssetID, title, domain.CodeCancelled); err != nil {
+			return err
+		}
+	}
+	if _, err := q.RequestCancelRunning(ctx, oldIDs); err != nil {
+		return err
+	}
+	return nil
+}
+
+// AssetStates reports the state of each existing asset of ids.
+func (r *Repo) AssetStates(ctx context.Context, ids []string) (map[string]domain.AssetState, error) {
+	us := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if u, err := uuid.Parse(id); err == nil {
+			us = append(us, u)
+		}
+	}
+	rows, err := gen.New(r.pool).AssetStates(ctx, us)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]domain.AssetState, len(rows))
+	for _, x := range rows {
+		out[x.ID.String()] = domain.AssetState(x.State)
+	}
+	return out, nil
+}

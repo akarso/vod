@@ -56,6 +56,7 @@ func commands() map[string]command {
 		"version":        {run: func(e env) error { _, err := fmt.Fprintln(e.stdout, version.String()); return err }},
 		"serve":          {needsDB: true, run: runServe},
 		"worker":         {needsDB: true, run: runWorker},
+		"encoder":        {needsDB: true, run: runEncoder},
 		"migrate":        {needsDB: true, run: runMigrate},
 		"doctor":         {needsDB: true, run: runDoctor},
 		"admin:create":   {needsDB: true, run: runAdminCreate},
@@ -219,6 +220,9 @@ func runServe(e env) error {
 		if med.uploads != nil {
 			med.uploads.Routes(r)
 		}
+		if med.recordings != nil {
+			med.recordings.Routes(r)
+		}
 	}
 	sweepCtx, stopSweep := context.WithCancel(e.ctx)
 	swept := make(chan struct{})
@@ -274,7 +278,7 @@ func runDoctor(e env) error {
 		p = pool
 	}
 	checks := doctor.Run(e.ctx, e.cfg, p)
-	checks = append(checks, themeCheck(e.cfg), smtpCheck(e.cfg))
+	checks = append(checks, themeCheck(e.cfg), smtpCheck(e.cfg), encoderCheck(e.ctx, e.cfg))
 	// Informational: compare with docker stop_grace_period / systemd TimeoutStopSec.
 	if e.cfg.LiveAssets {
 		checks = append(checks, doctor.Check{Name: "live_assets", OK: true, Detail: "info: enabled (development only; costs a file read and hash per asset per page view)"})

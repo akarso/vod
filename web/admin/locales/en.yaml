@@ -71,7 +71,33 @@ titles:
   recording: Recording
   recording_current: Current recording
   recording_uploaded: uploaded
-  recording_waiting: waiting for processing
+  recording_queued: Waiting in the processing queue.
+  recording_running: Processing
+  recording_eta: about
+  recording_job_progress: Recording processing progress
+  recording_encoded: Processed
+  recording_qualities: qualities
+  recording_thumb_alt: Frame from the recording
+  recording_failed: Error
+  recording_upload_other: Upload another file.
+  recording_details: Details
+  recording_cancelled: Cancelled.
+  recording_not_processed: The recording has not been processed.
+  recording_encoder_down: The encoder does not respond; check the vod-encoder service.
+  recording_cancel_job: Cancel processing
+  recording_retry: Retry
+  recording_refresh: Refresh
+  recording_error:
+    unreadable: The file could not be read. Is it really a video recording?
+    no_video: The file has no picture.
+    empty: The recording is empty or damaged.
+    too_small: The resolution is too low.
+    hdr: HDR recordings are not supported yet. Export an SDR version.
+    no_space: Not enough disk space.
+    interrupted: Processing was interrupted 3 times; check the encoder logs.
+    ffmpeg: FFmpeg ended with an error.
+    output_check: The processing result is incomplete.
+    stalled: Processing made no progress for 10 minutes; retry, or check the file and the encoder logs.
   recording_none: This title has no recording yet.
   recording_label: Recording file
   recording_hint: "MP4, MOV, MKV, MXF, M4V, WebM or AVI. The file goes in chunks: you can pause, and after a dropped connection or a page reload choose the same file and sending carries on where it stopped."
