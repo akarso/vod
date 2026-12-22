@@ -122,9 +122,11 @@ func TestValidate_SlugFormat(t *testing.T) {
 func TestSuggestSlug(t *testing.T) {
 	cases := map[string]string{
 		"Noc w hotelu „Pod Złotą Gwiazdą”": "noc-w-hotelu-pod-zlota-gwiazda",
-		"  Łódź!! ":           "lodz",
-		"":                    "",
-		"ĄĆĘŁŃÓŚŹŻ ąćęłńóśźż": "acelnoszz-acelnoszz",
+		"  Łódź!! ":               "lodz",
+		"":                        "",
+		"ĄĆĘŁŃÓŚŹŻ ąćęłńóśźż":     "acelnoszz-acelnoszz",
+		"Café Müller":             "cafe-muller",
+		"Dvořák · Straße · Œuvre": "dvorak-strasse-oeuvre",
 	}
 	for in, want := range cases {
 		if got := domain.SuggestSlug(in); got != want {

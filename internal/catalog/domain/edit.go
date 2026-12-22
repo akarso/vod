@@ -75,14 +75,25 @@ func (in TitleInput) Validate(defaultLocale string, locales []string, thisYear i
 	return fe
 }
 
-var polish = strings.NewReplacer(
-	"ą", "a", "ć", "c", "ę", "e", "ł", "l", "ń", "n", "ó", "o", "ś", "s", "ź", "z", "ż", "z",
+// latin transliterates lowercase Latin letters with diacritics (Polish first, then
+// other European languages) to ASCII for slugs.
+var latin = strings.NewReplacer(
+	"ą", "a", "à", "a", "á", "a", "â", "a", "ã", "a", "ä", "a", "å", "a", "ā", "a", "ă", "a", "ǎ", "a",
+	"ć", "c", "ç", "c", "č", "c", "ĉ", "c", "ċ", "c", "ď", "d", "đ", "d", "ę", "e", "è", "e", "é", "e",
+	"ê", "e", "ë", "e", "ē", "e", "ĕ", "e", "ė", "e", "ě", "e", "ğ", "g", "ĝ", "g", "ġ", "g", "ģ", "g",
+	"ĥ", "h", "ħ", "h", "ì", "i", "í", "i", "î", "i", "ï", "i", "ī", "i", "ĭ", "i", "į", "i", "ı", "i",
+	"ĵ", "j", "ķ", "k", "ł", "l", "ĺ", "l", "ļ", "l", "ľ", "l", "ŀ", "l", "ń", "n", "ñ", "n", "ň", "n",
+	"ņ", "n", "ó", "o", "ò", "o", "ô", "o", "õ", "o", "ö", "o", "ø", "o", "ō", "o", "ŏ", "o", "ő", "o",
+	"ŕ", "r", "ř", "r", "ŗ", "r", "ś", "s", "š", "s", "ş", "s", "ŝ", "s", "ș", "s", "ť", "t", "ţ", "t",
+	"ŧ", "t", "ț", "t", "ù", "u", "ú", "u", "û", "u", "ü", "u", "ū", "u", "ŭ", "u", "ů", "u", "ű", "u",
+	"ų", "u", "ŵ", "w", "ý", "y", "ÿ", "y", "ŷ", "y", "ź", "z", "ż", "z", "ž", "z", "ß", "ss", "æ", "ae",
+	"œ", "oe", "þ", "th", "ð", "d",
 )
 
-// SuggestSlug turns a title name into a slug: lowercase ASCII, Polish letters
-// transliterated, anything else collapsed into single dashes, at most 80 bytes.
+// SuggestSlug turns a title name into a slug: lowercase ASCII, Latin letters with
+// diacritics transliterated, anything else collapsed into single dashes, at most 80 bytes.
 func SuggestSlug(name string) string {
-	s := polish.Replace(strings.ToLower(name))
+	s := latin.Replace(strings.ToLower(name))
 	var b strings.Builder
 	dash := false
 	for _, r := range s {

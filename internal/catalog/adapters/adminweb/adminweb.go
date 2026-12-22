@@ -248,6 +248,7 @@ func (h handlers) parseForm(r *http.Request, vm *editVM) (domain.TitleInput, dom
 	}
 	if vm.New && in.Slug == "" {
 		in.Slug = domain.SuggestSlug(in.Texts[def].Name)
+		vm.Slug = in.Slug // shown if it is refused, so the editor sees which address
 	}
 	return in, fe
 }

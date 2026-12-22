@@ -502,3 +502,13 @@ func TestTitles_StalePublishShowsCurrentState(t *testing.T) {
 		t.Fatalf("stale publish page must show the state after the lock: %d", rec.Code)
 	}
 }
+
+// A suggested slug that is taken is shown in the field, so the editor sees which address clashes.
+func TestTitles_TakenSuggestedSlugIsShown(t *testing.T) {
+	e := setup(t)
+	e.create(t, "wesele", "Wesele")
+	rec := e.post(t, "/admin/titles", titleForm("", "Wesele", "2023", ""))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `name="slug" type="text" value="wesele"`) {
+		t.Fatalf("taken suggestion: %d", rec.Code)
+	}
+}
