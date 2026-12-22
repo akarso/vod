@@ -6,6 +6,7 @@ nav:
   main: Admin menu
   logout: Sign out
   dashboard: Dashboard
+  titles: Titles
 login:
   title: Admin sign-in
   lead: Enter the administrator's e-mail address and we will send a one-time link.
@@ -19,3 +20,72 @@ login:
 dashboard:
   title: Dashboard
   empty: The panel is empty. Sections will appear as features are added.
+titles:
+  title: Titles
+  new: New title
+  new_title: New title
+  edit_title: Edit title
+  back: All titles
+  reload: Reload the page
+  empty: No titles yet. Add the first one.
+  col_name: Name
+  col_slug: Address
+  col_year: Year
+  col_status: Status
+  col_updated: Changed
+  status:
+    draft: Draft
+    published: Published
+  errors_title: "Fix the marked fields:"
+  slug: Page address (slug)
+  slug_hint_new: Lowercase letters, digits and hyphens. Leave empty to make it from the name.
+  slug_hint: Lowercase letters, digits and hyphens.
+  slug_locked: The address cannot change after the first publication (links to the page must keep working).
+  year: Premiere year
+  duration: Duration (minutes)
+  optional: Optional.
+  name: Name
+  synopsis: Synopsis
+  lang:
+    pl: Polish
+    en: English
+  save: Save
+  publication: Publication
+  coming_soon_hint: Viewers see a published title without video as coming soon.
+  publish: Publish
+  unpublish: Move back to draft
+  confirm_publish: Publish this title? It will be visible on the site.
+  confirm_unpublish: Move this title back to draft? It will disappear from the site.
+  view_public: View on the site
+  images: Images
+  images_empty: No images.
+  images_hint: "JPEG, PNG or WebP up to 10 MB. Landscape works best, about 1920×1080; a JPEG of about 400 KB loads fast. The first image is the main one."
+  image_first_badge: First
+  make_first: Make first
+  delete_image: Delete
+  confirm_delete_image: Delete this image?
+  upload_label: Image file
+  upload: Add image
+  images_disabled: Images need a configured media directory (VOD_MEDIA_DIR).
+  ok:
+    saved: Changes saved.
+    created: Title created (draft).
+    published: The title is published.
+    unpublished: The title is back to draft.
+    image_added: Image added.
+    image_first: First image changed.
+    image_deleted: Image deleted.
+err:
+  required: This field is required.
+  too_long: The text is too long.
+  year_range: Enter a year from 1900 to two years ahead, or leave it empty.
+  duration_range: Enter minutes from 1 to 600, or leave it empty.
+  slug_format: Use lowercase letters without diacritics, digits and single hyphens.
+  slug_taken: Another title already has this address.
+  slug_locked: The address cannot change after the first publication.
+  name_for_synopsis: Enter a name or remove the synopsis in this language.
+  unknown_locale: This language is not supported.
+  version_conflict: Someone changed this title in the meantime. Reload and make your changes again.
+  image_type: This is not a JPEG, PNG or WebP image.
+  image_too_large: The file is larger than 10 MB.
+  image_missing: Choose an image file.

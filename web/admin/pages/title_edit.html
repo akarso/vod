@@ -1,0 +1,124 @@
+{{ define "content" }}
+<p><a href="/admin/titles">← {{ t "titles.back" }}</a></p>
+<h1>{{ if .New }}{{ t "titles.new_title" }}{{ else }}{{ t "titles.edit_title" }}{{ end }}</h1>
+{{ if .Flash }}<p class="flash" role="status">{{ .Flash }}</p>{{ end }}
+{{ if .Conflict }}
+<div class="error-box" role="alert">
+  <p>{{ t "err.version_conflict" }}</p>
+  <p><a href="/admin/titles/{{ .ID }}">{{ t "titles.reload" }}</a></p>
+</div>
+{{ end }}
+{{ if .Errors }}
+<div class="error-box" role="alert">
+  <p>{{ t "titles.errors_title" }}</p>
+  <ul>{{ range .Errors }}<li><a href="#{{ .ID }}">{{ .Message }}</a></li>{{ end }}</ul>
+</div>
+{{ end }}
+
+<form method="post" action="{{ if .New }}/admin/titles{{ else }}/admin/titles/{{ .ID }}{{ end }}" class="form">
+  <input type="hidden" name="version" value="{{ .Version }}">
+  <div class="field">
+    <label for="slug">{{ t "titles.slug" }}</label>
+    <input id="slug" name="slug" type="text" value="{{ .Slug }}" autocomplete="off" spellcheck="false"
+      aria-describedby="slug-hint{{ if .FieldErr.slug }} slug-error{{ end }}"{{ if .FieldErr.slug }} aria-invalid="true"{{ end }}{{ if .SlugLocked }} readonly{{ end }}>
+    <p class="hint" id="slug-hint">{{ if .SlugLocked }}{{ t "titles.slug_locked" }}{{ else if .New }}{{ t "titles.slug_hint_new" }}{{ else }}{{ t "titles.slug_hint" }}{{ end }}</p>
+    {{ with .FieldErr.slug }}<p class="error" id="slug-error">{{ . }}</p>{{ end }}
+  </div>
+  <div class="row">
+    <div class="field">
+      <label for="year">{{ t "titles.year" }}</label>
+      <input id="year" name="year" type="text" inputmode="numeric" value="{{ .Year }}" class="short"
+        aria-describedby="year-hint{{ if .FieldErr.year }} year-error{{ end }}"{{ if .FieldErr.year }} aria-invalid="true"{{ end }}>
+      <p class="hint" id="year-hint">{{ t "titles.optional" }}</p>
+      {{ with .FieldErr.year }}<p class="error" id="year-error">{{ . }}</p>{{ end }}
+    </div>
+    <div class="field">
+      <label for="duration">{{ t "titles.duration" }}</label>
+      <input id="duration" name="duration_min" type="text" inputmode="numeric" value="{{ .DurationMin }}" class="short"
+        aria-describedby="duration-hint{{ if .FieldErr.duration_min }} duration-error{{ end }}"{{ if .FieldErr.duration_min }} aria-invalid="true"{{ end }}>
+      <p class="hint" id="duration-hint">{{ t "titles.optional" }}</p>
+      {{ with .FieldErr.duration_min }}<p class="error" id="duration-error">{{ . }}</p>{{ end }}
+    </div>
+  </div>
+  {{ range .Locales }}
+  <fieldset>
+    <legend>{{ .Label }}</legend>
+    <div class="field">
+      <label for="name-{{ .Code }}">{{ t "titles.name" }}</label>
+      <input id="name-{{ .Code }}" name="name.{{ .Code }}" type="text" value="{{ .Name }}"
+        {{- if .NameErr }} aria-describedby="name-{{ .Code }}-error" aria-invalid="true"{{ end }}>
+      {{ if .NameErr }}<p class="error" id="name-{{ .Code }}-error">{{ .NameErr }}</p>{{ end }}
+    </div>
+    <div class="field">
+      <label for="synopsis-{{ .Code }}">{{ t "titles.synopsis" }}</label>
+      <textarea id="synopsis-{{ .Code }}" name="synopsis.{{ .Code }}" rows="6"
+        {{- if .SynopsisErr }} aria-describedby="synopsis-{{ .Code }}-error" aria-invalid="true"{{ end }}>{{ .Synopsis }}</textarea>
+      {{ if .SynopsisErr }}<p class="error" id="synopsis-{{ .Code }}-error">{{ .SynopsisErr }}</p>{{ end }}
+    </div>
+  </fieldset>
+  {{ end }}
+  <button class="primary" type="submit">{{ t "titles.save" }}</button>
+</form>
+
+{{ if not .New }}
+<section class="panel" aria-labelledby="pub-h">
+  <h2 id="pub-h">{{ t "titles.publication" }}</h2>
+  <p>{{ if .Published }}<span class="badge live">{{ t "titles.status.published" }}</span>{{ else }}<span class="badge">{{ t "titles.status.draft" }}</span>{{ end }}</p>
+  <p class="hint">{{ t "titles.coming_soon_hint" }}</p>
+  {{ if .Published }}
+  {{ with .PublicURL }}<p><a href="{{ . }}">{{ t "titles.view_public" }}</a></p>{{ end }}
+  <form method="post" action="/admin/titles/{{ .ID }}/unpublish" x-data data-confirm="{{ t "titles.confirm_unpublish" }}" @submit="confirm($el.dataset.confirm) || $event.preventDefault()">
+    <input type="hidden" name="version" value="{{ .Version }}">
+    <button type="submit">{{ t "titles.unpublish" }}</button>
+  </form>
+  {{ else }}
+  <form method="post" action="/admin/titles/{{ .ID }}/publish" x-data data-confirm="{{ t "titles.confirm_publish" }}" @submit="confirm($el.dataset.confirm) || $event.preventDefault()">
+    <input type="hidden" name="version" value="{{ .Version }}">
+    <button class="primary" type="submit">{{ t "titles.publish" }}</button>
+  </form>
+  {{ end }}
+</section>
+
+<section class="panel" aria-labelledby="img-h">
+  <h2 id="img-h">{{ t "titles.images" }}</h2>
+  {{ if .ImagesEnabled }}
+  {{ with .ImageError }}<p class="error" id="image-error" role="alert">{{ . }}</p>{{ end }}
+  {{ if .Images }}
+  <ul class="images">
+    {{ range .Images }}
+    <li>
+      <img src="{{ .URL }}" alt="" width="240" height="135" loading="lazy">
+      {{ if .First }}<span class="badge live">{{ t "titles.image_first_badge" }}</span>{{ else }}
+      <form method="post" action="/admin/titles/{{ $.ID }}/images/first">
+        <input type="hidden" name="version" value="{{ $.Version }}">
+        <input type="hidden" name="path" value="{{ .Path }}">
+        <button type="submit">{{ t "titles.make_first" }}</button>
+      </form>
+      {{ end }}
+      <form method="post" action="/admin/titles/{{ $.ID }}/images/delete" x-data data-confirm="{{ t "titles.confirm_delete_image" }}" @submit="confirm($el.dataset.confirm) || $event.preventDefault()">
+        <input type="hidden" name="version" value="{{ $.Version }}">
+        <input type="hidden" name="path" value="{{ .Path }}">
+        <button type="submit">{{ t "titles.delete_image" }}</button>
+      </form>
+    </li>
+    {{ end }}
+  </ul>
+  {{ else }}
+  <p>{{ t "titles.images_empty" }}</p>
+  {{ end }}
+  <form method="post" action="/admin/titles/{{ .ID }}/images" enctype="multipart/form-data" class="form">
+    <input type="hidden" name="version" value="{{ .Version }}">
+    <div class="field">
+      <label for="image">{{ t "titles.upload_label" }}</label>
+      <input id="image" name="image" type="file" accept="image/jpeg,image/png,image/webp" required
+        aria-describedby="image-hint{{ if .ImageError }} image-error{{ end }}">
+      <p class="hint" id="image-hint">{{ t "titles.images_hint" }}</p>
+    </div>
+    <button type="submit">{{ t "titles.upload" }}</button>
+  </form>
+  {{ else }}
+  <p>{{ t "titles.images_disabled" }}</p>
+  {{ end }}
+</section>
+{{ end }}
+{{ end }}

@@ -92,6 +92,14 @@ func TestValidate_SynopsisWithoutName(t *testing.T) {
 	}
 }
 
+func TestValidate_DefaultSynopsisWithoutNameSaysRequired(t *testing.T) {
+	in := validInput()
+	in.Texts["pl"] = domain.Translation{Synopsis: "x"}
+	if fe := in.Validate("pl", locales, thisYear); fe["name.pl"] != "err.required" {
+		t.Fatalf("Validate = %v", fe)
+	}
+}
+
 func TestValidate_UnknownLocale(t *testing.T) {
 	in := validInput()
 	in.Texts["de"] = domain.Translation{Name: "Hochzeit"}

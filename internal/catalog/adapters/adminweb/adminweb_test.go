@@ -1,0 +1,395 @@
+package adminweb_test
+
+import (
+	"bytes"
+	"io"
+	"io/fs"
+	"log/slog"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/akarso/vod/internal/catalog/adapters/adminweb"
+	"github.com/akarso/vod/internal/catalog/adapters/files"
+	"github.com/akarso/vod/internal/catalog/adapters/postgres"
+	catalogweb "github.com/akarso/vod/internal/catalog/adapters/web"
+	"github.com/akarso/vod/internal/catalog/app"
+	identityweb "github.com/akarso/vod/internal/identity/adapters/web"
+	"github.com/akarso/vod/internal/platform/admin"
+	"github.com/akarso/vod/internal/platform/db/testdb"
+	"github.com/akarso/vod/internal/platform/eventbus"
+	"github.com/akarso/vod/internal/platform/i18n"
+	"github.com/akarso/vod/internal/platform/theme"
+	adminfs "github.com/akarso/vod/web/admin"
+	defaulttheme "github.com/akarso/vod/web/themes/default"
+	"github.com/akarso/vod/web/vendor"
+)
+
+type env struct {
+	h      http.Handler
+	media  string
+	engine *theme.Engine
+	rend   *admin.Renderer
+}
+
+func setup(t *testing.T) env { t.Helper(); return setupWith(t, true) }
+
+func setupWith(t *testing.T, withImages bool) env {
+	t.Helper()
+	pool := testdb.New(t)
+	media := t.TempDir()
+	bus, err := eventbus.New(pool, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := i18n.Load("pl", []fs.FS{defaulttheme.FS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := theme.NewEngine(defaulttheme.FS, bundle, theme.NewStatic(defaulttheme.FS, vendor.FS))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rend, err := admin.New(adminfs.FS, theme.NewStatic(adminfs.FS, vendor.FS), "pl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rend.AddNav("nav.titles", "/admin/titles")
+	var store app.ImageStore
+	if withImages {
+		s, err := files.NewImageStore(media)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store = s
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	get := func() (*theme.Engine, error) { return engine, nil }
+	ed := app.NewEditor(postgres.NewAdminRepo(pool, bus, time.Now), store, engine.DefaultLocale(), engine.Locales(), time.Now)
+	so := identityweb.New(identityweb.Deps{BaseURL: "https://vod.example.pl"}).SameOrigin
+	r := chi.NewRouter()
+	r.Route("/admin", func(r chi.Router) {
+		r.Use(func(next http.Handler) http.Handler { // stands in for identity's RequireAdmin
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				p := admin.Principal{ID: "11111111-1111-1111-1111-111111111111", Email: "admin@example.pl", Role: "admin"}
+				next.ServeHTTP(w, r.WithContext(admin.WithPrincipal(r.Context(), p)))
+			})
+		})
+		adminweb.Routes(adminweb.Deps{Editor: ed, Admin: rend, SameOrigin: so, Engine: get, SiteName: "VOD", Log: log})(r)
+	})
+	if err := catalogweb.Mount(r, catalogweb.Deps{Svc: app.NewService(postgres.NewRepo(pool)), Engine: get, SiteName: "VOD", MediaDir: media, Log: log,
+		NotFound: theme.NotFoundHandler(get, "VOD", log, false)}); err != nil {
+		t.Fatal(err)
+	}
+	return env{h: r, media: media, engine: engine, rend: rend}
+}
+
+func (e env) req(t *testing.T, req *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	if req.Method == http.MethodPost && req.Header.Get("Origin") == "" {
+		req.Header.Set("Origin", "https://vod.example.pl")
+	}
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func (e env) get(t *testing.T, path string) *httptest.ResponseRecorder {
+	return e.req(t, httptest.NewRequest("GET", path, nil))
+}
+
+func (e env) post(t *testing.T, path string, form url.Values) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return e.req(t, req)
+}
+
+func titleForm(slug, name, year, version string) url.Values {
+	return url.Values{"slug": {slug}, "name.pl": {name}, "synopsis.pl": {"Opis"}, "year": {year}, "duration_min": {"90"}, "version": {version}}
+}
+
+var idRe = regexp.MustCompile(`^/admin/titles/([0-9a-f-]{36})\?ok=created$`)
+
+// create makes a title and returns its id.
+func (e env) create(t *testing.T, slug, name string) string {
+	t.Helper()
+	rec := e.post(t, "/admin/titles", titleForm(slug, name, "2023", ""))
+	m := idRe.FindStringSubmatch(rec.Header().Get("Location"))
+	if rec.Code != http.StatusSeeOther || m == nil {
+		t.Fatalf("create: %d %q\n%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	return m[1]
+}
+
+func TestTitles_CreatePRG(t *testing.T) {
+	e := setup(t)
+	id := e.create(t, "wesele", "Wesele")
+	page := e.get(t, "/admin/titles/"+id+"?ok=created")
+	body := page.Body.String()
+	if page.Code != 200 || !strings.Contains(body, `value="Wesele"`) || !strings.Contains(body, `role="status"`) {
+		t.Fatalf("edit page: %d\n%s", page.Code, body)
+	}
+	if !strings.Contains(body, `aria-current="page"`) || !strings.Contains(body, `href="/admin/titles"`) {
+		t.Fatal("nav missing or not active")
+	}
+}
+
+func TestTitles_CreateSlugFromName(t *testing.T) {
+	e := setup(t)
+	id := e.create(t, "", "Ogród o zmierzchu")
+	if body := e.get(t, "/admin/titles/"+id).Body.String(); !strings.Contains(body, `value="ogrod-o-zmierzchu"`) {
+		t.Fatalf("slug not suggested from the name:\n%s", body)
+	}
+}
+
+func TestTitles_ListShowsDraftsAndPublished(t *testing.T) {
+	e := setup(t)
+	if body := e.get(t, "/admin/titles").Body.String(); !strings.Contains(body, "Brak tytułów") {
+		t.Fatalf("empty list:\n%s", body)
+	}
+	e.create(t, "szkic", "Szkic")
+	live := e.create(t, "wesele", "Wesele")
+	if rec := e.post(t, "/admin/titles/"+live+"/publish", url.Values{"version": {"1"}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("publish: %d", rec.Code)
+	}
+	body := e.get(t, "/admin/titles").Body.String()
+	for _, want := range []string{"Szkic", "Wesele", "Opublikowany", `href="/admin/titles/` + live + `"`, `href="/admin/titles/new"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("list misses %q", want)
+		}
+	}
+	if strings.Count(body, ">Szkic<") < 1 {
+		t.Errorf("draft status label missing:\n%s", body)
+	}
+}
+
+func TestTitles_CreateInvalidKeepsInput(t *testing.T) {
+	e := setup(t)
+	rec := e.post(t, "/admin/titles", titleForm("wesele", "", "1800", ""))
+	body := rec.Body.String()
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("code %d", rec.Code)
+	}
+	for _, want := range []string{
+		`value="1800"`, `value="wesele"`,
+		`id="year-error"`, `id="name-pl-error"`,
+		`href="#year"`, `href="#name-pl"`, `role="alert"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	for _, id := range []string{"year", "name-pl"} {
+		if !regexp.MustCompile(`id="` + id + `"[^>]*aria-describedby="[^"]*` + id + `-error"`).MatchString(body) {
+			t.Errorf("field %s not described by its error", id)
+		}
+	}
+}
+
+func TestTitles_StaleVersionIs409(t *testing.T) {
+	e := setup(t)
+	id := e.create(t, "wesele", "Wesele")
+	if rec := e.post(t, "/admin/titles/"+id, titleForm("wesele", "Pierwsza zmiana", "2023", "1")); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/titles/"+id+"?ok=saved" {
+		t.Fatalf("first save: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	rec := e.post(t, "/admin/titles/"+id, titleForm("wesele", "Druga zmiana", "2023", "1"))
+	body := rec.Body.String()
+	if rec.Code != http.StatusConflict || !strings.Contains(body, "Ktoś zmienił ten tytuł w międzyczasie") || !strings.Contains(body, `value="Druga zmiana"`) {
+		t.Fatalf("stale save: %d\n%s", rec.Code, body)
+	}
+	if rec := e.post(t, "/admin/titles/"+id+"/publish", url.Values{"version": {"1"}}); rec.Code != http.StatusConflict {
+		t.Fatalf("stale publish: %d", rec.Code)
+	}
+}
+
+func TestTitles_SlugReadonlyAfterPublish(t *testing.T) {
+	e := setup(t)
+	id := e.create(t, "wesele", "Wesele")
+	if !strings.Contains(e.get(t, "/admin/titles/"+id).Body.String(), `name="slug"`) {
+		t.Fatal("no slug field")
+	}
+	e.post(t, "/admin/titles/"+id+"/publish", url.Values{"version": {"1"}})
+	e.post(t, "/admin/titles/"+id+"/unpublish", url.Values{"version": {"2"}})
+	body := e.get(t, "/admin/titles/"+id).Body.String()
+	if !regexp.MustCompile(`<input[^>]*id="slug"[^>]*readonly`).MatchString(body) {
+		t.Fatalf("slug not readonly after first publication:\n%s", body)
+	}
+	rec := e.post(t, "/admin/titles/"+id, titleForm("inny", "Wesele", "2023", "3"))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `id="slug-error"`) {
+		t.Fatalf("slug change after publish: %d", rec.Code)
+	}
+}
+
+func TestTitles_PublishThenVisiblePublicly(t *testing.T) {
+	e := setup(t)
+	id := e.create(t, "wesele", "Wesele")
+	public, err := e.engine.Path("pl", "title", "wesele")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := e.get(t, public); rec.Code != http.StatusNotFound {
+		t.Fatalf("draft visible publicly: %d", rec.Code)
+	}
+	rec := e.post(t, "/admin/titles/"+id+"/publish", url.Values{"version": {"1"}})
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/titles/"+id+"?ok=published" {
+		t.Fatalf("publish: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := e.get(t, public); rec.Code != 200 {
+		t.Fatalf("published title: %d", rec.Code)
+	}
+	if body := e.get(t, "/admin/titles/"+id).Body.String(); !strings.Contains(body, `href="`+public+`"`) {
+		t.Fatal("no link to the public page")
+	}
+	rec = e.post(t, "/admin/titles/"+id+"/unpublish", url.Values{"version": {"2"}})
+	if rec.Header().Get("Location") != "/admin/titles/"+id+"?ok=unpublished" {
+		t.Fatalf("unpublish: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := e.get(t, public); rec.Code != http.StatusNotFound {
+		t.Fatalf("unpublished title still public: %d", rec.Code)
+	}
+}
+
+var pngHead = []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}
+
+func (e env) upload(t *testing.T, id, version, filename, contentType string, data []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("version", version)
+	h := make(map[string][]string)
+	h["Content-Disposition"] = []string{`form-data; name="image"; filename="` + filename + `"`}
+	h["Content-Type"] = []string{contentType}
+	part, err := mw.CreatePart(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write(data)
+	_ = mw.Close()
+	req := httptest.NewRequest("POST", "/admin/titles/"+id+"/images", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	return e.req(t, req)
+}
+
+func panelFiles(t *testing.T, media string) []string {
+	t.Helper()
+	var out []string
+	_ = filepath.WalkDir(filepath.Join(media, "titles"), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out
+}
+
+func TestUpload_OK(t *testing.T) {
+	e := setup(t)
+	id := e.create(t, "wesele", "Wesele")
+	rec := e.upload(t, id, "1", "plakat.png", "image/png", append(pngHead, make([]byte, 100)...))
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/titles/"+id+"?ok=image_added" {
+		t.Fatalf("upload: %d %s\n%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	fs := panelFiles(t, e.media)
+	if len(fs) != 1 || !strings.HasPrefix(fs[0], filepath.Join(e.media, "titles", "wesele")+"/") || !strings.HasSuffix(fs[0], ".png") {
+		t.Fatalf("files = %v", fs)
+	}
+	rel, _ := filepath.Rel(e.media, fs[0])
+	body := e.get(t, "/admin/titles/"+id).Body.String()
+	if !strings.Contains(body, `src="/media/`+rel+`"`) {
+		t.Fatalf("thumbnail missing for %s:\n%s", rel, body)
+	}
+	// second image, make it first, delete the first one
+	e.upload(t, id, "2", "b.png", "image/png", append(pngHead, 1))
+	all := panelFiles(t, e.media)
+	if len(all) != 2 {
+		t.Fatalf("files = %v", all)
+	}
+	var second string
+	for _, f := range all {
+		if f != fs[0] {
+			second, _ = filepath.Rel(e.media, f)
+		}
+	}
+	if rec := e.post(t, "/admin/titles/"+id+"/images/first", url.Values{"version": {"3"}, "path": {second}}); rec.Header().Get("Location") != "/admin/titles/"+id+"?ok=image_first" {
+		t.Fatalf("first: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := e.post(t, "/admin/titles/"+id+"/images/delete", url.Values{"version": {"4"}, "path": {rel}}); rec.Header().Get("Location") != "/admin/titles/"+id+"?ok=image_deleted" {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if left := panelFiles(t, e.media); len(left) != 1 {
+		t.Fatalf("after delete files = %v", left)
+	}
+}
+
+func TestUpload_TooLarge(t *testing.T) {
+	e := setup(t)
+	id := e.create(t, "wesele", "Wesele")
+	rec := e.upload(t, id, "1", "big.png", "image/png", append(pngHead, make([]byte, 11<<20)...))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `id="image-error"`) {
+		t.Fatalf("too large: %d\n%s", rec.Code, rec.Body.String())
+	}
+	if fs := panelFiles(t, e.media); len(fs) != 0 {
+		t.Fatalf("files = %v", fs)
+	}
+}
+
+func TestUpload_HTMLDisguisedAsJPEG(t *testing.T) {
+	e := setup(t)
+	id := e.create(t, "wesele", "Wesele")
+	rec := e.upload(t, id, "1", "x.jpg", "image/jpeg", []byte("<html><script>alert(1)</script></html>"))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `id="image-error"`) {
+		t.Fatalf("disguised html: %d", rec.Code)
+	}
+	if fs := panelFiles(t, e.media); len(fs) != 0 {
+		t.Fatalf("files = %v", fs)
+	}
+}
+
+func TestTitles_PostWithoutSameOrigin403(t *testing.T) {
+	e := setup(t)
+	req := httptest.NewRequest("POST", "/admin/titles", strings.NewReader(titleForm("wesele", "Wesele", "2023", "").Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "https://evil.example")
+	if rec := e.req(t, req); rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site create: %d", rec.Code)
+	}
+}
+
+func TestTitles_UnknownID404(t *testing.T) {
+	e := setup(t)
+	for _, p := range []string{"/admin/titles/00000000-0000-0000-0000-000000000001", "/admin/titles/nope"} {
+		if rec := e.get(t, p); rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s: %d", p, rec.Code)
+		}
+	}
+	if rec := e.post(t, "/admin/titles/00000000-0000-0000-0000-000000000001/publish", url.Values{"version": {"1"}}); rec.Code != http.StatusNotFound {
+		t.Errorf("publish unknown: %d", rec.Code)
+	}
+}
+
+func TestCheckFixtures_RenderAllPages(t *testing.T) {
+	e := setup(t)
+	if err := e.rend.Check(adminweb.CheckFixtures()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.rend.Check(nil); err == nil {
+		t.Fatal("title pages render with an empty view-model; fixtures prove nothing")
+	}
+}
+
+func TestImagesDisabledMessage(t *testing.T) {
+	e := setupWith(t, false)
+	id := e.create(t, "wesele", "Wesele")
+	body := e.get(t, "/admin/titles/"+id).Body.String()
+	if !strings.Contains(body, "VOD_MEDIA_DIR") || strings.Contains(body, `name="image"`) {
+		t.Fatalf("no media dir: page must explain and hide the upload form:\n%s", body)
+	}
+}

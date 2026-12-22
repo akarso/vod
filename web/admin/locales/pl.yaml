@@ -6,6 +6,7 @@ nav:
   main: Menu panelu
   logout: Wyloguj
   dashboard: Pulpit
+  titles: Tytuły
 login:
   title: Logowanie do panelu
   lead: Podaj adres e-mail administratora, a wyślemy jednorazowy link.
@@ -19,3 +20,72 @@ login:
 dashboard:
   title: Pulpit
   empty: Panel jest pusty. Kolejne sekcje pojawią się wraz z nowymi funkcjami.
+titles:
+  title: Tytuły
+  new: Nowy tytuł
+  new_title: Nowy tytuł
+  edit_title: Edycja tytułu
+  back: Wszystkie tytuły
+  reload: Odśwież stronę
+  empty: Brak tytułów. Dodaj pierwszy.
+  col_name: Nazwa
+  col_slug: Adres
+  col_year: Rok
+  col_status: Stan
+  col_updated: Zmieniono
+  status:
+    draft: Szkic
+    published: Opublikowany
+  errors_title: "Popraw zaznaczone pola:"
+  slug: Adres strony (slug)
+  slug_hint_new: Małe litery, cyfry i myślniki. Zostaw puste, aby utworzyć z nazwy.
+  slug_hint: Małe litery, cyfry i myślniki.
+  slug_locked: Adresu nie można zmienić po pierwszej publikacji (linki do strony muszą działać).
+  year: Rok premiery
+  duration: Czas trwania (minuty)
+  optional: Opcjonalne.
+  name: Nazwa
+  synopsis: Opis
+  lang:
+    pl: Polski
+    en: Angielski
+  save: Zapisz
+  publication: Publikacja
+  coming_soon_hint: Opublikowany tytuł bez wideo widzowie widzą jako zapowiedź.
+  publish: Opublikuj
+  unpublish: Wycofaj do szkicu
+  confirm_publish: Opublikować tytuł? Będzie widoczny na stronie.
+  confirm_unpublish: Wycofać tytuł do szkicu? Zniknie ze strony.
+  view_public: Zobacz na stronie
+  images: Zdjęcia
+  images_empty: Brak zdjęć.
+  images_hint: "JPEG, PNG lub WebP do 10 MB. Najlepiej poziome, około 1920×1080; JPEG do ok. 400 KB ładuje się szybko. Pierwsze zdjęcie jest główne."
+  image_first_badge: Pierwsze
+  make_first: Ustaw jako pierwsze
+  delete_image: Usuń
+  confirm_delete_image: Usunąć to zdjęcie?
+  upload_label: Plik zdjęcia
+  upload: Dodaj zdjęcie
+  images_disabled: Zdjęcia wymagają skonfigurowanego katalogu mediów (VOD_MEDIA_DIR).
+  ok:
+    saved: Zapisano zmiany.
+    created: Utworzono tytuł (szkic).
+    published: Tytuł jest opublikowany.
+    unpublished: Tytuł wycofano do szkicu.
+    image_added: Dodano zdjęcie.
+    image_first: Zmieniono pierwsze zdjęcie.
+    image_deleted: Usunięto zdjęcie.
+err:
+  required: To pole jest wymagane.
+  too_long: Tekst jest za długi.
+  year_range: Podaj rok od 1900 do dwóch lat w przód albo zostaw puste.
+  duration_range: Podaj liczbę minut od 1 do 600 albo zostaw puste.
+  slug_format: Użyj małych liter bez polskich znaków, cyfr i pojedynczych myślników.
+  slug_taken: Ten adres ma już inny tytuł.
+  slug_locked: Adresu nie można zmienić po pierwszej publikacji.
+  name_for_synopsis: Podaj nazwę albo usuń opis w tym języku.
+  unknown_locale: Ten język nie jest obsługiwany.
+  version_conflict: Ktoś zmienił ten tytuł w międzyczasie. Odśwież i wprowadź zmiany ponownie.
+  image_type: To nie jest zdjęcie JPEG, PNG ani WebP.
+  image_too_large: Plik jest większy niż 10 MB.
+  image_missing: Wybierz plik zdjęcia.

@@ -62,7 +62,7 @@ func (in TitleInput) Validate(defaultLocale string, locales []string, thisYear i
 			continue
 		case utf8.RuneCountInString(name) > MaxNameRunes:
 			fe["name."+loc] = "err.too_long"
-		case name == "" && strings.TrimSpace(tr.Synopsis) != "":
+		case name == "" && loc != defaultLocale && strings.TrimSpace(tr.Synopsis) != "":
 			fe["name."+loc] = "err.name_for_synopsis"
 		}
 		if utf8.RuneCountInString(tr.Synopsis) > MaxSynopsisRunes {

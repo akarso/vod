@@ -1,0 +1,475 @@
+// Package adminweb is the catalog's admin panel: title list, title form,
+// publication and images. Routes mount under /admin behind identity's RequireAdmin.
+package adminweb
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/akarso/vod/internal/catalog/app"
+	"github.com/akarso/vod/internal/catalog/domain"
+	"github.com/akarso/vod/internal/platform/admin"
+	"github.com/akarso/vod/internal/platform/theme"
+)
+
+// Deps are what the pages need from the composition root.
+type Deps struct {
+	Editor     *app.Editor
+	Admin      *admin.Renderer
+	SameOrigin func(http.Handler) http.Handler
+	Engine     func() (*theme.Engine, error) // public links and media URLs
+	SiteName   string
+	Log        *slog.Logger
+}
+
+// uploadSlack is room for the multipart envelope and the other fields of the upload form.
+const uploadSlack = 1 << 20
+
+type handlers struct{ Deps }
+
+// Routes registers the title pages (paths relative to /admin).
+func Routes(d Deps) func(r chi.Router) {
+	h := handlers{d}
+	return func(r chi.Router) {
+		r.Get("/titles", h.list)
+		r.Get("/titles/new", h.newForm)
+		r.Get("/titles/{id}", h.edit)
+		r.Group(func(r chi.Router) {
+			r.Use(d.SameOrigin)
+			r.Post("/titles", h.create)
+			r.Post("/titles/{id}", h.update)
+			r.Post("/titles/{id}/publish", h.setPublished(true))
+			r.Post("/titles/{id}/unpublish", h.setPublished(false))
+			r.Post("/titles/{id}/images", h.addImage)
+			r.Post("/titles/{id}/images/first", h.imageAction("image_first", (*app.Editor).MakeImageFirst))
+			r.Post("/titles/{id}/images/delete", h.imageAction("image_deleted", (*app.Editor).DeleteImage))
+		})
+	}
+}
+
+// ---- view-models ---------------------------------------------------------------------
+
+type listVM struct {
+	admin.Base
+	Flash  string
+	Titles []listRow
+}
+
+type listRow struct {
+	ID, Name, Slug, Updated string
+	Year                    int
+	Published               bool
+}
+
+type editVM struct {
+	admin.Base
+	New           bool
+	ID            string
+	Version       int
+	Flash         string
+	Conflict      bool
+	Errors        []fieldError // summary, in form order
+	Slug          string
+	SlugLocked    bool
+	Year          string
+	DurationMin   string
+	FieldErr      map[string]string // slug, year, duration_min → message
+	Locales       []localeVM
+	Published     bool
+	PublicURL     string
+	ImagesEnabled bool
+	ImageError    string
+	Images        []imageVM
+}
+
+type fieldError struct{ ID, Message string }
+
+type localeVM struct {
+	Code, Label, Name, Synopsis, NameErr, SynopsisErr string
+}
+
+type imageVM struct {
+	Path, URL string
+	First     bool
+}
+
+// ---- helpers --------------------------------------------------------------------------
+
+func (h handlers) base(r *http.Request, title string) admin.Base {
+	p, _ := admin.PrincipalFrom(r.Context())
+	return admin.Base{Title: title, SiteName: h.SiteName, Locale: h.Admin.Locale(), User: p.Email, Nav: h.Admin.Nav(r.URL.Path)}
+}
+
+func (h handlers) render(w http.ResponseWriter, r *http.Request, status int, page string, vm any) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	var buf strings.Builder
+	if err := h.Admin.Render(&buf, page, vm); err != nil {
+		h.fail(w, r, "render "+page, err)
+		return
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(buf.String()))
+}
+
+func (h handlers) fail(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	h.Log.ErrorContext(r.Context(), "catalog.admin."+msg, "err", err, "path", r.URL.Path)
+	http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+}
+
+func (h handlers) engine() *theme.Engine {
+	if h.Engine == nil {
+		return nil
+	}
+	e, err := h.Engine()
+	if err != nil {
+		return nil
+	}
+	return e
+}
+
+func (h handlers) locales() (string, []string) {
+	if e := h.engine(); e != nil {
+		return e.DefaultLocale(), e.Locales()
+	}
+	return h.Admin.Locale(), []string{h.Admin.Locale()}
+}
+
+func (h handlers) localeLabel(code string) string {
+	key := "titles.lang." + code
+	if l := h.Admin.T(key); l != key {
+		return l
+	}
+	return strings.ToUpper(code)
+}
+
+func redirectOK(w http.ResponseWriter, r *http.Request, id, ok string) {
+	http.Redirect(w, r, "/admin/titles/"+id+"?ok="+ok, http.StatusSeeOther)
+}
+
+var flashKeys = map[string]bool{"saved": true, "created": true, "published": true, "unpublished": true, "image_added": true, "image_first": true, "image_deleted": true}
+
+func (h handlers) flash(r *http.Request) string {
+	if k := r.URL.Query().Get("ok"); flashKeys[k] {
+		return h.Admin.T("titles.ok." + k)
+	}
+	return ""
+}
+
+func formVersion(r *http.Request) int {
+	v, _ := strconv.Atoi(r.PostFormValue("version"))
+	return v
+}
+
+// ---- list -----------------------------------------------------------------------------
+
+func (h handlers) list(w http.ResponseWriter, r *http.Request) {
+	ts, err := h.Editor.List(r.Context())
+	if err != nil {
+		h.fail(w, r, "list", err)
+		return
+	}
+	def, _ := h.locales()
+	vm := listVM{Base: h.base(r, h.Admin.T("titles.title")), Flash: h.flash(r)}
+	for _, t := range ts {
+		name := t.Texts[def].Name
+		if name == "" {
+			name = t.Slug
+		}
+		vm.Titles = append(vm.Titles, listRow{ID: t.ID, Name: name, Slug: t.Slug, Year: t.Year, Published: t.Published,
+			Updated: t.UpdatedAt.Local().Format("2006-01-02 15:04")})
+	}
+	h.render(w, r, http.StatusOK, "titles", vm)
+}
+
+// ---- form -----------------------------------------------------------------------------
+
+// formFrom fills the form from a stored title.
+func (h handlers) formFrom(r *http.Request, t domain.AdminTitle) editVM {
+	vm := h.emptyForm(r, h.Admin.T("titles.edit_title"))
+	vm.ID, vm.Version, vm.Slug, vm.SlugLocked, vm.Published = t.ID, t.Version, t.Slug, t.SlugLocked(), t.Published
+	vm.Year, vm.DurationMin = numberField(t.Year), numberField(t.DurationMin)
+	for i := range vm.Locales {
+		tr := t.Texts[vm.Locales[i].Code]
+		vm.Locales[i].Name, vm.Locales[i].Synopsis = tr.Name, tr.Synopsis
+	}
+	e := h.engine()
+	if t.Published && e != nil {
+		if u, err := e.Path(e.DefaultLocale(), "title", t.Slug); err == nil {
+			vm.PublicURL = u
+		}
+	}
+	for i, p := range t.Images {
+		u := "/media/" + p
+		if e != nil {
+			u = e.Media(p)
+		}
+		vm.Images = append(vm.Images, imageVM{Path: p, URL: u, First: i == 0})
+	}
+	return vm
+}
+
+func numberField(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return strconv.Itoa(n)
+}
+
+func (h handlers) emptyForm(r *http.Request, title string) editVM {
+	_, locs := h.locales()
+	vm := editVM{Base: h.base(r, title), ImagesEnabled: h.Editor.ImagesEnabled(), FieldErr: map[string]string{}, Flash: h.flash(r)}
+	for _, c := range locs {
+		vm.Locales = append(vm.Locales, localeVM{Code: c, Label: h.localeLabel(c)})
+	}
+	return vm
+}
+
+// parseForm reads the submitted fields into the input and back into vm (for re-display).
+func (h handlers) parseForm(r *http.Request, vm *editVM) (domain.TitleInput, domain.FieldErrors) {
+	fe := domain.FieldErrors{}
+	in := domain.TitleInput{Texts: map[string]domain.Translation{}}
+	vm.Slug = strings.TrimSpace(r.PostFormValue("slug"))
+	in.Slug = vm.Slug
+	vm.Year, vm.DurationMin = strings.TrimSpace(r.PostFormValue("year")), strings.TrimSpace(r.PostFormValue("duration_min"))
+	var err error
+	if in.Year, err = optionalInt(vm.Year); err != nil {
+		fe["year"] = "err.year_range"
+	}
+	if in.DurationMin, err = optionalInt(vm.DurationMin); err != nil {
+		fe["duration_min"] = "err.duration_range"
+	}
+	def, _ := h.locales()
+	for i := range vm.Locales {
+		l := &vm.Locales[i]
+		l.Name, l.Synopsis = r.PostFormValue("name."+l.Code), r.PostFormValue("synopsis."+l.Code)
+		in.Texts[l.Code] = domain.Translation{Name: l.Name, Synopsis: l.Synopsis}
+	}
+	if vm.New && in.Slug == "" {
+		in.Slug = domain.SuggestSlug(in.Texts[def].Name)
+	}
+	return in, fe
+}
+
+func optionalInt(s string) (int, error) {
+	if s == "" {
+		return 0, nil
+	}
+	return strconv.Atoi(s)
+}
+
+// showErrors puts field errors next to their fields and in the summary, in form order.
+func (h handlers) showErrors(vm *editVM, fe domain.FieldErrors) {
+	add := func(field, id string) string {
+		key, ok := fe[field]
+		if !ok {
+			return ""
+		}
+		msg := h.Admin.T(key)
+		vm.Errors = append(vm.Errors, fieldError{ID: id, Message: msg})
+		return msg
+	}
+	for _, f := range []struct{ field, id string }{{"slug", "slug"}, {"year", "year"}, {"duration_min", "duration"}} {
+		if m := add(f.field, f.id); m != "" {
+			vm.FieldErr[f.field] = m
+		}
+	}
+	for i := range vm.Locales {
+		l := &vm.Locales[i]
+		l.NameErr = add("name."+l.Code, "name-"+l.Code)
+		l.SynopsisErr = add("synopsis."+l.Code, "synopsis-"+l.Code)
+	}
+}
+
+func merge(a, b domain.FieldErrors) domain.FieldErrors {
+	for k, v := range b {
+		if _, ok := a[k]; !ok {
+			a[k] = v
+		}
+	}
+	return a
+}
+
+func (h handlers) newForm(w http.ResponseWriter, r *http.Request) {
+	vm := h.emptyForm(r, h.Admin.T("titles.new_title"))
+	vm.New = true
+	h.render(w, r, http.StatusOK, "title_edit", vm)
+}
+
+func (h handlers) create(w http.ResponseWriter, r *http.Request) {
+	vm := h.emptyForm(r, h.Admin.T("titles.new_title"))
+	vm.New, vm.Flash = true, ""
+	in, fe := h.parseForm(r, &vm)
+	if len(fe) > 0 {
+		h.showErrors(&vm, merge(fe, in.Validate(h.validateArgs())))
+		h.render(w, r, http.StatusUnprocessableEntity, "title_edit", vm)
+		return
+	}
+	id, verr, err := h.Editor.Create(r.Context(), in)
+	if err != nil {
+		h.fail(w, r, "create", err)
+		return
+	}
+	if verr != nil {
+		h.showErrors(&vm, verr)
+		h.render(w, r, http.StatusUnprocessableEntity, "title_edit", vm)
+		return
+	}
+	redirectOK(w, r, id, "created")
+}
+
+// validateArgs is (default locale, locales, this year) for TitleInput.Validate.
+func (h handlers) validateArgs() (string, []string, int) {
+	def, locs := h.locales()
+	return def, locs, time.Now().Year()
+}
+
+func (h handlers) load(w http.ResponseWriter, r *http.Request) (domain.AdminTitle, bool) {
+	t, err := h.Editor.Get(r.Context(), chi.URLParam(r, "id"))
+	if errors.Is(err, domain.ErrNotFound) {
+		http.NotFound(w, r)
+		return t, false
+	}
+	if err != nil {
+		h.fail(w, r, "get", err)
+		return t, false
+	}
+	return t, true
+}
+
+func (h handlers) edit(w http.ResponseWriter, r *http.Request) {
+	t, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	h.render(w, r, http.StatusOK, "title_edit", h.formFrom(r, t))
+}
+
+func (h handlers) update(w http.ResponseWriter, r *http.Request) {
+	t, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	vm := h.formFrom(r, t)
+	vm.Flash = ""
+	version := formVersion(r)
+	vm.Version = version
+	in, fe := h.parseForm(r, &vm)
+	if len(fe) > 0 {
+		h.showErrors(&vm, merge(fe, in.Validate(h.validateArgs())))
+		h.render(w, r, http.StatusUnprocessableEntity, "title_edit", vm)
+		return
+	}
+	verr, err := h.Editor.Update(r.Context(), t.ID, version, in)
+	switch {
+	case errors.Is(err, domain.ErrVersionConflict):
+		vm.Conflict = true
+		h.render(w, r, http.StatusConflict, "title_edit", vm)
+	case err != nil:
+		h.fail(w, r, "update", err)
+	case verr != nil:
+		h.showErrors(&vm, verr)
+		h.render(w, r, http.StatusUnprocessableEntity, "title_edit", vm)
+	default:
+		redirectOK(w, r, t.ID, "saved")
+	}
+}
+
+// actionResult answers a publication or image action: PRG on success, the page
+// with a message on a conflict or a refused image, 404 for an unknown title or image.
+func (h handlers) actionResult(w http.ResponseWriter, r *http.Request, t domain.AdminTitle, ok string, err error) {
+	switch {
+	case err == nil:
+		redirectOK(w, r, t.ID, ok)
+	case errors.Is(err, domain.ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(err, domain.ErrVersionConflict):
+		vm := h.formFrom(r, t)
+		vm.Flash, vm.Conflict = "", true
+		h.render(w, r, http.StatusConflict, "title_edit", vm)
+	default:
+		if key := imageErrorKey(err); key != "" {
+			vm := h.formFrom(r, t)
+			vm.Flash, vm.ImageError = "", h.Admin.T(key)
+			h.render(w, r, http.StatusUnprocessableEntity, "title_edit", vm)
+			return
+		}
+		h.fail(w, r, ok, err)
+	}
+}
+
+func imageErrorKey(err error) string {
+	switch {
+	case errors.Is(err, domain.ErrImageType):
+		return "err.image_type"
+	case errors.Is(err, app.ErrImageTooLarge):
+		return "err.image_too_large"
+	case errors.Is(err, app.ErrImagesDisabled):
+		return "titles.images_disabled"
+	case errors.Is(err, errNoFile):
+		return "err.image_missing"
+	}
+	return ""
+}
+
+var errNoFile = errors.New("no file in the upload")
+
+func (h handlers) setPublished(published bool) http.HandlerFunc {
+	ok := map[bool]string{true: "published", false: "unpublished"}[published]
+	return func(w http.ResponseWriter, r *http.Request) {
+		t, found := h.load(w, r)
+		if !found {
+			return
+		}
+		p, _ := admin.PrincipalFrom(r.Context())
+		var err error
+		if published {
+			err = h.Editor.Publish(r.Context(), t.ID, formVersion(r), p.ID)
+		} else {
+			err = h.Editor.Unpublish(r.Context(), t.ID, formVersion(r), p.ID)
+		}
+		h.actionResult(w, r, t, ok, err)
+	}
+}
+
+func (h handlers) addImage(w http.ResponseWriter, r *http.Request) {
+	t, found := h.load(w, r)
+	if !found {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, app.MaxImageBytes+uploadSlack)
+	err := r.ParseMultipartForm(uploadSlack)
+	var tooBig *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooBig):
+		h.actionResult(w, r, t, "image_added", app.ErrImageTooLarge)
+		return
+	case err != nil:
+		h.actionResult(w, r, t, "image_added", errNoFile)
+		return
+	}
+	defer func() { _ = r.MultipartForm.RemoveAll() }()
+	f, _, err := r.FormFile("image")
+	if err != nil {
+		h.actionResult(w, r, t, "image_added", errNoFile)
+		return
+	}
+	defer f.Close()
+	h.actionResult(w, r, t, "image_added", h.Editor.AddImage(r.Context(), t.ID, formVersion(r), f))
+}
+
+func (h handlers) imageAction(ok string, do func(*app.Editor, context.Context, string, int, string) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		t, found := h.load(w, r)
+		if !found {
+			return
+		}
+		h.actionResult(w, r, t, ok, do(h.Editor, r.Context(), t.ID, formVersion(r), r.PostFormValue("path")))
+	}
+}
