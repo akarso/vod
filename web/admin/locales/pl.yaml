@@ -52,7 +52,7 @@ titles:
   your_value: "Twoja wpisana wartość:"
   save: Zapisz
   publication: Publikacja
-  coming_soon_hint: Opublikowany tytuł bez wideo widzowie widzą jako zapowiedź.
+  publish_hint: Opublikowany tytuł jest widoczny na stronie, także zanim będzie miał nagranie.
   publish: Opublikuj
   unpublish: Wycofaj do szkicu
   confirm_publish: Opublikować tytuł? Będzie widoczny na stronie.

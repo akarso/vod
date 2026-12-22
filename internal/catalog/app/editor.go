@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,6 +65,14 @@ func NewEditor(repo AdminRepository, images ImageStore, defaultLocale string, lo
 
 func (e *Editor) ImagesEnabled() bool { return e.images != nil }
 
+// Locales are the default locale and the locales the form offers (the theme's).
+func (e *Editor) Locales() (string, []string) { return e.defaultLocale, slices.Clone(e.locales) }
+
+// Validate checks input with the editor's clock and locales (the same rule Create and Update apply).
+func (e *Editor) Validate(in domain.TitleInput) domain.FieldErrors {
+	return normalize(in).Validate(e.defaultLocale, e.locales, e.now().Year())
+}
+
 func (e *Editor) List(ctx context.Context) ([]domain.AdminTitle, error) { return e.repo.ListAll(ctx) }
 
 func (e *Editor) Get(ctx context.Context, id string) (domain.AdminTitle, error) {
@@ -113,6 +122,11 @@ func (e *Editor) Update(ctx context.Context, id string, version int, in domain.T
 	}
 	if fe != nil {
 		return fe, nil
+	}
+	for loc, tr := range cur.Texts { // languages the form does not offer (e.g. after a theme change) are kept
+		if !slices.Contains(e.locales, loc) {
+			in.Texts[loc] = tr
+		}
 	}
 	err = e.repo.Update(ctx, id, version, in)
 	switch {

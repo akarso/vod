@@ -69,7 +69,7 @@
 <section class="panel" aria-labelledby="pub-h">
   <h2 id="pub-h">{{ t "titles.publication" }}</h2>
   <p>{{ if .Published }}<span class="badge live">{{ t "titles.status.published" }}</span>{{ else }}<span class="badge">{{ t "titles.status.draft" }}</span>{{ end }}</p>
-  <p class="hint">{{ t "titles.coming_soon_hint" }}</p>
+  <p class="hint">{{ t "titles.publish_hint" }}</p>
   {{ if .Published }}
   {{ with .PublicURL }}<p><a href="{{ . }}">{{ t "titles.view_public" }}</a></p>{{ end }}
   <form method="post" action="/admin/titles/{{ .ID }}/unpublish" x-data data-confirm="{{ t "titles.confirm_unpublish" }}" @submit="confirm($el.dataset.confirm) || $event.preventDefault()">

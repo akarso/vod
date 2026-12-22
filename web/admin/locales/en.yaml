@@ -52,7 +52,7 @@ titles:
   your_value: "Your typed value:"
   save: Save
   publication: Publication
-  coming_soon_hint: Viewers see a published title without video as coming soon.
+  publish_hint: A published title is visible on the site, also before it has a recording.
   publish: Publish
   unpublish: Move back to draft
   confirm_publish: Publish this title? It will be visible on the site.

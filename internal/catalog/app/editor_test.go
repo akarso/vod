@@ -338,3 +338,29 @@ func TestEditor_ImagesDisabled(t *testing.T) {
 		t.Fatalf("delete without store err = %v", err)
 	}
 }
+
+// A translation in a language the theme no longer lists is kept on save, not wiped.
+func TestEditor_UpdateKeepsTranslationsOutsideThemeLocales(t *testing.T) {
+	ed, repo, _ := newEditor(t) // theme locales: pl, en
+	repo.put(domain.AdminTitle{ID: "a", Slug: "wesele", Version: 1, Texts: map[string]domain.Translation{
+		"pl": {Name: "Wesele"}, "de": {Name: "Die Hochzeit", Synopsis: "Drama."},
+	}})
+	if fe, err := ed.Update(context.Background(), "a", 1, input("wesele")); err != nil || fe != nil {
+		t.Fatalf("Update = %v, %v", fe, err)
+	}
+	if got := repo.titles["a"].Texts["de"]; got.Name != "Die Hochzeit" {
+		t.Fatalf("de translation lost: %+v", repo.titles["a"].Texts)
+	}
+}
+
+func TestEditor_ValidateUsesEditorClockAndLocales(t *testing.T) {
+	ed, _, _ := newEditor(t) // clock: 2026
+	in := input("wesele")
+	in.Year = 2029
+	if fe := ed.Validate(in); fe["year"] != "err.year_range" {
+		t.Fatalf("Validate = %v", fe)
+	}
+	if def, locs := ed.Locales(); def != "pl" || len(locs) != 2 {
+		t.Fatalf("Locales = %q %v", def, locs)
+	}
+}

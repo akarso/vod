@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -135,12 +134,7 @@ func (h handlers) engine() *theme.Engine {
 	return e
 }
 
-func (h handlers) locales() (string, []string) {
-	if e := h.engine(); e != nil {
-		return e.DefaultLocale(), e.Locales()
-	}
-	return h.Admin.Locale(), []string{h.Admin.Locale()}
-}
+func (h handlers) locales() (string, []string) { return h.Editor.Locales() }
 
 func (h handlers) localeLabel(code string) string {
 	key := "titles.lang." + code
@@ -308,7 +302,7 @@ func (h handlers) create(w http.ResponseWriter, r *http.Request) {
 	vm.New, vm.Flash = true, ""
 	in, fe := h.parseForm(r, &vm)
 	if len(fe) > 0 {
-		h.showErrors(&vm, merge(fe, in.Validate(h.validateArgs())))
+		h.showErrors(&vm, merge(fe, h.Editor.Validate(in)))
 		h.render(w, r, http.StatusUnprocessableEntity, "title_edit", vm)
 		return
 	}
@@ -323,12 +317,6 @@ func (h handlers) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	redirectOK(w, r, id, "created")
-}
-
-// validateArgs is (default locale, locales, this year) for TitleInput.Validate.
-func (h handlers) validateArgs() (string, []string, int) {
-	def, locs := h.locales()
-	return def, locs, time.Now().Year()
 }
 
 func (h handlers) load(w http.ResponseWriter, r *http.Request) (domain.AdminTitle, bool) {
@@ -363,7 +351,7 @@ func (h handlers) update(w http.ResponseWriter, r *http.Request) {
 	vm.Version = version
 	in, fe := h.parseForm(r, &vm)
 	if len(fe) > 0 {
-		h.showErrors(&vm, merge(fe, in.Validate(h.validateArgs())))
+		h.showErrors(&vm, merge(fe, h.Editor.Validate(in)))
 		h.render(w, r, http.StatusUnprocessableEntity, "title_edit", vm)
 		return
 	}
@@ -415,7 +403,12 @@ func (h handlers) actionResult(w http.ResponseWriter, r *http.Request, t domain.
 	case errors.Is(err, domain.ErrNotFound):
 		http.NotFound(w, r)
 	case errors.Is(err, domain.ErrVersionConflict):
-		vm := h.formFrom(r, t)
+		cur, gerr := h.Editor.Get(r.Context(), t.ID) // t was read before the row lock: show what won
+		if gerr != nil {
+			h.fail(w, r, "conflict reload", gerr)
+			return
+		}
+		vm := h.formFrom(r, cur)
 		vm.Flash, vm.Conflict = "", true
 		h.render(w, r, http.StatusConflict, "title_edit", vm)
 	default:

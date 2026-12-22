@@ -77,7 +77,9 @@ func setupWith(t *testing.T, withImages bool) env {
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	get := func() (*theme.Engine, error) { return engine, nil }
-	ed := app.NewEditor(postgres.NewAdminRepo(pool, bus, time.Now), store, engine.DefaultLocale(), engine.Locales(), time.Now)
+	// a clock years ahead: "this year" must come from the editor's clock, not time.Now
+	clock := func() time.Time { return time.Date(2040, 6, 1, 12, 0, 0, 0, time.UTC) }
+	ed := app.NewEditor(postgres.NewAdminRepo(pool, bus, time.Now), store, engine.DefaultLocale(), engine.Locales(), clock)
 	so := identityweb.New(identityweb.Deps{BaseURL: "https://vod.example.pl"}).SameOrigin
 	r := chi.NewRouter()
 	r.Route("/admin", func(r chi.Router) {
@@ -463,5 +465,40 @@ func TestUpload_NoFileChosen(t *testing.T) {
 	rec := e.post(t, "/admin/titles/"+id+"/images", url.Values{"version": {"1"}})
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Wybierz plik zdjęcia") {
 		t.Fatalf("no file: %d", rec.Code)
+	}
+}
+
+func TestTitles_YearBoundFromEditorClock(t *testing.T) {
+	e := setup(t)
+	if rec := e.post(t, "/admin/titles", titleForm("przyszly", "Przyszły", "2042", "")); rec.Code != http.StatusSeeOther {
+		t.Fatalf("year 2042 with the editor's clock in 2040: %d", rec.Code)
+	}
+	rec := e.post(t, "/admin/titles", titleForm("za-daleko", "Za daleko", "2043", ""))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `id="year-error"`) {
+		t.Fatalf("year 2043: %d", rec.Code)
+	}
+	// a non-number year goes through the same rule and the same message
+	if rec := e.post(t, "/admin/titles", titleForm("zle", "Źle", "abc", "")); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("year abc: %d", rec.Code)
+	}
+}
+
+// No video playback exists yet: the panel must not promise a "coming soon" state.
+func TestTitles_NoComingSoonPromise(t *testing.T) {
+	e := setup(t)
+	id := e.create(t, "wesele", "Wesele")
+	if body := e.get(t, "/admin/titles/"+id).Body.String(); strings.Contains(body, "zapowied") || strings.Contains(body, "wkrótce") {
+		t.Fatal("panel promises a coming-soon state the site does not show")
+	}
+}
+
+func TestTitles_StalePublishShowsCurrentState(t *testing.T) {
+	e := setup(t)
+	id := e.create(t, "wesele", "Wesele")
+	e.post(t, "/admin/titles/"+id+"/publish", url.Values{"version": {"1"}})
+	rec := e.post(t, "/admin/titles/"+id+"/publish", url.Values{"version": {"1"}})
+	body := rec.Body.String()
+	if rec.Code != http.StatusConflict || !strings.Contains(body, `action="/admin/titles/`+id+`/unpublish"`) || !strings.Contains(body, `name="version" value="2"`) {
+		t.Fatalf("stale publish page must show the state after the lock: %d", rec.Code)
 	}
 }
