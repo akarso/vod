@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,11 +108,12 @@ func (s *fakeStore) Beat(context.Context, string) error                  { retur
 
 // fakeTools writes small files for every output ffmpeg would write.
 type fakeTools struct {
-	probe    domain.Probe
-	probeErr error
-	run      func(ctx context.Context, args []string, progress func(int64, float64)) (string, error) // nil: write outputs
-	output   map[string]app.OutputInfo                                                               // by file name; default: fits the box
-	runs     int
+	probe     domain.Probe
+	probeErr  error
+	probeHang bool                                                                                    // Probe waits for ctx
+	run       func(ctx context.Context, args []string, progress func(int64, float64)) (string, error) // nil: write outputs
+	output    map[string]app.OutputInfo                                                               // by file name; default: fits the box
+	runs      int
 }
 
 func writeOutputs(args []string) {
@@ -122,7 +124,13 @@ func writeOutputs(args []string) {
 	}
 }
 
-func (t *fakeTools) Probe(context.Context, string) (domain.Probe, error) { return t.probe, t.probeErr }
+func (t *fakeTools) Probe(ctx context.Context, _ string) (domain.Probe, error) {
+	if t.probeHang {
+		<-ctx.Done()
+		return domain.Probe{}, ctx.Err()
+	}
+	return t.probe, t.probeErr
+}
 
 func (t *fakeTools) Run(ctx context.Context, args []string, progress func(int64, float64)) (string, error) {
 	t.runs++
@@ -400,6 +408,90 @@ func TestEncoder_StepSweepsAfterRequeue(t *testing.T) {
 	}
 	if _, err := os.Stat(dead); !os.IsNotExist(err) {
 		t.Fatal("dead attempt kept after requeue")
+	}
+}
+
+// ffmpeg that stops moving (a stuck read, a looping demuxer) must not hold
+// the queue: the lease would be renewed forever.
+func TestEncoder_StalledFFmpegFails(t *testing.T) {
+	r := newRig(t, wide, func(c *app.EncoderConfig) { c.Stall = 100 * time.Millisecond })
+	r.tools.run = func(ctx context.Context, _ []string, _ func(int64, float64)) (string, error) {
+		<-ctx.Done()
+		return "killed", ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r.step(t, ctx)
+	if c := r.store.last(); c.Op != "fail" || c.Code != domain.CodeStalled {
+		t.Fatalf("last call = %+v", c)
+	}
+	if domain.Permanent(domain.CodeStalled) {
+		t.Fatal("stalled must be retryable")
+	}
+	r.workEmpty(t)
+}
+
+func TestEncoder_StalledProbeFails(t *testing.T) {
+	r := newRig(t, wide, func(c *app.EncoderConfig) { c.Stall = 100 * time.Millisecond })
+	r.tools.probeHang = true
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r.step(t, ctx)
+	if c := r.store.last(); c.Op != "fail" || c.Code != domain.CodeStalled {
+		t.Fatalf("last call = %+v", c)
+	}
+}
+
+// Progress keeps a slow encode alive past the stall limit.
+func TestEncoder_SlowButMovingNotStalled(t *testing.T) {
+	r := newRig(t, wide, func(c *app.EncoderConfig) { c.Stall = 100 * time.Millisecond })
+	r.tools.run = func(ctx context.Context, args []string, progress func(int64, float64)) (string, error) {
+		if progress != nil { // the ladder: 300 ms, moving every 20 ms
+			for i := range int64(15) {
+				progress(i*1000, 1)
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		writeOutputs(args)
+		return "", nil
+	}
+	r.step(t, context.Background())
+	if c := r.store.last(); c.Op != "succeed" {
+		t.Fatalf("last call = %+v", c)
+	}
+}
+
+// A database blip at the final check is retried, not paid for with a
+// full re-encode.
+func TestEncoder_FinalCheckRetriesTransientError(t *testing.T) {
+	r := newRig(t, wide, func(c *app.EncoderConfig) { c.Renew, c.Lease = time.Hour, 10*time.Hour })
+	var n atomic.Int32
+	r.store.renew = func() (bool, error) {
+		if n.Add(1) <= 2 {
+			return false, errors.New("connection reset")
+		}
+		return false, nil
+	}
+	r.step(t, context.Background())
+	if got := r.store.ops(); len(got) != 1 || got[0] != "succeed" {
+		t.Fatalf("calls = %v, renews %d", got, n.Load())
+	}
+	if !r.encoded() {
+		t.Fatal("output not published")
+	}
+}
+
+// ... but only while the lease is surely still ours.
+func TestEncoder_FinalCheckGivesUpAtFence(t *testing.T) {
+	r := newRig(t, wide, func(c *app.EncoderConfig) { c.Lease = 200 * time.Millisecond })
+	r.store.renew = func() (bool, error) { return false, errors.New("connection refused") }
+	start := time.Now()
+	r.step(t, context.Background())
+	if d := time.Since(start); d >= 200*time.Millisecond {
+		t.Fatalf("gave up after %v, past the 200 ms lease", d)
+	}
+	if got := r.store.ops(); len(got) != 0 || r.encoded() {
+		t.Fatalf("calls = %v, encoded %v; want nothing", got, r.encoded())
 	}
 }
 

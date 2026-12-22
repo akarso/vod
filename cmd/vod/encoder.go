@@ -20,11 +20,13 @@ import (
 )
 
 // Encoder timings: see the S4 encoding design (lease 60 s, renewed every
-// 5 s; the queue is polled every 2 s).
+// 5 s; the queue is polled every 2 s). A job with no progress for 10 min
+// fails as stalled.
 const (
 	encoderPoll  = 2 * time.Second
 	encoderRenew = 5 * time.Second
 	encoderLease = 60 * time.Second
+	encoderStall = 10 * time.Minute
 )
 
 // runEncoder runs the encoding queue. It is a process of its own so a CPU
@@ -65,6 +67,7 @@ func runEncoder(e env) error {
 		Poll:         encoderPoll,
 		Renew:        encoderRenew,
 		Lease:        encoderLease,
+		Stall:        encoderStall,
 	}, log)
 	log.Info("encoder started", "ffmpeg", tools.Version(e.ctx), "preset", e.cfg.EncodePreset, "concurrency", e.cfg.EncoderConcurrency)
 	err = enc.Run(e.ctx)

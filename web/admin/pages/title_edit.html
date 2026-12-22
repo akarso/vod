@@ -91,7 +91,7 @@
   <p>{{ t "titles.recording_current" }}: <strong>{{ .Name }}</strong>, {{ .Size }}, {{ t "titles.recording_uploaded" }} {{ .UploadedAt }}.</p>
   {{ $active := or (eq .Status "queued") (eq .Status "running") }}
   <div class="rec-status" x-data="recording" data-status-url="/admin/titles/{{ $.ID }}/recording/status"
-    data-status="{{ .Status }}"{{ if $active }} data-active="true"{{ end }}>
+    data-status="{{ .Status }}"{{ if $active }} data-active="true"{{ end }}{{ if .EncoderDown }} data-encoder-down="true"{{ end }}>
     {{ if eq .Status "queued" }}
     <p aria-live="polite">{{ t "titles.recording_queued" }}</p>
     {{ else if eq .Status "running" }}

@@ -1,8 +1,10 @@
 package ffmpeg
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"image/jpeg"
 	"os"
 	"os/exec"
@@ -11,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -190,7 +193,7 @@ func jpegSize(t *testing.T, path string) (int, int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	c, err := jpeg.DecodeConfig(f)
 	if err != nil {
 		t.Fatal(err)
@@ -305,6 +308,64 @@ func TestTools_RunLowersPriority(t *testing.T) {
 	if n := <-nice; n != 19 {
 		t.Fatalf("ffmpeg nice = %d, want 19", n)
 	}
+}
+
+// An encoder killed outright (OOM, SIGKILL, a manual run's terminal
+// closed) takes its ffmpeg with it, so the disk work stops too.
+func TestTools_FFmpegDiesWithEncoder(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("parent-death signal is Linux only")
+	}
+	needFFmpeg(t)
+	helper := exec.Command(os.Args[0], "-test.run=^TestFFmpegHelper$")
+	helper.Env = append(os.Environ(), "VOD_FFMPEG_HELPER=1")
+	out, err := helper.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	sc := bufio.NewScanner(out)
+	for sc.Scan() {
+		if v, ok := strings.CutPrefix(sc.Text(), "ffmpeg pid "); ok {
+			pid, _ = strconv.Atoi(v)
+			break
+		}
+	}
+	if pid == 0 {
+		_ = helper.Process.Kill()
+		t.Fatal("helper did not start ffmpeg")
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	_ = helper.Process.Kill()
+	_ = helper.Wait()
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if !alive(pid) {
+			return
+		}
+	}
+	t.Fatalf("ffmpeg %d still running after its encoder was killed", pid)
+}
+
+// alive: the process exists and is not a zombie.
+func alive(pid int) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	return string(b[strings.LastIndexByte(string(b), ')')+2]) != "Z"
+}
+
+// TestFFmpegHelper is the encoder TestTools_FFmpegDiesWithEncoder kills.
+func TestFFmpegHelper(t *testing.T) {
+	if os.Getenv("VOD_FFMPEG_HELPER") != "1" {
+		t.Skip("helper process only")
+	}
+	tl := needFFmpeg(t)
+	tl.started = func(pid int) { fmt.Printf("ffmpeg pid %d\n", pid) }
+	_, _ = tl.Run(context.Background(), []string{"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=rate=25", "-f", "null", "-"}, nil)
 }
 
 func TestNew_MissingBinary(t *testing.T) {

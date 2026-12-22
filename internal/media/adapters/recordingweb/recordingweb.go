@@ -92,7 +92,7 @@ func Describe(rs app.RecordingStatus) View {
 	case domain.JobQueued:
 		return View{Status: "queued", CanCancel: !j.CancelRequested, EncoderDown: rs.EncoderDown}
 	case domain.JobRunning:
-		return View{Status: "running", Pct: int(j.Progress*100 + 1e-4), ETA: eta(j.ETASeconds), CanCancel: !j.CancelRequested}
+		return View{Status: "running", Pct: int(j.Progress*100 + 1e-4), ETA: eta(j.ETASeconds), CanCancel: !j.CancelRequested, EncoderDown: rs.EncoderDown}
 	case domain.JobCancelled:
 		return View{Status: "cancelled", Final: true, CanRetry: true}
 	case domain.JobFailed:
@@ -130,7 +130,7 @@ func (w *Web) status(rw http.ResponseWriter, r *http.Request) {
 	v := Describe(rs)
 	rw.Header().Set("Content-Type", "application/json")
 	rw.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(rw).Encode(map[string]any{"status": v.Status, "pct": v.Pct, "eta": v.ETA, "final": v.Final})
+	_ = json.NewEncoder(rw).Encode(map[string]any{"status": v.Status, "pct": v.Pct, "eta": v.ETA, "final": v.Final, "encoderDown": v.EncoderDown})
 }
 
 // act runs a button's action and goes back to the title page. A state

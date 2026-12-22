@@ -97,6 +97,7 @@ titles:
     interrupted: Przetwarzanie przerwane 3 razy; sprawdź logi encodera.
     ffmpeg: FFmpeg zakończył się błędem.
     output_check: Wynik przetwarzania jest niekompletny.
+    stalled: Przetwarzanie stanęło na 10 minut bez postępu; spróbuj ponownie albo sprawdź plik i logi encodera.
   recording_none: Ten tytuł nie ma jeszcze nagrania.
   recording_label: Plik nagrania
   recording_hint: "MP4, MOV, MKV, MXF, M4V, WebM lub AVI. Plik idzie kawałkami: można wstrzymać, a po zerwaniu połączenia albo odświeżeniu strony wybrać ten sam plik i wysyłanie ruszy od miejsca przerwania."

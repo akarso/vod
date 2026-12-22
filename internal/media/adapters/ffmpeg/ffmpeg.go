@@ -105,7 +105,8 @@ func (t *Tools) Run(ctx context.Context, args []string, progress func(outMS int6
 	if err != nil {
 		return "", err
 	}
-	if err := startLowPriority(cmd); err != nil {
+	exited := make(chan struct{})
+	if err := startLowPriority(cmd, exited); err != nil {
 		return "", err
 	}
 	if t.started != nil {
@@ -113,6 +114,7 @@ func (t *Tools) Run(ctx context.Context, args []string, progress func(outMS int6
 	}
 	readProgress(stdout, progress)
 	err = cmd.Wait()
+	close(exited)
 	if ctx.Err() != nil {
 		return stderr.String(), ctx.Err()
 	}
@@ -124,13 +126,21 @@ func (t *Tools) Run(ctx context.Context, args []string, progress func(outMS int6
 
 // startLowPriority starts cmd from an OS thread whose CPU and I/O priority
 // were lowered first, so ffmpeg and every thread it starts inherit them.
-// The thread is never unlocked: Go ends it with the goroutine.
-func startLowPriority(cmd *exec.Cmd) error {
+// ffmpeg gets SIGKILL when that thread ends (the parent-death signal is
+// tied to the thread, not the process), so the thread stays until exited
+// is closed after cmd.Wait; it is never unlocked: Go ends it with the
+// goroutine.
+func startLowPriority(cmd *exec.Cmd, exited <-chan struct{}) error {
 	done := make(chan error, 1)
 	go func() {
 		runtime.LockOSThread()
 		lowerPriority()
-		done <- cmd.Start()
+		dieWithParent(cmd)
+		err := cmd.Start()
+		done <- err
+		if err == nil {
+			<-exited
+		}
 	}()
 	return <-done
 }

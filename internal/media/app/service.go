@@ -280,6 +280,11 @@ func (s *Service) Status(ctx context.Context, titleID string) (RecordingStatus, 
 			return RecordingStatus{}, err
 		}
 	}
+	// Only encoders requeue an expired lease: with none running, a job
+	// stays "running" for good.
+	if rs.Job != nil && rs.Job.State == domain.JobRunning && !rs.Job.LeaseUntil.IsZero() {
+		rs.EncoderDown = s.now().Sub(rs.Job.LeaseUntil) > beatTooOld
+	}
 	if rs.Job != nil && rs.Job.State == domain.JobQueued && s.now().Sub(rs.Job.CreatedAt) > queuedTooLong {
 		seen, err := s.repo.EncoderSeen(ctx)
 		if err != nil {

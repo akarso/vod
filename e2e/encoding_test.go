@@ -63,6 +63,21 @@ func TestAdminRecordingStatusRefreshes(t *testing.T) {
 		t.Fatalf("percentage not updated: %v", err)
 	}
 
+	// the encoder dies: its lease runs out and nobody requeues the job;
+	// the open page warns by itself, and stops warning when it is back
+	exec(`UPDATE encoding_jobs SET lease_until = now() - interval '2 minutes' WHERE id = $1`, jobID)
+	if err := chromedp.Run(ctx,
+		chromedp.WaitVisible(`.rec-status p.error`), // the page reloads: wait for the element, not a poll
+		chromedp.Text(`.rec-status p.error`, &text, chromedp.ByQuery),
+	); err != nil || !strings.Contains(text, "Encoder nie odpowiada") {
+		t.Fatalf("no encoder-down warning on a running job: %q, %v", text, err)
+	}
+	axe(t, ctx, "admin recording encoder down")
+	exec(`UPDATE encoding_jobs SET lease_until = now() + interval '1 hour' WHERE id = $1`, jobID)
+	if err := chromedp.Run(ctx, chromedp.WaitNotPresent(`.rec-status p.error`)); err != nil {
+		t.Fatalf("warning kept after the encoder came back: %v", err)
+	}
+
 	exec(`UPDATE encoding_jobs SET state = 'succeeded', progress = 1, finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL WHERE id = $1`, jobID)
 	exec(`UPDATE assets SET state = 'encoded', duration_ms = 7293000, width = 1920, height = 800, has_audio = true WHERE id = $1`, assetID)
 	exec(`INSERT INTO asset_renditions (asset_id, name, width, height, bitrate_kbps) VALUES ($1, '1080', 1920, 800, 5000), ($1, '720', 1280, 534, 2800)`, assetID)

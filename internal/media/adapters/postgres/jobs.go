@@ -309,6 +309,9 @@ func jobToDomain(r gen.EncodingJob) domain.Job {
 	if r.FinishedAt.Valid {
 		j.FinishedAt = r.FinishedAt.Time
 	}
+	if r.LeaseUntil.Valid {
+		j.LeaseUntil = r.LeaseUntil.Time
+	}
 	return j
 }
 

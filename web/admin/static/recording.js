@@ -1,7 +1,8 @@
 // Processing status of the title's recording. While the recording waits or
 // is processed, the page asks the server every 5 s and updates the
-// percentage and the time left; when the state changes it reloads, so the
-// section shows the new state and its buttons. Loaded before Alpine.
+// percentage and the time left; when the state changes, or the encoder
+// stops or starts answering, it reloads, so the section shows the new
+// state, its buttons and the warning. Loaded before Alpine.
 document.addEventListener('alpine:init', () => {
   Alpine.data('recording', () => ({
     timer: null,
@@ -22,7 +23,8 @@ document.addEventListener('alpine:init', () => {
       } catch (e) {
         return; // offline or signed out: try again on the next tick
       }
-      if (s.final || s.status !== this.$root.dataset.status) {
+      const down = this.$root.dataset.encoderDown === 'true';
+      if (s.final || s.status !== this.$root.dataset.status || s.encoderDown !== down) {
         clearInterval(this.timer);
         location.reload();
         return;

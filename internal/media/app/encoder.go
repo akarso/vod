@@ -100,6 +100,7 @@ type EncoderConfig struct {
 	Poll         time.Duration
 	Renew        time.Duration
 	Lease        time.Duration
+	Stall        time.Duration // no progress this long fails the job; 0: 10 min
 }
 
 // sweepEvery is how often orphan attempt directories are removed.
@@ -112,7 +113,11 @@ const finalWrite = 10 * time.Second
 var (
 	errCancelRequested = errors.New("cancel requested")
 	errLost            = errors.New("lease lost")
+	errStalled         = errors.New("no progress")
 )
+
+// defaultStall is how long ffprobe or ffmpeg may go without progress.
+const defaultStall = 10 * time.Minute
 
 // Encoder takes queued jobs and encodes their originals.
 type Encoder struct {
@@ -130,6 +135,9 @@ func NewEncoder(js JobStore, t Tools, f WorkFiles, c EncoderConfig, log *slog.Lo
 	}
 	if c.Concurrency < 1 {
 		c.Concurrency = 1
+	}
+	if c.Stall <= 0 {
+		c.Stall = defaultStall
 	}
 	return &Encoder{js: js, t: t, f: f, c: c, log: log}
 }
@@ -240,17 +248,40 @@ func (e *Encoder) Step(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// progress is the latest ffmpeg position, shared with the renew loop.
+// progress is the latest ffmpeg position, shared with the renew loop,
+// with when it last moved and when the lease was last confirmed.
 type progress struct {
-	mu    sync.Mutex
-	frac  float64
-	etaS  int
-	total int64
+	mu        sync.Mutex
+	frac      float64
+	etaS      int
+	total     int64
+	outMS     int64
+	moved     time.Time
+	confirmed time.Time
 }
+
+func newProgress() *progress {
+	now := time.Now()
+	return &progress{moved: now, confirmed: now} // the claim confirms the lease
+}
+
+// touch marks a step forward that ffmpeg's position does not show.
+func (p *progress) touch() { p.mu.Lock(); p.moved = time.Now(); p.mu.Unlock() }
+
+func (p *progress) since() (moved, confirmed time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return time.Since(p.moved), time.Since(p.confirmed)
+}
+
+func (p *progress) confirm() { p.mu.Lock(); p.confirmed = time.Now(); p.mu.Unlock() }
 
 func (p *progress) set(outMS int64, speed float64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if outMS > p.outMS {
+		p.outMS, p.moved = outMS, time.Now()
+	}
 	if p.total <= 0 {
 		return
 	}
@@ -275,14 +306,14 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 	log := e.log.With("job_id", c.Job.ID, "asset_id", c.Asset.ID)
 	jobCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	var prog progress
+	prog := newProgress()
 	renewDone := make(chan struct{})
 	go func() {
 		defer close(renewDone)
-		e.renew(jobCtx, cancel, c, &prog, log)
+		e.renew(jobCtx, cancel, c, prog, log)
 	}()
 
-	res, workDir, err := e.encode(jobCtx, c, &prog)
+	res, workDir, err := e.encode(jobCtx, c, prog)
 	cause := context.Cause(jobCtx)
 	cancel(nil) // stop the renew loop before the final write
 	<-renewDone
@@ -305,6 +336,9 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 	case ctx.Err() != nil:
 		log.Info("encoder.released")
 		serr = e.js.Release(final, c.Job.ID, c.Token)
+	case errors.Is(cause, errStalled):
+		log.Warn("encoder.stalled")
+		serr = e.js.Fail(final, c.Job.ID, c.Token, domain.CodeStalled, fmt.Sprintf("no progress for %s", e.c.Stall))
 	case errors.Is(cause, errCancelRequested):
 		log.Info("encoder.cancelled")
 		serr = e.js.Cancel(final, c.Job.ID, c.Token)
@@ -316,8 +350,7 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 		serr = e.js.Fail(final, c.Job.ID, c.Token, domain.CodeFFmpeg, err.Error())
 	default:
 		// Publish is not fenced by the lease: confirm it is still ours.
-		frac, eta := prog.get()
-		stop, rerr := e.js.Renew(final, c.Job.ID, c.Token, frac, eta, e.c.Lease)
+		stop, rerr := e.confirmLease(ctx, c, prog, log)
 		if rerr != nil {
 			log.Warn("encoder.lease_unconfirmed", "error", rerr)
 			return
@@ -348,6 +381,33 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 	}
 }
 
+// confirmLease renews the lease once more before the output is published,
+// retrying a failing store until the fence: a blip costs seconds, not a
+// re-encode.
+func (e *Encoder) confirmLease(ctx context.Context, c *Claimed, prog *progress, log *slog.Logger) (bool, error) {
+	bg := context.WithoutCancel(ctx)
+	wait := e.c.Poll
+	for {
+		frac, eta := prog.get()
+		call, done := context.WithTimeout(bg, e.c.Renew)
+		stop, err := e.js.Renew(call, c.Job.ID, c.Token, frac, eta, e.c.Lease)
+		done()
+		if err == nil {
+			return stop, nil
+		}
+		if _, conf := prog.since(); errors.Is(err, ErrLeaseLost) || conf+wait >= e.fence() {
+			return false, err
+		}
+		log.Warn("encoder.confirm_failed", "error", err)
+		select {
+		case <-ctx.Done():
+			return false, err
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, e.c.Renew)
+	}
+}
+
 // fence is how long after the last confirmed renewal the encoder gives
 // the job up: early enough that it stops before another encoder may
 // claim the expired lease.
@@ -358,12 +418,15 @@ func (e *Encoder) fence() time.Duration {
 func (e *Encoder) renew(ctx context.Context, cancel context.CancelCauseFunc, c *Claimed, prog *progress, log *slog.Logger) {
 	t := time.NewTicker(e.c.Renew)
 	defer t.Stop()
-	confirmed := time.Now() // the claim itself
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		}
+		if moved, _ := prog.since(); moved >= e.c.Stall {
+			cancel(errStalled)
+			return
 		}
 		frac, eta := prog.get()
 		call, done := context.WithTimeout(ctx, e.c.Renew)
@@ -377,14 +440,14 @@ func (e *Encoder) renew(ctx context.Context, cancel context.CancelCauseFunc, c *
 			if ctx.Err() != nil {
 				return
 			}
-			if time.Since(confirmed) >= e.fence() {
+			if _, conf := prog.since(); conf >= e.fence() {
 				log.Error("encoder.renew_failed_giving_up", "error", err)
 				cancel(errLost)
 				return
 			}
 			log.Warn("encoder.renew_failed", "error", err) // the lease outlasts a few misses
 		default:
-			confirmed = time.Now()
+			prog.confirm()
 			if stop {
 				cancel(errCancelRequested)
 				return
@@ -411,6 +474,7 @@ func (e *Encoder) encode(ctx context.Context, c *Claimed, prog *progress) (Encod
 	if err != nil {
 		return EncodeResult{}, dir, err
 	}
+	prog.touch()
 	if err := p.Validate(); errors.As(err, &rej) {
 		return EncodeResult{}, dir, &failure{rej.Code, rej.Detail}
 	}
@@ -433,6 +497,7 @@ func (e *Encoder) encode(ctx context.Context, c *Claimed, prog *progress) (Encod
 		}
 		return EncodeResult{}, dir, &failure{domain.CodeFFmpeg, tail}
 	}
+	prog.touch()
 	if tail, err := e.t.Run(ctx, domain.ThumbArgs(src, filepath.Join(dir, domain.ThumbFile), p), nil); err != nil {
 		if ctx.Err() != nil {
 			return EncodeResult{}, dir, ctx.Err()

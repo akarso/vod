@@ -412,6 +412,20 @@ func TestRepo_RetryRefusedWhenEncoded(t *testing.T) {
 	}
 }
 
+// The panel tells a dead encoder by the running job's lease.
+func TestRepo_LatestJobCarriesLease(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	if _, err := js.Claim(ctx, "enc", lease); err != nil {
+		t.Fatal(err)
+	}
+	j, err := r.LatestJob(ctx, a.ID)
+	if err != nil || j == nil || j.LeaseUntil.Before(time.Now().Add(lease/2)) || j.LeaseUntil.After(time.Now().Add(2*lease)) {
+		t.Fatalf("LatestJob = %+v, %v; want lease about %v ahead", j, err, lease)
+	}
+}
+
 func TestRepo_RequestCancelQueuedAndRunning(t *testing.T) {
 	r, js, pool := newJobs(t)
 	ctx := context.Background()

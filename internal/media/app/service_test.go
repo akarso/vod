@@ -320,15 +320,20 @@ func TestService_StatusEncoderDown(t *testing.T) {
 		created, seen time.Time
 		state         domain.JobState
 		down          bool
+		leaseUntil    time.Time
 	}{
-		"queued 3 min, seen 1 min ago": {t0.Add(-3 * time.Minute), t0.Add(-time.Minute), domain.JobQueued, true},
-		"queued 3 min, seen 10 s ago":  {t0.Add(-3 * time.Minute), t0.Add(-10 * time.Second), domain.JobQueued, false},
-		"queued 1 min, never seen":     {t0.Add(-time.Minute), time.Time{}, domain.JobQueued, false},
-		"queued 3 min, never seen":     {t0.Add(-3 * time.Minute), time.Time{}, domain.JobQueued, true},
-		"running, seen 1 min ago":      {t0.Add(-3 * time.Minute), t0.Add(-time.Minute), domain.JobRunning, false},
+		// a running job whose encoder died: nobody requeues it until an encoder runs
+		"running, lease ended 1 min ago": {t0.Add(-3 * time.Minute), t0.Add(-time.Minute), domain.JobRunning, true, t0.Add(-time.Minute)},
+		"running, lease ended 10 s ago":  {t0.Add(-3 * time.Minute), t0.Add(-time.Minute), domain.JobRunning, false, t0.Add(-10 * time.Second)},
+		"running, lease ends in 50 s":    {t0.Add(-3 * time.Minute), t0, domain.JobRunning, false, t0.Add(50 * time.Second)},
+		"queued 3 min, seen 1 min ago":   {t0.Add(-3 * time.Minute), t0.Add(-time.Minute), domain.JobQueued, true, time.Time{}},
+		"queued 3 min, seen 10 s ago":    {t0.Add(-3 * time.Minute), t0.Add(-10 * time.Second), domain.JobQueued, false, time.Time{}},
+		"queued 1 min, never seen":       {t0.Add(-time.Minute), time.Time{}, domain.JobQueued, false, time.Time{}},
+		"queued 3 min, never seen":       {t0.Add(-3 * time.Minute), time.Time{}, domain.JobQueued, true, time.Time{}},
+		"running, seen 1 min ago":        {t0.Add(-3 * time.Minute), t0.Add(-time.Minute), domain.JobRunning, false, time.Time{}},
 	} {
 		repo := &fakeRepo{assets: []domain.Asset{a}, seen: c.seen,
-			jobs: map[string]*domain.Job{"a1": {ID: "j1", AssetID: "a1", State: c.state, CreatedAt: c.created}}}
+			jobs: map[string]*domain.Job{"a1": {ID: "j1", AssetID: "a1", State: c.state, CreatedAt: c.created, LeaseUntil: c.leaseUntil}}}
 		rs, err := newService(repo, newStorage()).Status(context.Background(), "t1")
 		if err != nil || rs.Asset == nil || rs.Job == nil || rs.EncoderDown != c.down {
 			t.Errorf("%s: Status = %+v, %v; want down %v", name, rs, err, c.down)

@@ -95,7 +95,21 @@ func TestStatus_JSON(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["status"] != "running" || got["pct"] != float64(42) || got["eta"] != "1 h 10 min" || got["final"] != false {
+	if got["status"] != "running" || got["pct"] != float64(42) || got["eta"] != "1 h 10 min" || got["final"] != false || got["encoderDown"] != false {
+		t.Fatalf("json = %v", got)
+	}
+}
+
+// A page left open learns that the encoder stopped answering.
+func TestStatus_JSONEncoderDown(t *testing.T) {
+	rs := running(0.42, 4200)
+	rs.EncoderDown = true
+	h, _ := setup(t, &fakeSvc{rs: rs})
+	var got map[string]any
+	if err := json.Unmarshal(do(h, http.MethodGet, "/admin/titles/t1/recording/status").Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["encoderDown"] != true {
 		t.Fatalf("json = %v", got)
 	}
 }
@@ -112,6 +126,8 @@ func TestDescribe(t *testing.T) {
 			recordingweb.View{Status: "queued", CanCancel: true, EncoderDown: true}},
 		"running, cancel asked": {app.RecordingStatus{Asset: a, Job: &domain.Job{State: domain.JobRunning, Progress: 0.1, CancelRequested: true}},
 			recordingweb.View{Status: "running", Pct: 10}},
+		"running, encoder gone": {app.RecordingStatus{Asset: a, Job: &domain.Job{State: domain.JobRunning, Progress: 0.3}, EncoderDown: true},
+			recordingweb.View{Status: "running", Pct: 30, CanCancel: true, EncoderDown: true}},
 		"stored as real": {running(float64(float32(0.42)), 0), recordingweb.View{Status: "running", Pct: 42, CanCancel: true}},
 		"short eta":      {running(0.995, 30), recordingweb.View{Status: "running", Pct: 99, ETA: "1 min", CanCancel: true}},
 		"failed, retryable": {app.RecordingStatus{Asset: a, Job: &domain.Job{State: domain.JobFailed, ErrorCode: domain.CodeFFmpeg, ErrorDetail: "boom"}},

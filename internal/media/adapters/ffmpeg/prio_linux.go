@@ -2,8 +2,17 @@ package ffmpeg
 
 import (
 	"log/slog"
+	"os/exec"
 	"syscall"
 )
+
+// dieWithParent kills ffmpeg when the encoder dies without stopping it.
+func dieWithParent(cmd *exec.Cmd) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL
+}
 
 const (
 	ioprioWhoProcess = 1

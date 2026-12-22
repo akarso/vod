@@ -32,7 +32,8 @@ type Job struct {
 	ErrorCode       string  // one of the Code* constants when failed or cancelled
 	ErrorDetail     string  // technical detail: sizes, ffmpeg's stderr tail
 	CancelRequested bool
-	Interruptions   int // how often the lease ran out
+	Interruptions   int       // how often the lease ran out
+	LeaseUntil      time.Time // while running: when the encoder's lease ends
 	CreatedAt       time.Time
 	StartedAt       time.Time
 	FinishedAt      time.Time
@@ -62,6 +63,7 @@ const (
 	CodeInterrupted = "interrupted"
 	CodeFFmpeg      = "ffmpeg"
 	CodeOutputCheck = "output_check"
+	CodeStalled     = "stalled"
 	CodeCancelled   = "cancelled"
 )
 
