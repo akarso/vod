@@ -631,6 +631,18 @@ func TestTitles_RecordingStatuses(t *testing.T) {
 			v.Status, v.Duration, v.Qualities, v.ThumbURL = "encoded", "2:01:33", "1080p, 720p", "/admin/recordings/a/thumb.jpg"
 		}, []string{"Przetworzone: 2:01:33, jakości 1080p, 720p.", `src="/admin/recordings/a/thumb.jpg"`, `alt="Klatka z nagrania"`},
 			[]string{cancel, retry, `data-active="true"`}},
+		"ready": {func(v *adminweb.RecordingVM) {
+			v.Status, v.Duration, v.Qualities, v.ThumbURL = "ready", "2:01:33", "1080p, 720p", "/admin/recordings/a/thumb.jpg"
+		}, []string{"Gotowe do odtwarzania: 2:01:33, jakości 1080p, 720p.", `src="/admin/recordings/a/thumb.jpg"`},
+			[]string{cancel, retry, `data-active="true"`, "Widzowie oglądają"}},
+		"running, previous playing": {func(v *adminweb.RecordingVM) {
+			v.Status, v.Pct, v.CanCancel, v.PlayingSince = "running", 40, true, "20.12.2026"
+		},
+			[]string{"Widzowie oglądają poprzednie nagranie (wgrane 20.12.2026)."}, []string{`class="rec-thumb"`}},
+		"failed packaging": {func(v *adminweb.RecordingVM) { v.Status, v.ErrorCode, v.CanRetry = "failed", "packaging", true },
+			[]string{"Pakowanie strumienia nie powiodło się.", retry}, nil},
+		"failed stream check": {func(v *adminweb.RecordingVM) { v.Status, v.ErrorCode, v.CanRetry = "failed", "stream_check", true },
+			[]string{"Strumień jest niekompletny.", retry}, nil},
 		"failed retryable": {func(v *adminweb.RecordingVM) {
 			v.Status, v.ErrorCode, v.ErrorDetail, v.CanRetry = "failed", "ffmpeg", "Error while decoding", true
 		}, []string{"Błąd: FFmpeg zakończył się błędem.", "<details><summary>Szczegóły</summary><pre>Error while decoding</pre>", retry},

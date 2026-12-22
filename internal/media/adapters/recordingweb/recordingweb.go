@@ -57,7 +57,7 @@ func (w *Web) Routes(r chi.Router) {
 
 // View is the recording section's state, for the page and for polling.
 type View struct {
-	Status      string // none, uploaded, queued, running, encoded, failed, cancelled
+	Status      string // none, uploaded, queued, running, encoded, ready, failed, cancelled
 	Pct         int
 	ETA         string // "1 h 10 min", "5 min"; empty when unknown
 	Final       bool   // nothing will change without an action
@@ -70,21 +70,31 @@ type View struct {
 	ErrorCode   string
 	ErrorDetail string
 	ThumbURL    string
+	// PlayingSince is the upload date (02.01.2006) of the recording
+	// viewers watch, when that is not the current one; empty otherwise.
+	PlayingSince string
 }
 
 // Describe turns a recording status into its view.
 func Describe(rs app.RecordingStatus) View {
+	v := describe(rs)
+	if p := rs.Playing; p != nil && rs.Asset != nil && p.ID != rs.Asset.ID {
+		v.PlayingSince = p.CreatedAt.Local().Format("02.01.2006")
+	}
+	return v
+}
+
+func describe(rs app.RecordingStatus) View {
 	a, j := rs.Asset, rs.Job
 	switch {
 	case a == nil:
 		return View{Status: "none", Final: true}
-	case a.State == domain.StateEncoded:
-		names := make([]string, len(rs.Renditions))
-		for i, r := range rs.Renditions {
-			names[i] = r.Label()
-		}
-		return View{Status: "encoded", Final: true, Duration: clock(a.DurationMS), Qualities: strings.Join(names, ", "),
-			ThumbURL: "/admin/recordings/" + a.ID + "/thumb.jpg"}
+	case a.State == domain.StateReady:
+		return result("ready", rs)
+	case a.State == domain.StateEncoded && (j == nil || j.State == domain.JobSucceeded):
+		v := result("encoded", rs) // encoded by an old encoder, never packaged
+		v.CanRetry = true
+		return v
 	case j == nil:
 		return View{Status: "uploaded", Final: true, CanRetry: true}
 	}
@@ -101,6 +111,17 @@ func Describe(rs app.RecordingStatus) View {
 	}
 	// succeeded but the asset is not encoded: it was superseded meanwhile
 	return View{Status: "uploaded", Final: true, CanRetry: true}
+}
+
+// result is the view of a processed recording: its length, qualities
+// and thumbnail.
+func result(status string, rs app.RecordingStatus) View {
+	names := make([]string, len(rs.Renditions))
+	for i, r := range rs.Renditions {
+		names[i] = r.Label()
+	}
+	return View{Status: status, Final: true, Duration: clock(rs.Asset.DurationMS), Qualities: strings.Join(names, ", "),
+		ThumbURL: "/admin/recordings/" + rs.Asset.ID + "/thumb.jpg"}
 }
 
 // eta: "1 h 10 min" or "5 min"; the same in Polish and English.

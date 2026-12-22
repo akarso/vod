@@ -9,6 +9,17 @@ UPDATE assets SET state = 'superseded'
 WHERE title_id = $1 AND id <> $2 AND state NOT IN ('superseded', 'ready')
 RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio;
 
+-- name: LockTitle :exec
+-- Title-wide changes of assets (a new upload, a recording becoming ready)
+-- take the title row first, then assets, then jobs. The row exists before
+-- the title's first asset does. NO KEY UPDATE: inserts that only check
+-- the foreign key are not blocked.
+SELECT id FROM titles WHERE id = $1 FOR NO KEY UPDATE;
+
+-- name: PlayingAsset :many
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+FROM assets WHERE title_id = $1 AND state = 'ready';
+
 -- name: CurrentAsset :many
 SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
 FROM assets
@@ -17,7 +28,7 @@ ORDER BY created_at DESC, id DESC
 LIMIT 1;
 
 -- name: KnownKeys :many
-SELECT original_key FROM assets WHERE original_key = ANY($1::text[]);
+SELECT original_key FROM assets WHERE original_key = ANY($1::text[]) AND state <> 'superseded';
 
 -- name: TitleExists :one
 SELECT EXISTS (SELECT 1 FROM titles WHERE id = $1);
@@ -36,6 +47,14 @@ FROM assets WHERE id = $1 FOR UPDATE;
 -- name: MarkAssetEncoded :exec
 UPDATE assets SET state = 'encoded', duration_ms = $2, width = $3, height = $4, has_audio = $5
 WHERE id = $1;
+
+-- name: MarkAssetReady :exec
+UPDATE assets SET state = 'ready' WHERE id = $1;
+
+-- name: SupersedeOthersForReady :many
+UPDATE assets SET state = 'superseded'
+WHERE title_id = $1 AND id <> $2 AND state <> 'superseded'
+RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio;
 
 -- name: InsertRendition :exec
 INSERT INTO asset_renditions (asset_id, name, width, height, bitrate_kbps)

@@ -45,7 +45,10 @@ func newInteg(t *testing.T) *integ {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tools, err := ffmpeg.New("ffmpeg", "ffprobe")
+	if _, err := exec.LookPath("packager"); err != nil {
+		t.Skip("packager not in PATH")
+	}
+	tools, err := ffmpeg.New("ffmpeg", "ffprobe", "packager")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +96,7 @@ func TestEncoderIntegration_EncodesUploadedAsset(t *testing.T) {
 		t.Fatalf("Step = %v, %v", ok, err)
 	}
 	cur, err := it.repo.Current(ctx, a.TitleID)
-	if err != nil || cur.State != domain.StateEncoded || cur.Width != 640 || cur.Height != 360 || !cur.HasAudio || cur.DurationMS < 3900 {
+	if err != nil || cur.State != domain.StateReady || cur.Width != 640 || cur.Height != 360 || !cur.HasAudio || cur.DurationMS < 3900 {
 		t.Fatalf("asset = %+v, %v", cur, err)
 	}
 	rs, _ := it.repo.Renditions(ctx, a.ID)
@@ -104,9 +107,56 @@ func TestEncoderIntegration_EncodesUploadedAsset(t *testing.T) {
 	if j.State != domain.JobSucceeded || j.Progress != 1 {
 		t.Fatalf("job = %+v", j)
 	}
-	for _, f := range []string{"v360.mp4", "audio.mp4", "thumb.jpg"} {
+	for _, f := range []string{"v360.mp4", "audio.mp4", "thumb.jpg", "stream/master.m3u8", "stream/manifest.mpd", "stream/v360/init.mp4", "stream/audio/1.m4s"} {
 		if _, err := os.Stat(filepath.Join(it.dir, "encoded", a.ID, f)); err != nil {
 			t.Error(err)
+		}
+	}
+	var n int
+	if err := it.pool.QueryRow(ctx, `SELECT count(*) FROM domain_events WHERE type = $1 AND payload->>'asset_id' = $2`,
+		postgres.EventAssetReady, a.ID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("AssetReady events = %d, %v", n, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(it.dir, "work"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("work/ = %v, %v", entries, err)
+	}
+}
+
+// A second upload replaces the ready one once it is ready itself, and its
+// files go.
+func TestEncoderIntegration_SecondUploadReplacesReady(t *testing.T) {
+	it := newInteg(t)
+	src := func(p string) {
+		out, err := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+			"-f", "lavfi", "-i", "testsrc=size=640x360:rate=25", "-t", "2", "-c:v", "libx264", "-preset", "ultrafast", p).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	first := it.upload(t, src)
+	ctx := context.Background()
+	if ok, err := it.enc.Step(ctx); !ok || err != nil {
+		t.Fatalf("Step = %v, %v", ok, err)
+	}
+	second := domain.Asset{ID: uuid.NewString(), TitleID: first.TitleID, State: domain.StateUploaded, OriginalKey: "originals/" + uuid.NewString() + ".mp4",
+		OriginalName: "y.mp4", SizeBytes: 1, UploadID: uuid.NewString(), CreatedAt: time.Now()}
+	src(filepath.Join(it.dir, second.OriginalKey))
+	if _, old, err := it.repo.Insert(ctx, second); err != nil || len(old) != 0 {
+		t.Fatalf("Insert = %+v, %v", old, err)
+	}
+	if p, _ := it.repo.Playing(ctx, first.TitleID); p == nil || p.ID != first.ID {
+		t.Fatalf("Playing while the second encodes = %+v", p)
+	}
+	if ok, err := it.enc.Step(ctx); !ok || err != nil {
+		t.Fatalf("Step = %v, %v", ok, err)
+	}
+	if p, _ := it.repo.Playing(ctx, first.TitleID); p == nil || p.ID != second.ID {
+		t.Fatalf("Playing = %+v, want the second", p)
+	}
+	for _, p := range []string{filepath.Join("encoded", first.ID), first.OriginalKey} {
+		if _, err := os.Stat(filepath.Join(it.dir, p)); !os.IsNotExist(err) {
+			t.Errorf("%s of the replaced recording: %v", p, err)
 		}
 	}
 }

@@ -122,29 +122,6 @@ func TestRepo_InsertQueuesJob(t *testing.T) {
 	}
 }
 
-// Pins today's rule (S4 PR3): a new upload replaces an encoded recording
-// at once, and Finish deletes its encoding. PR4 keeps a ready recording
-// until the new one is ready: this test changes with it.
-func TestRepo_InsertSupersedesEncodedAsset(t *testing.T) {
-	r, _, pool := newJobs(t)
-	ctx := context.Background()
-	title := mustTitle(t, pool, "wesele")
-	first := asset(title, "up1", t0)
-	if _, _, err := r.Insert(ctx, first); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE assets SET state = 'encoded' WHERE id = $1`, first.ID); err != nil {
-		t.Fatal(err)
-	}
-	_, old, err := r.Insert(ctx, asset(title, "up2", t0.Add(time.Minute)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(old) != 1 || old[0].ID != first.ID || old[0].State != domain.StateSuperseded {
-		t.Fatalf("superseded = %+v, want the encoded asset", old)
-	}
-}
-
 func TestRepo_InsertCancelsActiveJobs(t *testing.T) {
 	r, js, pool := newJobs(t)
 	ctx := context.Background()
@@ -228,8 +205,11 @@ func TestJobs_RenewAfterLossReturnsLeaseLost(t *testing.T) {
 			t.Errorf("%s = %v, want ErrLeaseLost", name, err)
 		}
 	}
-	if _, err := js.Succeed(context.Background(), c.Job.ID, c.Token, app.EncodeResult{}); !errors.Is(err, app.ErrLeaseLost) {
-		t.Errorf("Succeed = %v, want ErrLeaseLost", err)
+	if _, err := js.MarkEncoded(context.Background(), c.Job.ID, c.Token, app.EncodeResult{}); !errors.Is(err, app.ErrLeaseLost) {
+		t.Errorf("MarkEncoded = %v, want ErrLeaseLost", err)
+	}
+	if _, err := js.Ready(context.Background(), c.Job.ID, c.Token); !errors.Is(err, app.ErrLeaseLost) {
+		t.Errorf("Ready = %v, want ErrLeaseLost", err)
 	}
 }
 
@@ -327,63 +307,6 @@ func TestJobs_RequeueExpiredConcurrentCountsOnce(t *testing.T) {
 	}
 }
 
-func TestJobs_SucceedMarksAssetEncoded(t *testing.T) {
-	r, js, pool := newJobs(t)
-	a := uploaded(t, r, pool, "wesele")
-	c := claim(t, js)
-	ctx := context.Background()
-	res := app.EncodeResult{
-		Probe: domain.Probe{DurationMS: 7_293_000, Width: 1920, Height: 800, HasAudio: true},
-		Renditions: []domain.Rendition{
-			{Name: "1080", Width: 1920, Height: 800, BitrateK: 5000},
-			{Name: "360", Width: 640, Height: 266, BitrateK: 600},
-		},
-	}
-	sup, err := js.Succeed(ctx, c.Job.ID, c.Token, res)
-	if err != nil || sup {
-		t.Fatalf("Succeed = %v, %v", sup, err)
-	}
-	cur, _ := r.Current(ctx, a.TitleID)
-	if cur.State != domain.StateEncoded || cur.DurationMS != 7_293_000 || cur.Width != 1920 || cur.Height != 800 || !cur.HasAudio {
-		t.Fatalf("asset = %+v", cur)
-	}
-	rs, err := r.Renditions(ctx, a.ID)
-	if err != nil || len(rs) != 2 || rs[0] != res.Renditions[0] || rs[1] != res.Renditions[1] {
-		t.Fatalf("Renditions = %+v, %v", rs, err)
-	}
-	got := jobsOf(t, pool, a.ID)
-	if got[0].State != "succeeded" || got[0].Progress != 1 || got[0].HasLease {
-		t.Fatalf("job = %+v", got)
-	}
-	if n := eventTypes(t, pool)[postgres.EventEncodingCompleted]; n != 1 {
-		t.Fatalf("EncodingCompleted = %d", n)
-	}
-}
-
-func TestJobs_SucceedOnSupersededAssetCancels(t *testing.T) {
-	r, js, pool := newJobs(t)
-	ctx := context.Background()
-	title := mustTitle(t, pool, "wesele")
-	first := asset(title, "up1", t0)
-	if _, _, err := r.Insert(ctx, first); err != nil {
-		t.Fatal(err)
-	}
-	c := claim(t, js)
-	if _, _, err := r.Insert(ctx, asset(title, "up2", t0.Add(time.Minute))); err != nil {
-		t.Fatal(err)
-	}
-	sup, err := js.Succeed(ctx, c.Job.ID, c.Token, app.EncodeResult{Probe: domain.Probe{DurationMS: 1000, Width: 640, Height: 360}})
-	if err != nil || !sup {
-		t.Fatalf("Succeed = %v, %v; want superseded", sup, err)
-	}
-	if got := jobsOf(t, pool, first.ID); got[0].State != "cancelled" || got[0].Code != domain.CodeCancelled {
-		t.Fatalf("job = %+v", got)
-	}
-	if n := eventTypes(t, pool)[postgres.EventEncodingCompleted]; n != 0 {
-		t.Fatalf("EncodingCompleted = %d", n)
-	}
-}
-
 func TestJobs_FailStoresCodeAndDetail(t *testing.T) {
 	r, js, pool := newJobs(t)
 	a := uploaded(t, r, pool, "wesele")
@@ -469,19 +392,6 @@ func TestRepo_RetryOnlyAfterFailedOrCancelled(t *testing.T) {
 	j, _ := r.LatestJob(ctx, a.ID)
 	if j.State != domain.JobQueued {
 		t.Fatalf("LatestJob = %+v", j)
-	}
-}
-
-func TestRepo_RetryRefusedWhenEncoded(t *testing.T) {
-	r, js, pool := newJobs(t)
-	a := uploaded(t, r, pool, "wesele")
-	ctx := context.Background()
-	c := claim(t, js)
-	if _, err := js.Succeed(ctx, c.Job.ID, c.Token, app.EncodeResult{Probe: domain.Probe{DurationMS: 1000, Width: 640, Height: 360}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Retry(ctx, a.ID, ""); !errors.Is(err, domain.ErrJobState) {
-		t.Fatalf("Retry on encoded asset = %v", err)
 	}
 }
 

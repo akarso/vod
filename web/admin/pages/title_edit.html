@@ -97,8 +97,8 @@
     {{ else if eq .Status "running" }}
     <p aria-live="polite">{{ t "titles.recording_running" }}: <span x-ref="pct">{{ .Pct }}</span>%<span x-ref="etaWrap"{{ if not .ETA }} hidden{{ end }}>, {{ t "titles.recording_eta" }} <span x-ref="eta">{{ .ETA }}</span></span>.</p>
     <progress max="100" value="{{ .Pct }}" x-ref="bar" aria-label="{{ t "titles.recording_job_progress" }}"></progress>
-    {{ else if eq .Status "encoded" }}
-    <p>{{ t "titles.recording_encoded" }}: {{ .Duration }}, {{ t "titles.recording_qualities" }} {{ .Qualities }}.</p>
+    {{ else if or (eq .Status "ready") (eq .Status "encoded") }}
+    <p>{{ if eq .Status "ready" }}{{ t "titles.recording_ready" }}{{ else }}{{ t "titles.recording_encoded" }}{{ end }}: {{ .Duration }}, {{ t "titles.recording_qualities" }} {{ .Qualities }}.</p>
     <img class="rec-thumb" src="{{ .ThumbURL }}" alt="{{ t "titles.recording_thumb_alt" }}" width="320" loading="lazy">
     {{ else if eq .Status "failed" }}
     <p class="error">{{ t "titles.recording_failed" }}: {{ t (printf "titles.recording_error.%s" .ErrorCode) }}{{ if .UploadOther }} {{ t "titles.recording_upload_other" }}{{ end }}</p>
@@ -108,6 +108,7 @@
     {{ else if eq .Status "uploaded" }}
     <p>{{ t "titles.recording_not_processed" }}</p>
     {{ end }}
+    {{ if .PlayingSince }}<p>{{ printf (t "titles.recording_playing_previous") .PlayingSince }}</p>{{ end }}
     {{ if .EncoderDown }}<p class="error">{{ t "titles.recording_encoder_down" }}</p>{{ end }}
     {{ if .CanCancel }}
     <form method="post" action="/admin/titles/{{ $.ID }}/recording/cancel"><button type="submit">{{ t "titles.recording_cancel_job" }}</button></form>

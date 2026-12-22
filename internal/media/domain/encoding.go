@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -76,6 +77,8 @@ const (
 	CodeFFmpeg      = "ffmpeg"
 	CodeOutputCheck = "output_check"
 	CodeStalled     = "stalled"
+	CodePackaging   = "packaging"
+	CodeStreamCheck = "stream_check"
 	CodeCancelled   = "cancelled"
 )
 
@@ -430,4 +433,36 @@ func AudioLang(locale string) string {
 		return "eng"
 	}
 	return "pol"
+}
+
+// StreamDir is the packaged stream's directory next to the rungs.
+const StreamDir = "stream"
+
+// PackageInput is one packaging run: the rungs and audio.mp4 in InDir
+// become CMAF segments and HLS + DASH manifests in OutDir.
+type PackageInput struct {
+	InDir, OutDir string
+	Lang          string // ISO 639-2, e.g. "pol"
+	Rungs         []Rendition
+	HasAudio      bool
+}
+
+// PackageArgs are Shaka Packager's arguments (without the program name):
+// 6 s segments, one set for HLS and DASH (S0 spike).
+func PackageArgs(in PackageInput) []string {
+	stream := func(file, kind, name string) string {
+		return fmt.Sprintf("in=%s,stream=%s,init_segment=%s,segment_template=%s,playlist_name=%s/index.m3u8",
+			path.Join(in.InDir, file), kind, path.Join(in.OutDir, name, "init.mp4"),
+			path.Join(in.OutDir, name, "$Number$.m4s"), name)
+	}
+	var args []string
+	for _, r := range in.Rungs {
+		args = append(args, stream("v"+r.Name+".mp4", "video", "v"+r.Name))
+	}
+	if in.HasAudio {
+		args = append(args, stream(AudioFile, "audio", "audio")+",hls_group_id=audio,hls_name=main,language="+in.Lang)
+	}
+	return append(args, "--segment_duration", "6", "--default_language", in.Lang, "--generate_static_live_mpd",
+		"--hls_master_playlist_output", path.Join(in.OutDir, "master.m3u8"),
+		"--mpd_output", path.Join(in.OutDir, "manifest.mpd"))
 }

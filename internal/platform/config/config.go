@@ -49,6 +49,7 @@ type Config struct {
 	EncoderConcurrency int    `yaml:"encoder_concurrency"` // jobs at once per encoder process
 	EncoderFFmpeg      string `yaml:"encoder_ffmpeg"`      // program name or path
 	EncoderFFprobe     string `yaml:"encoder_ffprobe"`
+	EncoderPackager    string `yaml:"encoder_packager"`
 
 	// TrustedProxies are the peers whose X-Real-IP is believed (the reverse proxy in front).
 	TrustedProxies []netip.Prefix `yaml:"trusted_proxies"`
@@ -86,6 +87,7 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		EncoderConcurrency: 1,
 		EncoderFFmpeg:      "ffmpeg",
 		EncoderFFprobe:     "ffprobe",
+		EncoderPackager:    "packager",
 	}
 	if path != "" {
 		b, err := os.ReadFile(path)
@@ -120,6 +122,7 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	set(&cfg.EncodePreset, "VOD_ENCODE_PRESET")
 	set(&cfg.EncoderFFmpeg, "VOD_ENCODER_FFMPEG")
 	set(&cfg.EncoderFFprobe, "VOD_ENCODER_FFPROBE")
+	set(&cfg.EncoderPackager, "VOD_ENCODER_PACKAGER")
 	for _, n := range []struct {
 		dst      *int
 		key      string

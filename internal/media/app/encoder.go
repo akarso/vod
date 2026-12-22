@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
 	"math"
 	"os"
@@ -23,6 +25,18 @@ type Claimed struct {
 	Job   domain.Job
 	Asset domain.Asset
 	Token string
+	// Renditions are the stored rungs when the asset is encoded already
+	// (the job only packages); empty otherwise.
+	Renditions []domain.Rendition
+}
+
+// ReadyResult is what Ready did. Superseded: a newer upload replaced the
+// asset meanwhile, the job was cancelled and its output must be deleted.
+// Replaced: the assets this one replaced (the title's previous ready one),
+// whose files may go.
+type ReadyResult struct {
+	Superseded bool
+	Replaced   []domain.Asset
 }
 
 // EncodeResult is what a finished job stores on its asset.
@@ -42,10 +56,14 @@ type JobStore interface {
 	// Renew stores progress, extends the lease and reports whether
 	// cancelling was requested.
 	Renew(ctx context.Context, jobID, token string, progress float64, etaSeconds int, lease time.Duration) (cancel bool, err error)
-	// Succeed finishes the job and marks the asset encoded. When the asset
-	// was superseded meanwhile, the job is cancelled instead and
-	// superseded is true: the output must be deleted.
-	Succeed(ctx context.Context, jobID, token string, r EncodeResult) (superseded bool, err error)
+	// MarkEncoded stores the encoding on the asset (state encoded) and
+	// keeps the job running for packaging. When the asset was superseded
+	// meanwhile, the job is cancelled instead and superseded is true: the
+	// output must be deleted.
+	MarkEncoded(ctx context.Context, jobID, token string, r EncodeResult) (superseded bool, err error)
+	// Ready finishes the job, marks the asset ready and supersedes the
+	// title's other assets, in one transaction with AssetReady.
+	Ready(ctx context.Context, jobID, token string) (ReadyResult, error)
 	Fail(ctx context.Context, jobID, token, code, detail string) error
 	Cancel(ctx context.Context, jobID, token string) error
 	// Release puts the job back in the queue (planned shutdown).
@@ -62,7 +80,7 @@ type OutputInfo struct {
 	DurationMS    int64
 }
 
-// Tools runs ffprobe and ffmpeg.
+// Tools runs ffprobe, ffmpeg and Shaka Packager.
 type Tools interface {
 	// Probe reads the source; an unreadable file is a *domain.Rejection.
 	Probe(ctx context.Context, path string) (domain.Probe, error)
@@ -71,16 +89,27 @@ type Tools interface {
 	Run(ctx context.Context, args []string, progress func(outMS int64, speed float64)) (stderrTail string, err error)
 	// Output reads an encoded video file.
 	Output(ctx context.Context, path string) (OutputInfo, error)
+	// Duration is the length of any media file (also audio only), in ms.
+	Duration(ctx context.Context, path string) (int64, error)
+	// Package runs Shaka Packager with args (see domain.PackageArgs).
+	Package(ctx context.Context, args []string) (stderrTail string, err error)
 }
 
 // WorkFiles is the encoder's part of storage_dir: work/ for attempts in
 // progress, encoded/ for finished ones. Paths are absolute (for ffmpeg).
 type WorkFiles interface {
 	OriginalPath(key string) (string, error)
+	// DeleteOriginal removes an original; a missing one is not an error.
+	DeleteOriginal(key string) error
 	// NewWork creates the attempt's empty directory work/<jobID>-<token>.
 	NewWork(jobID, token string) (dir string, err error)
 	// Publish renames workDir to encoded/<assetID>, replacing an earlier one.
 	Publish(workDir, assetID string) error
+	// EncodedPath is the directory encoded/<assetID>.
+	EncodedPath(assetID string) (string, error)
+	// PublishStream moves streamDir (inside work/) to
+	// encoded/<assetID>/stream, replacing an earlier stream.
+	PublishStream(streamDir, assetID string) error
 	// RemoveWork deletes the attempt's directory; a missing one is not an error.
 	RemoveWork(jobID, token string) error
 	// WorkTokens are the lease tokens of the directories in work/.
@@ -306,10 +335,24 @@ func (p *progress) set(outMS int64, speed float64) {
 	if p.total <= 0 {
 		return
 	}
-	p.frac = math.Min(float64(outMS)/float64(p.total), 0.99)
+	p.frac = math.Min(float64(outMS)/float64(p.total), 1) * encodingShare
 	if speed > 0 {
 		p.etaS = int(float64(p.total-outMS) / 1000 / speed)
 	}
+}
+
+// Encoding takes progress up to encodingShare; packaging, seconds long,
+// shows packagingProgress.
+const (
+	encodingShare     = 0.98
+	packagingProgress = 0.99
+)
+
+// packaging marks the start of packaging: a step forward, at 0.99.
+func (p *progress) packaging() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.frac, p.etaS, p.moved = packagingProgress, 0, time.Now()
 }
 
 func (p *progress) get() (float64, int) {
@@ -323,6 +366,9 @@ type failure struct{ code, detail string }
 
 func (f *failure) Error() string { return f.code + ": " + f.detail }
 
+// process runs a job in two steps: encoding (unless the asset is encoded
+// already and its files are there), which ends in a durable "encoded",
+// then packaging, which ends in "ready".
 func (e *Encoder) process(ctx context.Context, c *Claimed) {
 	log := e.log.With("job_id", c.Job.ID, "asset_id", c.Asset.ID)
 	jobCtx, cancel := context.WithCancelCause(ctx)
@@ -333,31 +379,102 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 		defer close(renewDone)
 		e.renew(jobCtx, cancel, c, prog, log)
 	}()
+	stopRenew := func() { cancel(nil); <-renewDone }
+	defer stopRenew()
+	defer func() {
+		if err := e.f.RemoveWork(c.Job.ID, c.Token); err != nil {
+			log.Error("encoder.remove_work_failed", "error", err)
+		}
+	}()
 
-	res, workDir, err := e.encode(jobCtx, c, prog)
+	if !e.haveEncoding(c, log) {
+		res, workDir, err := e.encode(jobCtx, c, prog)
+		if cause := context.Cause(jobCtx); err != nil || cause != nil {
+			stopRenew() // before the final write
+			e.conclude(ctx, c, prog, cause, err, domain.CodeFFmpeg, log, nil)
+			return
+		}
+		// The renew loop keeps the lease: the job goes on to packaging.
+		goOn := e.conclude(ctx, c, prog, nil, nil, "", log, func(final context.Context) (bool, error) {
+			if err := e.f.Publish(workDir, c.Asset.ID); err != nil {
+				log.Error("encoder.publish_failed", "error", err)
+				return false, e.js.Fail(final, c.Job.ID, c.Token, domain.CodeOutputCheck, err.Error())
+			}
+			superseded, err := e.js.MarkEncoded(final, c.Job.ID, c.Token, res)
+			if err != nil || superseded {
+				if superseded {
+					e.discard(c, log)
+				}
+				return false, err
+			}
+			log.Info("encoder.encoded")
+			return true, nil
+		})
+		if !goOn {
+			return
+		}
+		p := res.Probe
+		c.Asset.State, c.Renditions = domain.StateEncoded, res.Renditions
+		c.Asset.DurationMS, c.Asset.Width, c.Asset.Height, c.Asset.HasAudio = p.DurationMS, p.Width, p.Height, p.HasAudio
+	}
+
+	streamDir, err := e.pack(jobCtx, c, prog)
 	cause := context.Cause(jobCtx)
-	cancel(nil) // stop the renew loop before the final write
-	<-renewDone
+	stopRenew()
+	e.conclude(ctx, c, prog, cause, err, domain.CodePackaging, log, func(final context.Context) (bool, error) {
+		if err := e.f.PublishStream(streamDir, c.Asset.ID); err != nil {
+			log.Error("encoder.publish_stream_failed", "error", err)
+			return false, e.js.Fail(final, c.Job.ID, c.Token, domain.CodePackaging, err.Error())
+		}
+		rr, err := e.js.Ready(final, c.Job.ID, c.Token)
+		if err != nil {
+			return false, err
+		}
+		if rr.Superseded {
+			e.discard(c, log)
+			return false, nil
+		}
+		log.Info("encoder.ready")
+		for _, old := range rr.Replaced { // the serve sweeps clean up what fails here
+			if err := e.f.DeleteEncoded(old.ID); err != nil {
+				log.Error("encoder.delete_replaced_failed", "replaced_id", old.ID, "error", err)
+			}
+			if err := e.f.DeleteOriginal(old.OriginalKey); err != nil {
+				log.Error("encoder.delete_replaced_failed", "replaced_id", old.ID, "error", err)
+			}
+		}
+		return false, nil
+	})
+}
 
+// discard deletes the output of an asset a newer upload superseded.
+func (e *Encoder) discard(c *Claimed, log *slog.Logger) {
+	log.Info("encoder.superseded_output_deleted")
+	if err := e.f.DeleteEncoded(c.Asset.ID); err != nil {
+		log.Error("encoder.delete_encoded_failed", "error", err)
+	}
+}
+
+// conclude ends a step. A lost lease, a shutdown, a stall, a cancel or a
+// failure (err; other errors get code fallback) ends the job and returns
+// false. Otherwise it confirms the lease, which commit's unfenced file
+// moves need, and runs commit on a fresh budget; commit says whether the
+// job goes on.
+func (e *Encoder) conclude(ctx context.Context, c *Claimed, prog *progress, cause, err error, fallback string,
+	log *slog.Logger, commit func(final context.Context) (bool, error)) bool {
 	// each group of writes that ends the job gets its own full budget
 	budget := func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.WithoutCancel(ctx), e.c.FinalWrite)
 	}
 	final, done := budget()
 	defer func() { done() }()
-	cleanup := func() {
-		if err := e.f.RemoveWork(c.Job.ID, c.Token); err != nil {
-			log.Error("encoder.remove_work_failed", "error", err)
-		}
-	}
-	defer cleanup()
-
 	var serr error
 	var f *failure
+	goOn := false
 	switch {
 	case errors.Is(cause, errLost):
 		log.Warn("encoder.lease_lost")
-		return
+		return false
 	case ctx.Err() != nil:
 		log.Info("encoder.released")
 		serr = e.js.Release(final, c.Job.ID, c.Token)
@@ -372,45 +489,251 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 		serr = e.js.Fail(final, c.Job.ID, c.Token, f.code, f.detail)
 	case err != nil:
 		log.Error("encoder.failed", "error", err)
-		serr = e.js.Fail(final, c.Job.ID, c.Token, domain.CodeFFmpeg, err.Error())
+		serr = e.js.Fail(final, c.Job.ID, c.Token, fallback, err.Error())
 	default:
-		// Publish is not fenced by the lease: confirm it is still ours.
+		// The file moves are not fenced by the lease: confirm it is still ours.
 		stop, rerr := e.confirmLease(ctx, c, prog, log)
 		done()
 		final, done = budget() // the check may have taken up to the fence
-		if errors.Is(rerr, errStopping) {
+		switch {
+		case errors.Is(rerr, errStopping):
 			log.Info("encoder.released")
 			serr = e.js.Release(final, c.Job.ID, c.Token)
-			break
-		}
-		if rerr != nil {
+		case rerr != nil:
 			log.Warn("encoder.lease_unconfirmed", "error", rerr)
-			return
-		}
-		if stop {
+			return false
+		case stop:
 			log.Info("encoder.cancelled")
 			serr = e.js.Cancel(final, c.Job.ID, c.Token)
-			break
-		}
-		if perr := e.f.Publish(workDir, c.Asset.ID); perr != nil {
-			log.Error("encoder.publish_failed", "error", perr)
-			serr = e.js.Fail(final, c.Job.ID, c.Token, domain.CodeOutputCheck, perr.Error())
-			break
-		}
-		superseded, err := e.js.Succeed(final, c.Job.ID, c.Token, res)
-		serr = err
-		if err == nil && superseded {
-			log.Info("encoder.superseded_output_deleted")
-			if err := e.f.DeleteEncoded(c.Asset.ID); err != nil {
-				log.Error("encoder.delete_encoded_failed", "error", err)
-			}
-		} else if err == nil {
-			log.Info("encoder.succeeded")
+		default:
+			goOn, serr = commit(final)
 		}
 	}
 	if serr != nil {
 		log.Error("encoder.store_failed", "error", serr)
+		return false
 	}
+	return goOn
+}
+
+// haveEncoding reports whether the job only packages: the asset is
+// encoded and every file packaging reads is in encoded/<id>. An encoded
+// asset whose files are gone is encoded again.
+func (e *Encoder) haveEncoding(c *Claimed, log *slog.Logger) bool {
+	if c.Asset.State != domain.StateEncoded || len(c.Renditions) == 0 {
+		return false
+	}
+	dir, err := e.f.EncodedPath(c.Asset.ID)
+	if err != nil {
+		return false
+	}
+	need := []string{}
+	for _, r := range c.Renditions {
+		need = append(need, "v"+r.Name+".mp4")
+	}
+	if c.Asset.HasAudio {
+		need = append(need, domain.AudioFile)
+	}
+	for _, f := range need {
+		if st, err := os.Stat(filepath.Join(dir, f)); err != nil || st.Size() == 0 {
+			log.Warn("encoder.encoded_files_missing", "file", f)
+			return false
+		}
+	}
+	return true
+}
+
+// pack packages the encoded files into a fresh stream directory in the
+// job's work directory and checks the result.
+func (e *Encoder) pack(ctx context.Context, c *Claimed, prog *progress) (string, error) {
+	prog.packaging()
+	in, err := e.f.EncodedPath(c.Asset.ID)
+	if err != nil {
+		return "", err
+	}
+	dir, err := e.f.NewWork(c.Job.ID, c.Token)
+	if err != nil {
+		return "", err
+	}
+	out := filepath.Join(dir, domain.StreamDir)
+	if err := os.Mkdir(out, 0o750); err != nil {
+		return "", err
+	}
+	rends := c.Renditions
+	top := rends[0]
+	for _, r := range rends {
+		if r.Height > top.Height {
+			top = r
+		}
+	}
+	bad := func(code, why string) error { return &failure{code, why} }
+	info, err := e.t.Output(ctx, filepath.Join(in, "v"+top.Name+".mp4"))
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", bad(domain.CodePackaging, "v"+top.Name+".mp4: "+err.Error())
+	}
+	want := domain.StreamWant{Renditions: rends, HasAudio: c.Asset.HasAudio, VideoMS: info.DurationMS}
+	if want.HasAudio {
+		if want.AudioMS, err = e.t.Duration(ctx, filepath.Join(in, domain.AudioFile)); err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return "", bad(domain.CodePackaging, domain.AudioFile+": "+err.Error())
+		}
+	}
+	if err := e.spaceForStream(in, rends, want.HasAudio); err != nil {
+		return "", err
+	}
+	args := domain.PackageArgs(domain.PackageInput{InDir: in, OutDir: out, Lang: e.c.AudioLang, Rungs: rends, HasAudio: want.HasAudio})
+	stopWatch := e.watchGrowth(out, prog)
+	tail, err := e.t.Package(ctx, args)
+	stopWatch()
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", bad(domain.CodePackaging, tail)
+	}
+	prog.touch()
+	streams, err := domain.CheckStream(os.DirFS(out), want)
+	var rej *domain.Rejection
+	if errors.As(err, &rej) {
+		return "", bad(rej.Code, rej.Detail)
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := e.probeSegments(ctx, dir, out, streams, rends); err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+// watchGrowth marks progress while the packager writes into dir: a long
+// show on a slow disk takes minutes, and Shaka Packager reports nothing
+// meanwhile. A packager that writes nothing still trips the stall
+// watchdog. The returned func stops watching.
+func (e *Encoder) watchGrowth(dir string, prog *progress) func() {
+	every := min(e.c.Stall/5, 5*time.Second)
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		t := time.NewTicker(every)
+		defer t.Stop()
+		var last int64
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+			}
+			var size int64
+			_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					if info, err := d.Info(); err == nil {
+						size += info.Size()
+					}
+				}
+				return nil
+			})
+			if size > last {
+				last = size
+				prog.touch()
+			}
+		}
+	}()
+	return func() { close(done); <-stopped }
+}
+
+// spaceForStream refuses packaging when the segments, about as large as
+// the files they come from, would eat into the reserve.
+func (e *Encoder) spaceForStream(in string, rends []domain.Rendition, audio bool) error {
+	files := make([]string, 0, len(rends)+1)
+	for _, r := range rends {
+		files = append(files, "v"+r.Name+".mp4")
+	}
+	if audio {
+		files = append(files, domain.AudioFile)
+	}
+	need := e.c.ReserveBytes
+	for _, f := range files {
+		st, err := os.Stat(filepath.Join(in, f))
+		if err != nil {
+			return &failure{domain.CodePackaging, f + ": " + err.Error()}
+		}
+		need += st.Size()
+	}
+	free, err := e.f.Free()
+	if err != nil {
+		return err
+	}
+	if free < need {
+		return &failure{domain.CodeNoSpace, fmt.Sprintf("need %.1f GB, free %.1f GB", gb(need), gb(free))}
+	}
+	return nil
+}
+
+// probeSegments reads each stream's init with its first and with its last
+// segment, joined into one file, as a player would.
+func (e *Encoder) probeSegments(ctx context.Context, dir, out string, streams []domain.StreamFiles, rends []domain.Rendition) error {
+	size := map[string]domain.Rendition{}
+	for _, r := range rends {
+		size["v"+r.Name] = r
+	}
+	for _, s := range streams {
+		for _, seg := range []string{s.First, s.Last} {
+			joined := filepath.Join(dir, s.Name+".mp4")
+			if err := joinFiles(joined, filepath.Join(out, s.Init), filepath.Join(out, seg)); err != nil {
+				return err
+			}
+			what := s.Init + " + " + seg
+			r, video := size[s.Name]
+			var err error
+			if video {
+				var info OutputInfo
+				if info, err = e.t.Output(ctx, joined); err == nil && (info.Width != r.Width || info.Height != r.Height) {
+					return &failure{domain.CodeStreamCheck, fmt.Sprintf("%s: %dx%d, want %dx%d", what, info.Width, info.Height, r.Width, r.Height)}
+				}
+			} else {
+				_, err = e.t.Duration(ctx, joined)
+			}
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return &failure{domain.CodeStreamCheck, what + ": " + err.Error()}
+			}
+		}
+	}
+	return nil
+}
+
+// joinFiles writes the files' bytes one after another to dst.
+func joinFiles(dst string, srcs ...string) (err error) {
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	for _, src := range srcs {
+		in, err := os.Open(src)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(out, in)
+		_ = in.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // confirmLease renews the lease once more before the output is published,

@@ -60,6 +60,10 @@ func (r *Repo) Insert(ctx context.Context, a domain.Asset) (bool, []domain.Asset
 	var superseded []domain.Asset
 	err = db.WithTx(ctx, r.pool, func(tx pgx.Tx) error {
 		q := gen.New(tx)
+		// The title, then its assets, then jobs: the order Jobs.Ready takes.
+		if err := q.LockTitle(ctx, title); err != nil {
+			return err
+		}
 		ids, err := q.InsertAsset(ctx, gen.InsertAssetParams{
 			ID: id, TitleID: title, State: string(a.State), OriginalKey: a.OriginalKey,
 			OriginalName: a.OriginalName, SizeBytes: a.SizeBytes, UploadID: a.UploadID,
@@ -106,6 +110,20 @@ func (r *Repo) Current(ctx context.Context, titleID string) (*domain.Asset, erro
 		return nil, nil
 	}
 	rows, err := gen.New(r.pool).CurrentAsset(ctx, id)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	a := toDomain(rows[0])
+	return &a, nil
+}
+
+// Playing is the title's ready asset, or nil.
+func (r *Repo) Playing(ctx context.Context, titleID string) (*domain.Asset, error) {
+	id, err := uuid.Parse(titleID)
+	if err != nil {
+		return nil, nil
+	}
+	rows, err := gen.New(r.pool).PlayingAsset(ctx, id)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}

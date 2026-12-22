@@ -198,6 +198,16 @@ func TestDeploy_EncoderService(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
+	// the encoder image carries the pinned Shaka Packager
+	df, err := os.ReadFile("../../deploy/docker/Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := string(df)[strings.Index(string(df), "AS encoder"):]
+	stage = stage[:strings.Index(stage, "\nFROM ")]
+	if !regexp.MustCompile(`ADD --checksum=sha256:[0-9a-f]{64} https://github\.com/shaka-project/shaka-packager/releases/download/v3\.9\.3/packager-linux-x64 /usr/local/bin/packager`).MatchString(stage) {
+		t.Errorf("encoder stage lacks the pinned packager:\n%s", stage)
+	}
 	enc, ok := doc.Services["encoder"]
 	if !ok || !slices.Equal(enc.Command, []string{"encoder"}) || enc.Build.Target != "encoder" || enc.StopGrace != "30s" || enc.CPUShares != 2 {
 		t.Errorf("compose encoder = %+v, want command [encoder], build target encoder, stop_grace_period 30s, cpu_shares 2", enc)

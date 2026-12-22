@@ -14,6 +14,7 @@ encode_preset: medium    # preset x264: veryfast, faster, fast, medium, slow (me
 encoder_concurrency: 1   # ile nagrań naraz na proces (1–16)
 encoder_ffmpeg: ffmpeg   # nazwa w PATH albo pełna ścieżka
 encoder_ffprobe: ffprobe
+encoder_packager: packager  # Shaka Packager v3.9.3 (HLS + DASH); w obrazie encoder jest
 default_locale: pl
 # Lista języków i kolejność: theme.yaml motywu; default_locale musi na niej być.
 log_level: info

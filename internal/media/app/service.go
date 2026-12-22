@@ -22,7 +22,10 @@ type Repository interface {
 	Insert(ctx context.Context, a domain.Asset) (inserted bool, superseded []domain.Asset, err error)
 	// Current is the title's newest asset that is not superseded, or nil.
 	Current(ctx context.Context, titleID string) (*domain.Asset, error)
-	// KnownKeys reports which of keys belong to an asset row.
+	// Playing is the title's ready asset (the one viewers watch), or nil.
+	Playing(ctx context.Context, titleID string) (*domain.Asset, error)
+	// KnownKeys reports which of keys belong to an asset that is not
+	// superseded.
 	KnownKeys(ctx context.Context, keys []string) (map[string]bool, error)
 	// SavedSize is the size of the asset stored from upload uploadID, if any.
 	SavedSize(ctx context.Context, uploadID string) (size int64, ok bool, err error)
@@ -33,7 +36,8 @@ type Repository interface {
 	// stop a running one. Without an active job it does nothing.
 	RequestCancel(ctx context.Context, assetID string) error
 	// Retry queues a new job when the latest one failed or was cancelled
-	// and the asset is not encoded; otherwise domain.ErrJobState.
+	// and the asset is uploaded or encoded, or when an encoded asset's job
+	// succeeded without packaging it; otherwise domain.ErrJobState.
 	Retry(ctx context.Context, assetID, by string) error
 	// EncoderSeen is the last heartbeat of any encoder (zero: never).
 	EncoderSeen(ctx context.Context) (time.Time, error)
@@ -176,7 +180,7 @@ func (s *Service) SavedSize(ctx context.Context, uploadID string) (int64, bool, 
 }
 
 // SweepOriginals deletes originals older than OrphanAge that no asset
-// row names.
+// still in use names (none, or a superseded one).
 func (s *Service) SweepOriginals(ctx context.Context) (int, error) {
 	if !s.Enabled() {
 		return 0, nil
@@ -263,6 +267,9 @@ type RecordingStatus struct {
 	Job         *domain.Job   // its latest job, nil when none
 	Renditions  []domain.Rendition
 	EncoderDown bool // a job waits and no encoder is alive
+	// Playing is the title's ready recording, the one viewers watch; it
+	// differs from Asset while a newer upload is processed (or failed).
+	Playing *domain.Asset
 }
 
 // Status describes the title's current recording.
@@ -275,10 +282,13 @@ func (s *Service) Status(ctx context.Context, titleID string) (RecordingStatus, 
 	if rs.Job, err = s.repo.LatestJob(ctx, a.ID); err != nil {
 		return RecordingStatus{}, err
 	}
-	if a.State == domain.StateEncoded {
+	if a.State == domain.StateEncoded || a.State == domain.StateReady {
 		if rs.Renditions, err = s.repo.Renditions(ctx, a.ID); err != nil {
 			return RecordingStatus{}, err
 		}
+	}
+	if rs.Playing, err = s.repo.Playing(ctx, titleID); err != nil {
+		return RecordingStatus{}, err
 	}
 	// Only encoders requeue an expired lease: with none running, a job
 	// stays "running" for good.

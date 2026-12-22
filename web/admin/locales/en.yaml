@@ -76,6 +76,8 @@ titles:
   recording_eta: about
   recording_job_progress: Recording processing progress
   recording_encoded: Processed
+  recording_ready: Ready to play
+  recording_playing_previous: Viewers watch the previous recording (uploaded %s).
   recording_qualities: qualities
   recording_thumb_alt: Frame from the recording
   recording_failed: Error
@@ -98,6 +100,8 @@ titles:
     ffmpeg: FFmpeg ended with an error.
     output_check: The processing result is incomplete.
     stalled: Processing made no progress for 10 minutes; retry, or check the file and the encoder logs.
+    packaging: Packaging the stream failed.
+    stream_check: The stream is incomplete.
   recording_none: This title has no recording yet.
   recording_label: Recording file
   recording_hint: "MP4, MOV, MKV, MXF, M4V, WebM or AVI. The file goes in chunks: you can pause, and after a dropped connection or a page reload choose the same file and sending carries on where it stopped."

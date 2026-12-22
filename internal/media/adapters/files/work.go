@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/akarso/vod/internal/media/app"
+	"github.com/akarso/vod/internal/media/domain"
 )
 
 const (
@@ -86,6 +87,60 @@ func (s *Storage) Publish(workDir, assetID string) error {
 		return fmt.Errorf("storage: %w", err)
 	}
 	return nil
+}
+
+// EncodedPath is the absolute path of encoded/<assetID>.
+func (s *Storage) EncodedPath(assetID string) (string, error) {
+	name, err := encodedName(assetID)
+	if err != nil {
+		return "", err
+	}
+	return s.abs(name), nil
+}
+
+// PublishStream moves a packaged stream, work/<attempt>/stream, to
+// encoded/<assetID>/stream. An earlier stream is moved aside first and
+// removed after the new one is in place.
+func (s *Storage) PublishStream(streamDir, assetID string) error {
+	rel, err := filepath.Rel(s.dir, streamDir)
+	if err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	rel = filepath.ToSlash(rel)
+	if !fs.ValidPath(rel) || path.Base(rel) != domain.StreamDir || path.Dir(path.Dir(rel)) != WorkDir {
+		return fmt.Errorf("storage: refused stream dir %q", streamDir)
+	}
+	enc, err := encodedName(assetID)
+	if err != nil {
+		return err
+	}
+	dst := path.Join(enc, domain.StreamDir)
+	var aside string
+	if _, err := s.root.Stat(dst); err == nil {
+		for n := 1; ; n++ {
+			aside = fmt.Sprintf("%s.old-%d", dst, n)
+			if _, err := s.root.Stat(aside); errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+		}
+		if err := s.root.Rename(dst, aside); err != nil {
+			return fmt.Errorf("storage: %w", err)
+		}
+	}
+	if err := s.root.Rename(rel, dst); err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	if aside != "" {
+		if err := s.root.RemoveAll(aside); err != nil {
+			return fmt.Errorf("storage: %w", err)
+		}
+	}
+	return nil
+}
+
+// DeleteOriginal removes an original; a missing one is not an error.
+func (s *Storage) DeleteOriginal(key string) error {
+	return s.Delete(context.Background(), key)
 }
 
 // RemoveWork deletes one attempt's directory.

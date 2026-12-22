@@ -35,6 +35,14 @@ jobs:
 
       - name: ffmpeg (encoder tests)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Shaka Packager (encoder tests; same pinned binary as the encoder image)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/packager" https://github.com/shaka-project/shaka-packager/releases/download/v3.9.3/packager-linux-x64
+          echo "7a3cf35ad146fd7810b4ededab363c8a3e6121d1b2c8391f53863126186f9ee6  $RUNNER_TEMP/bin/packager" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/bin/packager"
+          "$RUNNER_TEMP/bin/packager" --version
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: test (needs Docker for Postgres)
         run: go test -race ./...

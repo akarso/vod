@@ -25,11 +25,96 @@ func needFFmpeg(t *testing.T) *Tools {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not in PATH")
 	}
-	tl, err := New("ffmpeg", "ffprobe")
+	ff, _ := exec.LookPath("ffmpeg")
+	fp, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe not in PATH")
+	}
+	return &Tools{ffmpeg: ff, ffprobe: fp} // without the packager check of New
+}
+
+// needPackager is needFFmpeg with Shaka Packager, through New.
+func needPackager(t *testing.T) *Tools {
+	t.Helper()
+	needFFmpeg(t)
+	if _, err := exec.LookPath("packager"); err != nil {
+		t.Skip("packager not in PATH")
+	}
+	tl, err := New("ffmpeg", "ffprobe", "packager")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return tl
+}
+
+// encodeFor encodes src's ladder into a new directory, as the encoder does.
+func encodeFor(t *testing.T, tl *Tools, src string) (domain.Probe, []domain.Rendition, string) {
+	t.Helper()
+	ctx := context.Background()
+	p, err := tl.Probe(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	rungs := domain.Ladder(p.Width, p.Height)
+	if tail, err := tl.Run(ctx, domain.EncodeArgs(domain.EncodeInput{Src: src, OutDir: dir, Preset: "veryfast", AudioLang: "pol", Probe: p, Rungs: rungs}), nil); err != nil {
+		t.Fatalf("Run: %v\n%s", err, tail)
+	}
+	rends := make([]domain.Rendition, len(rungs))
+	for i, r := range rungs {
+		rends[i] = domain.Rendition{Name: r.Name, BitrateK: r.BitrateK}
+	}
+	return p, rends, dir
+}
+
+func TestTools_PackageProducesStream(t *testing.T) {
+	tl := needPackager(t)
+	p, rends, dir := encodeFor(t, tl, source(t, 7))
+	out := filepath.Join(t.TempDir(), "stream")
+	tail, err := tl.Package(context.Background(), domain.PackageArgs(domain.PackageInput{InDir: dir, OutDir: out, Lang: "pol", Rungs: rends, HasAudio: p.HasAudio}))
+	if err != nil {
+		t.Fatalf("Package: %v\n%s", err, tail)
+	}
+	for _, f := range []string{"master.m3u8", "manifest.mpd", "v360/init.mp4", "v360/1.m4s", "v360/index.m3u8", "audio/index.m3u8", "audio/init.mp4"} {
+		if st, err := os.Stat(filepath.Join(out, f)); err != nil || st.Size() == 0 {
+			t.Errorf("%s: %v", f, err)
+		}
+	}
+}
+
+func TestTools_PackageNoAudio(t *testing.T) {
+	tl := needPackager(t)
+	src := makeClip(t, "mute.mp4", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=25", "-t", "7", "-c:v", "libx264", "-preset", "ultrafast")
+	p, rends, dir := encodeFor(t, tl, src)
+	out := filepath.Join(t.TempDir(), "stream")
+	if tail, err := tl.Package(context.Background(), domain.PackageArgs(domain.PackageInput{InDir: dir, OutDir: out, Lang: "pol", Rungs: rends, HasAudio: p.HasAudio})); err != nil {
+		t.Fatalf("Package: %v\n%s", err, tail)
+	}
+	if _, err := os.Stat(filepath.Join(out, "audio")); !os.IsNotExist(err) {
+		t.Fatalf("audio/ for a mute source: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "master.m3u8")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTools_PackageFailureReturnsTail(t *testing.T) {
+	tl := needPackager(t)
+	out := t.TempDir()
+	tail, err := tl.Package(context.Background(), domain.PackageArgs(domain.PackageInput{InDir: "/nonexistent", OutDir: out, Lang: "pol",
+		Rungs: []domain.Rendition{{Name: "360"}}}))
+	if err == nil || strings.TrimSpace(tail) == "" {
+		t.Fatalf("Package = %v, tail %q; want an error with stderr", err, tail)
+	}
+}
+
+func TestTools_DurationOfAudio(t *testing.T) {
+	tl := needFFmpeg(t)
+	_, _, dir := encodeFor(t, tl, source(t, 7))
+	ms, err := tl.Duration(context.Background(), filepath.Join(dir, "audio.mp4"))
+	if err != nil || ms < 6800 || ms > 7200 {
+		t.Fatalf("Duration = %d, %v; want ~7000", ms, err)
+	}
 }
 
 // source writes a synthetic 640x360 clip with a sine tone.
@@ -393,13 +478,21 @@ func TestFFmpegHelper(t *testing.T) {
 	_, _ = tl.Run(context.Background(), []string{"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=rate=25", "-f", "null", "-"}, nil)
 }
 
+func TestNew_MissingPackager(t *testing.T) {
+	needFFmpeg(t)
+	_, err := New("ffmpeg", "ffprobe", "/nonexistent/packager")
+	if err == nil || !strings.Contains(err.Error(), "packager") {
+		t.Fatalf("New = %v", err)
+	}
+}
+
 func TestNew_MissingBinary(t *testing.T) {
-	_, err := New("/nonexistent/ffmpeg", "ffprobe")
+	_, err := New("/nonexistent/ffmpeg", "ffprobe", "packager")
 	if err == nil || !strings.Contains(err.Error(), "ffmpeg") {
 		t.Fatalf("New = %v", err)
 	}
 	if _, err := exec.LookPath("ffmpeg"); err == nil {
-		_, err := New("ffmpeg", "/nonexistent/ffprobe")
+		_, err := New("ffmpeg", "/nonexistent/ffprobe", "packager")
 		if err == nil || !strings.Contains(err.Error(), "ffprobe") {
 			t.Fatalf("New = %v", err)
 		}
