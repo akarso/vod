@@ -24,6 +24,8 @@ type Repository interface {
 	Current(ctx context.Context, titleID string) (*domain.Asset, error)
 	// KnownKeys reports which of keys belong to an asset row.
 	KnownKeys(ctx context.Context, keys []string) (map[string]bool, error)
+	// SavedSize is the size of the asset stored from upload uploadID, if any.
+	SavedSize(ctx context.Context, uploadID string) (size int64, ok bool, err error)
 }
 
 // StoredFile is one file in Storage.
@@ -144,6 +146,11 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) error {
 // Current is the title's current recording, or nil.
 func (s *Service) Current(ctx context.Context, titleID string) (*domain.Asset, error) {
 	return s.repo.Current(ctx, titleID)
+}
+
+// SavedSize reports whether upload uploadID was stored, and its size.
+func (s *Service) SavedSize(ctx context.Context, uploadID string) (int64, bool, error) {
+	return s.repo.SavedSize(ctx, uploadID)
 }
 
 // SweepOriginals deletes originals older than OrphanAge that no asset

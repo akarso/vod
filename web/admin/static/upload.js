@@ -27,16 +27,23 @@ document.addEventListener('alpine:init', () => {
     // An upload left unfinished in this browser is named on page load, so the
     // editor knows to pick that same file (tus-js-client keeps it in localStorage).
     init() {
+      // Older than this, the server has swept the upload (7 days), so it is forgotten here too.
+      const maxAge = 7 * 864e5;
       const titleId = this.$root.dataset.titleId;
       const names = [];
+      const stale = [];
       try {
         for (let i = 0; i < localStorage.length; i++) {
           const key = localStorage.key(i);
           if (!key || !key.startsWith('tus::')) continue;
           const u = JSON.parse(localStorage.getItem(key) || 'null');
           const m = u && u.metadata;
-          if (m && m.title_id === titleId && m.filename && !names.includes(m.filename)) names.push(m.filename);
+          if (!m || m.title_id !== titleId || !m.filename) continue;
+          const created = Date.parse(u.creationTime);
+          if (!(Date.now() - created < maxAge)) { stale.push(key); continue; }
+          if (!names.includes(m.filename)) names.push(m.filename);
         }
+        stale.forEach((k) => localStorage.removeItem(k));
       } catch (_) { /* storage unavailable: nothing to show */ }
       if (names.length) this.msg = fill(this.t('Unfinished'), { name: names.join(', ') });
     },
@@ -51,7 +58,7 @@ document.addEventListener('alpine:init', () => {
       if (!file) { this.state = 'idle'; return; }
       const root = this.$root.dataset;
       const titleId = root.titleId;
-      this.upload = new tus.Upload(file, {
+      const up = new tus.Upload(file, {
         endpoint: '/admin/uploads/',
         chunkSize: Number(root.chunk),
         retryDelays: [0, 3000, 10000, 30000, 60000],
@@ -70,13 +77,17 @@ document.addEventListener('alpine:init', () => {
         },
         onError: (err) => this.fail(err),
       });
+      this.upload = up;
       this.state = 'ready';
       try {
-        const prev = (await this.upload.findPreviousUploads())
-          .filter((p) => p.metadata && p.metadata.title_id === titleId)
+        const prev = (await up.findPreviousUploads())
+          .filter((p) => p.metadata && p.metadata.title_id === titleId && p.size === file.size)
           .sort((a, b) => (a.creationTime < b.creationTime ? 1 : -1));
+        // Another file may have been picked while we looked: never give this
+        // file's stored upload to that one (its bytes would extend this upload).
+        if (this.upload !== up || this.state !== 'ready') return;
         if (prev.length) {
-          this.upload.resumeFromPreviousUpload(prev[0]);
+          up.resumeFromPreviousUpload(prev[0]);
           this.msg = this.t('Found');
         }
       } catch (_) { /* no stored uploads: start fresh */ }

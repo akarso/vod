@@ -124,6 +124,30 @@ func (q *Queries) KnownKeys(ctx context.Context, dollar_1 []string) ([]string, e
 	return items, nil
 }
 
+const savedSize = `-- name: SavedSize :many
+SELECT size_bytes FROM assets WHERE upload_id = $1
+`
+
+func (q *Queries) SavedSize(ctx context.Context, uploadID string) ([]int64, error) {
+	rows, err := q.db.Query(ctx, savedSize, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var size_bytes int64
+		if err := rows.Scan(&size_bytes); err != nil {
+			return nil, err
+		}
+		items = append(items, size_bytes)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const supersedeOthers = `-- name: SupersedeOthers :many
 UPDATE assets SET state = 'superseded'
 WHERE title_id = $1 AND id <> $2 AND state <> 'superseded'

@@ -139,16 +139,52 @@ func TestSweepUploads(t *testing.T) {
 // Two big uploads started side by side must not both count the same free space.
 func TestPendingBytes(t *testing.T) {
 	dir := t.TempDir()
-	write(t, filepath.Join(dir, "a.info"), `{"ID":"a","Size":1000,"Storage":{"Path":"`+filepath.Join(dir, "a")+`"}}`)
+	now := time.Now()
+	write(t, filepath.Join(dir, "a.info"), `{"ID":"a","Size":1000}`)
 	write(t, filepath.Join(dir, "a"), strings.Repeat("x", 400))
-	write(t, filepath.Join(dir, "b.info"), `{"ID":"b","Size":300,"Storage":{"Path":"`+filepath.Join(dir, "b")+`"}}`) // created, nothing sent yet
+	write(t, filepath.Join(dir, "b.info"), `{"ID":"b","Size":300}`) // created, nothing sent yet (tusd makes an empty data file)
+	write(t, filepath.Join(dir, "b"), "")
+	// data file gone: a save moved it to originals/ and then failed; its bytes are on disk already
+	write(t, filepath.Join(dir, "e.info"), `{"ID":"e","Size":5000}`)
 	write(t, filepath.Join(dir, "c.info"), `{"ID":"c","Size":0,"SizeIsDeferred":true}`)
-	write(t, filepath.Join(dir, "d.info"), `not json`)
-	n, err := files.PendingBytes(dir)
+	write(t, filepath.Join(dir, "c"), "")
+	// abandoned: untouched for longer than PendingActive, it no longer holds space
+	write(t, filepath.Join(dir, "old.info"), `{"ID":"old","Size":7000}`)
+	write(t, filepath.Join(dir, "old"), "")
+	stale := now.Add(-files.PendingActive - time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, "old"), stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "x.lock"), "")
+	n, err := files.PendingBytes(dir, now)
 	if err != nil || n != 600+300 {
 		t.Fatalf("PendingBytes = %d, %v; want 900", n, err)
 	}
-	if n, err := files.PendingBytes(filepath.Join(dir, "missing")); err != nil || n != 0 {
+	write(t, filepath.Join(dir, "d.info"), `not json`)
+	write(t, filepath.Join(dir, "d"), "")
+	if _, err := files.PendingBytes(dir, now); err == nil {
+		t.Fatal("an unreadable .info must not count as zero")
+	}
+	if n, err := files.PendingBytes(filepath.Join(dir, "missing"), now); err != nil || n != 0 {
 		t.Fatalf("missing dir: %d, %v", n, err)
+	}
+}
+
+func TestSweepUploads_SkipsLockFiles(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-8 * 24 * time.Hour)
+	for _, n := range []string{"x.lock", "x.stop"} {
+		p := filepath.Join(dir, n)
+		write(t, p, "")
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := files.SweepUploads(dir, 7*24*time.Hour, time.Now())
+	if err != nil || n != 0 {
+		t.Fatalf("SweepUploads = %d, %v; lock files are not uploads", n, err)
+	}
+	if !exists(filepath.Join(dir, "x.lock")) {
+		t.Fatal("lock file removed")
 	}
 }

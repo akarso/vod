@@ -51,17 +51,26 @@ func TestAdminUploadsRecording(t *testing.T) {
 	// is named after a reload, before any file is picked
 	titleID := strings.TrimPrefix(href, "/admin/titles/")
 	var note string
+	var staleGone bool
 	if err := chromedp.Run(ctx,
 		chromedp.Evaluate(`localStorage.setItem('tus::tus-br-spektakl.mov-video/quicktime-1000-1::1', JSON.stringify({
 			size: 1000, metadata: {title_id: '`+titleID+`', filename: 'spektakl.mov'}, creationTime: new Date().toString(),
-			uploadUrl: '/admin/uploads/abc'}))`, nil),
+			uploadUrl: '/admin/uploads/abc'}));
+		localStorage.setItem('tus::tus-br-stary.mov-video/quicktime-9-1::1', JSON.stringify({
+			size: 9, metadata: {title_id: '`+titleID+`', filename: 'stary.mov'}, creationTime: new Date(Date.now() - 8*864e5).toString(),
+			uploadUrl: '/admin/uploads/old'}))`, nil),
 		chromedp.Reload(),
 		chromedp.WaitVisible(`#recording`),
 		chromedp.Poll(`document.querySelector('.upload-status').innerText.includes('spektakl.mov')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		chromedp.Text(`.upload-status`, &note, chromedp.ByQuery),
+		chromedp.Evaluate(`localStorage.getItem('tus::tus-br-stary.mov-video/quicktime-9-1::1') === null`, &staleGone),
 		chromedp.Evaluate(`localStorage.clear()`, nil),
 	); err != nil {
 		t.Fatalf("unfinished upload not named after reload: %v (status %q)", err, note)
+	}
+	// older than the server keeps an unfinished upload (7 days): not announced, and forgotten
+	if strings.Contains(note, "stary.mov") || !staleGone {
+		t.Fatalf("stale upload still announced or kept: status %q, removed %v", note, staleGone)
 	}
 
 	// a file picked by mistake and then replaced: the second one is what gets sent

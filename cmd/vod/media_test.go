@@ -30,6 +30,12 @@ func TestHumanSize(t *testing.T) {
 
 func TestMediaStorageDir_NotUnderMediaDir(t *testing.T) {
 	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "media", "rec"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(base, "media", "rec"), filepath.Join(base, "link-into-media")); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		media, storage string
 		ok             bool
@@ -39,6 +45,9 @@ func TestMediaStorageDir_NotUnderMediaDir(t *testing.T) {
 		{filepath.Join(base, "media"), filepath.Join(base, "media"), false},
 		{filepath.Join(base, "media"), filepath.Join(base, "media-storage"), true},
 		{"", filepath.Join(base, "storage"), true},
+		{filepath.Join(base, "media"), filepath.Join(base, "media", "..recordings"), false},
+		{filepath.Join(base, "media"), filepath.Join(base, "link-into-media"), false},
+		{filepath.Join(base, "media"), filepath.Join(base, "not-yet", "storage"), true},
 	} {
 		err := checkStorageDir(config.Config{MediaDir: c.media, StorageDir: c.storage})
 		if (err == nil) != c.ok {
@@ -62,6 +71,9 @@ func TestFreeForUploads_SubtractsPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(uploads, "x.info"), []byte(`{"ID":"x","Size":1099511627776}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uploads, "x"), nil, 0o644); err != nil { // tusd creates it empty
 		t.Fatal(err)
 	}
 	after, err := freeForUploads(dir)(context.Background())

@@ -71,6 +71,7 @@ titles:
   recording: Recording
   recording_current: Current recording
   recording_uploaded: uploaded
+  recording_waiting: waiting for processing
   recording_none: This title has no recording yet.
   recording_label: Recording file
   recording_hint: "MP4, MOV, MKV, MXF, M4V, WebM or AVI. The file goes in chunks: you can pause, and after a dropped connection or a page reload choose the same file and sending carries on where it stopped."

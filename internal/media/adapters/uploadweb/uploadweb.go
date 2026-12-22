@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tus/tusd/v2/pkg/filelocker"
@@ -45,9 +47,14 @@ type Deps struct {
 // Uploads serves the tus endpoints. Mount Routes inside /admin, behind
 // RequireAdmin.
 type Uploads struct {
-	d   Deps
-	dir string
-	h   *handler.UnroutedHandler
+	d      Deps
+	dir    string
+	h      *handler.UnroutedHandler
+	locker filelocker.FileLocker
+	// createMu makes the space check and the creation of the upload's .info
+	// one step, so two uploads created together cannot both count the same
+	// free space (the check subtracts what uploads already announced).
+	createMu sync.Mutex
 }
 
 // tusLog: tusd logs through x/exp/slog, not log/slog. Its warnings and
@@ -66,7 +73,8 @@ func New(d Deps) (*Uploads, error) {
 	u := &Uploads{d: d, dir: dir}
 	composer := handler.NewStoreComposer()
 	filestore.New(dir).UseIn(composer)
-	filelocker.New(dir).UseIn(composer)
+	u.locker = filelocker.New(dir)
+	u.locker.UseIn(composer)
 	h, err := handler.NewUnroutedHandler(handler.Config{
 		StoreComposer:             composer,
 		BasePath:                  strings.TrimSuffix(d.BaseURL, "/") + BasePath,
@@ -92,10 +100,24 @@ func (u *Uploads) Routes(r chi.Router) {
 		return http.StripPrefix(BasePath, u.h.Middleware(f))
 	}
 	so := r.With(u.d.SameOrigin)
-	so.Method(http.MethodPost, "/uploads/", tus(u.h.PostFile))
+	so.Method(http.MethodPost, "/uploads/", tus(u.create))
 	r.Method(http.MethodHead, "/uploads/{id}", tus(u.head))
 	so.Method(http.MethodPatch, "/uploads/{id}", tus(u.h.PatchFile))
 	so.Method(http.MethodDelete, "/uploads/{id}", tus(u.h.DelFile))
+}
+
+// create serialises upload creation (see createMu). Creation with an upload
+// body is refused, so no stream of bytes can hold the lock; the panel sends
+// data only in PATCH.
+func (u *Uploads) create(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength > 0 || r.Header.Get("Content-Type") == "application/offset+octet-stream" {
+		w.Header().Set("Tus-Resumable", "1.0.0")
+		http.Error(w, "send the data with PATCH", http.StatusBadRequest)
+		return
+	}
+	u.createMu.Lock()
+	defer u.createMu.Unlock()
+	u.h.PostFile(w, r)
 }
 
 func (u *Uploads) preCreate(ev handler.HookEvent) (handler.HTTPResponse, handler.FileInfoChanges, error) {
@@ -158,25 +180,79 @@ func (u *Uploads) finish(ctx context.Context, info handler.FileInfo) error {
 	return nil
 }
 
-// head answers tus HEAD. An upload whose bytes all arrived but whose save
-// failed is finished here: the browser's retry after that failure is a
-// HEAD, and on seeing the full offset it would stop without a new PATCH.
+// head answers tus HEAD, with two cases tusd alone gets wrong for the panel:
+//
+//   - Every byte arrived but the save failed. The browser's retry after that
+//     failure is a HEAD, and on seeing the full offset it would stop without a
+//     new PATCH, so the save is finished here. If it fails again the answer is
+//     423: tus-js-client 4 retries a HEAD only on 423 and starts a brand-new
+//     upload, from byte 0, on any other non-2xx answer.
+//   - The upload was saved (its .info is gone) and the reply to the last PATCH
+//     was lost. It reads as complete, so the browser does not send it again.
 func (u *Uploads) head(w http.ResponseWriter, r *http.Request) {
-	info, ok := u.complete(strings.Trim(r.URL.Path, "/"))
-	if !ok {
+	id := strings.Trim(r.URL.Path, "/")
+	info, ok := u.complete(id)
+	if ok {
+		u.finishOnHead(w, r, info)
+		return
+	}
+	if !validID(id) {
 		u.h.HeadFile(w, r)
 		return
 	}
-	if err := u.finish(r.Context(), info); err != nil {
-		u.d.Log.ErrorContext(r.Context(), "upload.finish_failed", "upload_id", info.ID, "err", err)
-		w.WriteHeader(http.StatusInternalServerError)
+	if _, err := os.Stat(filepath.Join(u.dir, id+".info")); errors.Is(err, fs.ErrNotExist) {
+		size, saved, err := u.d.Service.SavedSize(r.Context(), id)
+		if err != nil {
+			u.d.Log.ErrorContext(r.Context(), "upload.saved_lookup_failed", "upload_id", id, "err", err)
+			tusStatus(w, http.StatusLocked) // retried by the client, not restarted
+			return
+		}
+		if saved {
+			tusDone(w, size)
+			return
+		}
+	}
+	u.h.HeadFile(w, r)
+}
+
+// finishOnHead runs the save under the upload's tus lock, so it never
+// overlaps a PATCH of the same upload. (The save can run twice safely anyway:
+// Adopt and the insert are repeatable. Keep it so.)
+func (u *Uploads) finishOnHead(w http.ResponseWriter, r *http.Request, info handler.FileInfo) {
+	lock, err := u.locker.NewLock(info.ID)
+	if err != nil {
+		tusStatus(w, http.StatusLocked)
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := lock.Lock(ctx, func() {}); err != nil {
+		tusStatus(w, http.StatusLocked)
+		return
+	}
+	defer func() { _ = lock.Unlock() }()
+	if err := u.finish(r.Context(), info); err != nil {
+		u.d.Log.ErrorContext(r.Context(), "upload.finish_failed", "upload_id", info.ID, "err", err)
+		tusStatus(w, http.StatusLocked)
+		return
+	}
+	tusDone(w, info.Size)
+}
+
+func tusStatus(w http.ResponseWriter, status int) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Tus-Resumable", "1.0.0")
-	w.Header().Set("Upload-Offset", strconv.FormatInt(info.Size, 10))
-	w.Header().Set("Upload-Length", strconv.FormatInt(info.Size, 10))
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
+}
+
+func tusDone(w http.ResponseWriter, size int64) {
+	w.Header().Set("Upload-Offset", strconv.FormatInt(size, 10))
+	w.Header().Set("Upload-Length", strconv.FormatInt(size, 10))
+	tusStatus(w, http.StatusOK)
+}
+
+func validID(id string) bool {
+	return id != "" && !strings.ContainsAny(id, `/\`) && !strings.HasPrefix(id, ".")
 }
 
 // complete reads the .info of upload id and reports whether every byte
@@ -184,7 +260,7 @@ func (u *Uploads) head(w http.ResponseWriter, r *http.Request) {
 // .info means a save moved it and then failed.
 func (u *Uploads) complete(id string) (handler.FileInfo, bool) {
 	var info handler.FileInfo
-	if id == "" || strings.ContainsAny(id, `/\`) || strings.HasPrefix(id, ".") {
+	if !validID(id) {
 		return info, false
 	}
 	b, err := os.ReadFile(filepath.Join(u.dir, id+".info"))

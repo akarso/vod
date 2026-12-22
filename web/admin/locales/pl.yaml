@@ -71,6 +71,7 @@ titles:
   recording: Nagranie
   recording_current: Bieżące nagranie
   recording_uploaded: wgrane
+  recording_waiting: czeka na przetwarzanie
   recording_none: Ten tytuł nie ma jeszcze nagrania.
   recording_label: Plik nagrania
   recording_hint: "MP4, MOV, MKV, MXF, M4V, WebM lub AVI. Plik idzie kawałkami: można wstrzymać, a po zerwaniu połączenia albo odświeżeniu strony wybrać ten sam plik i wysyłanie ruszy od miejsca przerwania."

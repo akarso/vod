@@ -57,6 +57,15 @@ func (r *fakeRepo) KnownKeys(_ context.Context, keys []string) (map[string]bool,
 	return out, nil
 }
 
+func (r *fakeRepo) SavedSize(_ context.Context, uploadID string) (int64, bool, error) {
+	for _, a := range r.assets {
+		if a.UploadID == uploadID {
+			return a.SizeBytes, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
 // fakeStorage models files on disk: src paths and stored keys.
 type fakeStorage struct {
 	src     map[string]bool

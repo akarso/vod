@@ -220,3 +220,17 @@ func TestTitles_Exists(t *testing.T) {
 		}
 	}
 }
+
+func TestRepo_SavedSize(t *testing.T) {
+	r, pool := newRepo(t)
+	title := mustTitle(t, pool, "wesele")
+	if _, _, err := r.Insert(context.Background(), asset(title, "up1", t0)); err != nil {
+		t.Fatal(err)
+	}
+	if n, ok, err := r.SavedSize(context.Background(), "up1"); err != nil || !ok || n != 5<<30 {
+		t.Fatalf("SavedSize(up1) = %d, %v, %v", n, ok, err)
+	}
+	if _, ok, err := r.SavedSize(context.Background(), "nope"); err != nil || ok {
+		t.Fatalf("SavedSize(nope) = %v, %v", ok, err)
+	}
+}

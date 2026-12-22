@@ -49,8 +49,10 @@ type opts struct {
 	maxBytes int64 // tusd MaxSize; -1 = same as limits.MaxBytes
 	free     int64
 	disabled bool
-	flaky    bool // the first Insert fails
+	flaky    int // this many first Inserts fail
 	baseURL  string
+	// freeFn, when set, measures free space from the uploads dir (overrides free)
+	freeFn func(uploadsDir string) app.FreeSpace
 }
 
 type env struct {
@@ -60,15 +62,15 @@ type env struct {
 	title   string
 }
 
-// flakyRepo fails its first Insert, like a database that blinked.
+// flakyRepo fails its first fail Inserts, like a database that blinked.
 type flakyRepo struct {
 	app.Repository
-	failed bool
+	fail int
 }
 
 func (f *flakyRepo) Insert(ctx context.Context, a domain.Asset) (bool, []domain.Asset, error) {
-	if !f.failed {
-		f.failed = true
+	if f.fail > 0 {
+		f.fail--
 		return false, nil, errors.New("db blinked")
 	}
 	return f.Repository.Insert(ctx, a)
@@ -110,10 +112,13 @@ func setup(t *testing.T, o opts) env {
 		st = s
 	}
 	var repo app.Repository = mediapg.NewRepo(pool, bus, time.Now)
-	if o.flaky {
-		repo = &flakyRepo{Repository: repo}
+	if o.flaky > 0 {
+		repo = &flakyRepo{Repository: repo, fail: o.flaky}
 	}
 	free := func(context.Context) (int64, error) { return o.free, nil }
+	if o.freeFn != nil {
+		free = o.freeFn(filepath.Join(dir, "uploads"))
+	}
 	svc := app.NewService(repo, st, mediapg.NewTitles(pool), free, o.limits, time.Now)
 	u, err := uploadweb.New(uploadweb.Deps{
 		Service: svc, UploadsDir: filepath.Join(dir, "uploads"), MaxBytes: o.maxBytes, BaseURL: o.baseURL,
@@ -443,7 +448,7 @@ func TestUpload_DownloadDisabled(t *testing.T) {
 // browser retries with HEAD, sees the upload complete and stops: that HEAD
 // must finish the save, or the recording is lost while the panel says done.
 func TestUpload_FinishRetriedViaHead(t *testing.T) {
-	e := setup(t, opts{flaky: true})
+	e := setup(t, opts{flaky: 1})
 	data := film(10)
 	loc := e.mustCreate(t, len(data))
 	resp := patch(t, loc, 0, data)
@@ -479,4 +484,73 @@ func TestUpload_LocationUsesBaseURL(t *testing.T) {
 	if off := offsetOf(t, e.srv.URL+u.Path); off != 0 {
 		t.Fatalf("HEAD offset = %d", off)
 	}
+}
+
+// The save fails again on the browser's HEAD retry (the database is still
+// down). tus-js-client 4 starts a brand-new upload on any non-2xx HEAD except
+// 423, so HEAD must answer 423: the client retries the HEAD instead.
+func TestUpload_HeadFinishFailureIsRetryable(t *testing.T) {
+	e := setup(t, opts{flaky: 2})
+	data := film(10)
+	loc := e.mustCreate(t, len(data))
+	refused(t, patch(t, loc, 0, data), http.StatusInternalServerError)
+	resp := do(t, http.MethodHead, loc, nil, nil)
+	if resp.StatusCode != http.StatusLocked || resp.Header.Get("Tus-Resumable") != "1.0.0" {
+		t.Fatalf("HEAD while the save still fails = %d (Tus-Resumable %q), want 423", resp.StatusCode, resp.Header.Get("Tus-Resumable"))
+	}
+	if off := offsetOf(t, loc); off != len(data) {
+		t.Fatalf("HEAD once the database is back: offset %d", off)
+	}
+	if as := e.assets(t); len(as) != 1 || !bytes.Equal(e.original(t, as[0].key), data) {
+		t.Fatalf("assets = %+v", as)
+	}
+}
+
+// The reply to the last PATCH is lost; the browser asks with HEAD. A saved
+// upload must read as complete, or the client re-sends the whole file.
+func TestUpload_HeadAfterSaveReportsDone(t *testing.T) {
+	e := setup(t, opts{})
+	data := film(10)
+	loc := e.mustCreate(t, len(data))
+	refused(t, patch(t, loc, 0, data), http.StatusNoContent)
+	resp := do(t, http.MethodHead, loc, nil, nil)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Upload-Offset") != "10" || resp.Header.Get("Upload-Length") != "10" {
+		t.Fatalf("HEAD after save = %d offset %q length %q", resp.StatusCode, resp.Header.Get("Upload-Offset"), resp.Header.Get("Upload-Length"))
+	}
+	if n := len(e.assets(t)); n != 1 {
+		t.Fatalf("assets = %d", n)
+	}
+	refused(t, do(t, http.MethodHead, e.srv.URL+"/admin/uploads/unknownid", nil, nil), http.StatusNotFound)
+}
+
+// Two uploads created at the same moment must not both count the same free space.
+func TestUpload_ParallelCreatesShareFreeSpace(t *testing.T) {
+	e := setup(t, opts{freeFn: func(uploads string) app.FreeSpace {
+		return func(context.Context) (int64, error) {
+			pending, err := files.PendingBytes(uploads, time.Now())
+			time.Sleep(100 * time.Millisecond) // both checks overlap unless creation is serialised
+			return 1000 - pending, err
+		}
+	}})
+	codes := make(chan int, 2)
+	for range 2 {
+		go func() {
+			codes <- e.create(t, map[string]string{"title_id": e.title, "filename": "a.mp4"}, 600).StatusCode
+		}()
+	}
+	got := []int{<-codes, <-codes}
+	sort.Ints(got)
+	if got[0] != http.StatusCreated || got[1] != http.StatusInsufficientStorage {
+		t.Fatalf("parallel creates = %v, want one 201 and one 507", got)
+	}
+}
+
+// Creation with an upload body would hold the creation lock while bytes stream.
+func TestUpload_CreateWithBodyRefused(t *testing.T) {
+	e := setup(t, opts{})
+	resp := do(t, http.MethodPost, e.srv.URL+"/admin/uploads/", map[string]string{
+		"Upload-Length": "10", "Content-Type": "application/offset+octet-stream",
+		"Upload-Metadata": metadata(map[string]string{"title_id": e.title, "filename": "a.mp4"}),
+	}, film(10))
+	refused(t, resp, http.StatusBadRequest)
 }

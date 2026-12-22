@@ -34,20 +34,40 @@ type media struct {
 	dir     string
 }
 
-// checkStorageDir: originals must never be under media_dir, which nginx serves.
+// checkStorageDir: originals must never be under media_dir, which nginx
+// serves. Symlinks are resolved; storage_dir may not exist yet.
 func checkStorageDir(cfg config.Config) error {
 	if cfg.StorageDir == "" || cfg.MediaDir == "" {
 		return nil
 	}
-	s, err1 := filepath.Abs(cfg.StorageDir)
-	m, err2 := filepath.Abs(cfg.MediaDir)
+	s, err1 := realPath(cfg.StorageDir)
+	m, err2 := realPath(cfg.MediaDir)
 	if err := errors.Join(err1, err2); err != nil {
 		return err
 	}
-	if rel, err := filepath.Rel(m, s); err == nil && (rel == "." || !strings.HasPrefix(rel, "..")) {
+	rel, err := filepath.Rel(m, s)
+	if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
 		return fmt.Errorf("storage_dir %s is inside media_dir %s, which is served publicly; put recordings elsewhere", cfg.StorageDir, cfg.MediaDir)
 	}
 	return nil
+}
+
+// realPath resolves symlinks in the longest existing prefix of p.
+func realPath(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	rest := ""
+	for dir := abs; ; dir = filepath.Dir(dir) {
+		if r, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(r, rest), nil
+		}
+		if dir == filepath.Dir(dir) {
+			return abs, nil
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+	}
 }
 
 func newMedia(cfg config.Config, pool *pgxpool.Pool, bus *eventbus.Bus, sameOrigin func(http.Handler) http.Handler, log *slog.Logger) (media, error) {
@@ -86,7 +106,7 @@ func freeForUploads(storageDir string) mediaapp.FreeSpace {
 		if err != nil {
 			return 0, err
 		}
-		pending, err := mediafiles.PendingBytes(filepath.Join(storageDir, mediafiles.UploadsDir))
+		pending, err := mediafiles.PendingBytes(filepath.Join(storageDir, mediafiles.UploadsDir), time.Now())
 		if err != nil {
 			return 0, err
 		}

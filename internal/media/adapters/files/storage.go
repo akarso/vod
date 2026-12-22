@@ -167,6 +167,9 @@ func SweepUploads(uploadsDir string, olderThan time.Duration, now time.Time) (in
 		if err != nil {
 			continue
 		}
+		if strings.HasSuffix(e.Name(), ".lock") || strings.HasSuffix(e.Name(), ".stop") {
+			continue // tus lock files, not uploads; a held lock must stay
+		}
 		id, isInfo := strings.CutSuffix(e.Name(), ".info")
 		switch {
 		case !isInfo:
@@ -194,11 +197,19 @@ func SweepUploads(uploadsDir string, olderThan time.Duration, now time.Time) (in
 	return removed, nil
 }
 
+// PendingActive: an upload in progress whose data has not changed for this
+// long no longer reserves space (it is paused or abandoned; the sweep removes
+// it after a week). Otherwise a forgotten 150 GB upload would refuse new ones
+// for a week while df shows the space free.
+const PendingActive = 24 * time.Hour
+
 // PendingBytes is what uploads in progress under uploadsDir have announced
 // but not sent yet: the space they will still take. A new upload's free-space
-// check subtracts it, so two large uploads started together cannot both
-// count the same free space.
-func PendingBytes(uploadsDir string) (int64, error) {
+// check subtracts it, so two large uploads cannot both count the same free
+// space. An upload without its data file is skipped: a save moved it to
+// originals/ (its bytes are on disk already). An unreadable .info is an error,
+// not zero, so the check fails closed.
+func PendingBytes(uploadsDir string, now time.Time) (int64, error) {
 	entries, err := os.ReadDir(uploadsDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
@@ -212,23 +223,32 @@ func PendingBytes(uploadsDir string) (int64, error) {
 		if !ok || !e.Type().IsRegular() {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(uploadsDir, e.Name()))
+		data, err := os.Stat(filepath.Join(uploadsDir, id))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
-			continue // finished or removed meanwhile
+			return 0, fmt.Errorf("pending uploads: %w", err)
+		}
+		if now.Sub(data.ModTime()) > PendingActive {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(uploadsDir, e.Name()))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // finished meanwhile
+		}
+		if err != nil {
+			return 0, fmt.Errorf("pending uploads: %w", err)
 		}
 		var info struct {
 			Size           int64
 			SizeIsDeferred bool
 		}
-		if json.Unmarshal(b, &info) != nil || info.SizeIsDeferred || info.Size <= 0 {
-			continue
+		if err := json.Unmarshal(b, &info); err != nil {
+			return 0, fmt.Errorf("pending uploads: %s: %w", e.Name(), err)
 		}
-		sent := int64(0)
-		if st, err := os.Stat(filepath.Join(uploadsDir, id)); err == nil {
-			sent = st.Size()
-		}
-		if info.Size > sent {
-			total += info.Size - sent
+		if !info.SizeIsDeferred && info.Size > data.Size() {
+			total += info.Size - data.Size()
 		}
 	}
 	return total, nil

@@ -566,6 +566,12 @@ func TestTitles_RecordingSection(t *testing.T) {
 			t.Errorf("edit page lacks %q", want)
 		}
 	}
+	if !strings.Contains(body, "czeka na przetwarzanie") {
+		t.Error("an uploaded recording must say it waits for processing")
+	}
+	if pub, rec, img := strings.Index(body, `action="/admin/titles/`+id+`/publish"`), strings.Index(body, `id="rec-h"`), strings.Index(body, `id="img-h"`); pub >= rec || rec >= img {
+		t.Errorf("recording section must sit between publication and images (publish %d, recording %d, images %d)", pub, rec, img)
+	}
 	if strings.Index(body, "upload.js") > strings.Index(body, "alpine.min.js") {
 		t.Error("upload.js must load before Alpine, so its alpine:init listener is in place")
 	}

@@ -122,6 +122,15 @@ func (r *Repo) KnownKeys(ctx context.Context, keys []string) (map[string]bool, e
 	return out, nil
 }
 
+// SavedSize is the size of the asset stored from upload uploadID, if any.
+func (r *Repo) SavedSize(ctx context.Context, uploadID string) (int64, bool, error) {
+	rows, err := gen.New(r.pool).SavedSize(ctx, uploadID)
+	if err != nil || len(rows) == 0 {
+		return 0, false, err
+	}
+	return rows[0], true, nil
+}
+
 func toDomain(a gen.Asset) domain.Asset {
 	out := domain.Asset{
 		ID: a.ID.String(), TitleID: a.TitleID.String(), State: domain.AssetState(a.State),
