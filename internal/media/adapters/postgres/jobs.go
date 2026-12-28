@@ -498,7 +498,7 @@ func (r *Repo) Retry(ctx context.Context, assetID, by string) error {
 				return domain.ErrJobState
 			}
 		}
-		n, err := q.InsertJob(ctx, gen.InsertJobParams{ID: uuid.New(), AssetID: id, CreatedBy: author})
+		n, err := q.InsertJob(ctx, gen.InsertJobParams{ID: uuid.New(), AssetID: id, CreatedBy: author, Kind: jobKindEncode})
 		if err != nil {
 			return err
 		}
@@ -546,7 +546,7 @@ func renditionsOf(rows []gen.RenditionsRow) []domain.Rendition {
 // the assets it supersedes, inside Insert's transaction.
 func (r *Repo) enqueue(ctx context.Context, tx pgx.Tx, a uuid.UUID, title uuid.UUID, by pgtype.UUID, old []gen.Asset) error {
 	q := gen.New(tx)
-	if _, err := q.InsertJob(ctx, gen.InsertJobParams{ID: uuid.New(), AssetID: a, CreatedBy: by}); err != nil {
+	if _, err := q.InsertJob(ctx, gen.InsertJobParams{ID: uuid.New(), AssetID: a, CreatedBy: by, Kind: jobKindEncode}); err != nil {
 		return fmt.Errorf("queue encoding: %w", err)
 	}
 	if len(old) == 0 {

@@ -43,7 +43,7 @@ func (q *Queries) AssetStates(ctx context.Context, ids []uuid.UUID) ([]AssetStat
 }
 
 const currentAsset = `-- name: CurrentAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev
 FROM assets
 WHERE title_id = $1 AND state <> 'superseded'
 ORDER BY created_at DESC, id DESC
@@ -73,6 +73,7 @@ func (q *Queries) CurrentAsset(ctx context.Context, titleID uuid.UUID) ([]Asset,
 			&i.Width,
 			&i.Height,
 			&i.HasAudio,
+			&i.SubtitlesRev,
 		); err != nil {
 			return nil, err
 		}
@@ -85,7 +86,7 @@ func (q *Queries) CurrentAsset(ctx context.Context, titleID uuid.UUID) ([]Asset,
 }
 
 const getAsset = `-- name: GetAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev
 FROM assets WHERE id = $1
 `
 
@@ -112,6 +113,7 @@ func (q *Queries) GetAsset(ctx context.Context, id uuid.UUID) ([]Asset, error) {
 			&i.Width,
 			&i.Height,
 			&i.HasAudio,
+			&i.SubtitlesRev,
 		); err != nil {
 			return nil, err
 		}
@@ -222,7 +224,7 @@ func (q *Queries) KnownKeys(ctx context.Context, dollar_1 []string) ([]string, e
 }
 
 const lockAsset = `-- name: LockAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev
 FROM assets WHERE id = $1 FOR UPDATE
 `
 
@@ -249,6 +251,7 @@ func (q *Queries) LockAsset(ctx context.Context, id uuid.UUID) ([]Asset, error) 
 			&i.Width,
 			&i.Height,
 			&i.HasAudio,
+			&i.SubtitlesRev,
 		); err != nil {
 			return nil, err
 		}
@@ -307,7 +310,7 @@ func (q *Queries) MarkAssetReady(ctx context.Context, id uuid.UUID) error {
 }
 
 const playingAsset = `-- name: PlayingAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev
 FROM assets WHERE title_id = $1 AND state = 'ready'
 `
 
@@ -334,6 +337,7 @@ func (q *Queries) PlayingAsset(ctx context.Context, titleID uuid.UUID) ([]Asset,
 			&i.Width,
 			&i.Height,
 			&i.HasAudio,
+			&i.SubtitlesRev,
 		); err != nil {
 			return nil, err
 		}
@@ -409,7 +413,7 @@ func (q *Queries) SavedSize(ctx context.Context, uploadID string) ([]int64, erro
 const supersedeOthers = `-- name: SupersedeOthers :many
 UPDATE assets SET state = 'superseded'
 WHERE title_id = $1 AND id <> $2 AND state NOT IN ('superseded', 'ready')
-RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev
 `
 
 type SupersedeOthersParams struct {
@@ -440,6 +444,7 @@ func (q *Queries) SupersedeOthers(ctx context.Context, arg SupersedeOthersParams
 			&i.Width,
 			&i.Height,
 			&i.HasAudio,
+			&i.SubtitlesRev,
 		); err != nil {
 			return nil, err
 		}
@@ -454,7 +459,7 @@ func (q *Queries) SupersedeOthers(ctx context.Context, arg SupersedeOthersParams
 const supersedeOthersForReady = `-- name: SupersedeOthersForReady :many
 UPDATE assets SET state = 'superseded'
 WHERE title_id = $1 AND id <> $2 AND state <> 'superseded'
-RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev
 `
 
 type SupersedeOthersForReadyParams struct {
@@ -485,6 +490,7 @@ func (q *Queries) SupersedeOthersForReady(ctx context.Context, arg SupersedeOthe
 			&i.Width,
 			&i.Height,
 			&i.HasAudio,
+			&i.SubtitlesRev,
 		); err != nil {
 			return nil, err
 		}
