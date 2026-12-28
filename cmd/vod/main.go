@@ -209,7 +209,7 @@ func runServe(e env) error {
 	}()
 	idWeb := identityweb.New(identityweb.Deps{Svc: idSvc, Admin: adminR, AdminStatic: theme.NewStatic(adminweb.FS, vendor.FS), Engine: get,
 		SiteName: e.cfg.SiteName, ViewerAccounts: e.cfg.ViewerAccounts, BaseURL: e.cfg.BaseURL, TrustedProxies: e.cfg.TrustedProxies, Log: log})
-	med, err := newMedia(e.cfg, pool, bus, idWeb.SameOrigin, log)
+	med, err := newMedia(e.cfg, pool, bus, idWeb.SameOrigin, engine.Locales(), log)
 	if err != nil {
 		return err
 	}

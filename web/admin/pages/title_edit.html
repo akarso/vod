@@ -89,7 +89,7 @@
   <h2 id="rec-h">{{ t "titles.recording" }}</h2>
   {{ if .Has }}
   <p>{{ t "titles.recording_current" }}: <strong>{{ .Name }}</strong>, {{ .Size }}, {{ t "titles.recording_uploaded" }} {{ .UploadedAt }}.</p>
-  {{ $active := or (eq .Status "queued") (eq .Status "running") }}
+  {{ $active := or (eq .Status "queued") (eq .Status "running") (eq .Status "repacking") }}
   <div class="rec-status" x-data="recording" data-status-url="/admin/titles/{{ $.ID }}/recording/status"
     data-status="{{ .Status }}"{{ if $active }} data-active="true"{{ end }}{{ if .EncoderDown }} data-encoder-down="true"{{ end }}>
     {{ if eq .Status "queued" }}
@@ -97,9 +97,14 @@
     {{ else if eq .Status "running" }}
     <p aria-live="polite">{{ t "titles.recording_running" }}: <span x-ref="pct">{{ .Pct }}</span>%<span x-ref="etaWrap"{{ if not .ETA }} hidden{{ end }}>, {{ t "titles.recording_eta" }} <span x-ref="eta">{{ .ETA }}</span></span>.</p>
     <progress max="100" value="{{ .Pct }}" x-ref="bar" aria-label="{{ t "titles.recording_job_progress" }}"></progress>
-    {{ else if or (eq .Status "ready") (eq .Status "encoded") }}
-    <p>{{ if eq .Status "ready" }}{{ t "titles.recording_ready" }}{{ else }}{{ t "titles.recording_encoded" }}{{ end }}: {{ .Duration }}, {{ t "titles.recording_qualities" }} {{ .Qualities }}.</p>
+    {{ else if or (eq .Status "ready") (eq .Status "encoded") (eq .Status "repacking") }}
+    <p>{{ if eq .Status "encoded" }}{{ t "titles.recording_encoded" }}{{ else }}{{ t "titles.recording_ready" }}{{ end }}: {{ .Duration }}, {{ t "titles.recording_qualities" }} {{ .Qualities }}.</p>
     <img class="rec-thumb" src="{{ .ThumbURL }}" alt="{{ t "titles.recording_thumb_alt" }}" width="320" loading="lazy">
+    {{ if eq .Status "repacking" }}<p aria-live="polite">{{ t "titles.recording_repacking" }}</p>{{ end }}
+    {{ if .RepackFailed }}
+    <p class="error">{{ t "titles.recording_repack_failed" }} {{ t (printf "titles.recording_error.%s" .ErrorCode) }}</p>
+    {{ if .ErrorDetail }}<details><summary>{{ t "titles.recording_details" }}</summary><pre>{{ .ErrorDetail }}</pre></details>{{ end }}
+    {{ end }}
     {{ else if eq .Status "failed" }}
     <p class="error">{{ t "titles.recording_failed" }}: {{ t (printf "titles.recording_error.%s" .ErrorCode) }}{{ if .UploadOther }} {{ t "titles.recording_upload_other" }}{{ end }}</p>
     {{ if .ErrorDetail }}<details><summary>{{ t "titles.recording_details" }}</summary><pre>{{ .ErrorDetail }}</pre></details>{{ end }}
@@ -116,6 +121,51 @@
     <form method="post" action="/admin/titles/{{ $.ID }}/recording/retry"><button class="primary" type="submit">{{ t "titles.recording_retry" }}</button></form>
     {{ end }}
     {{ if $active }}<noscript><p><a href="/admin/titles/{{ $.ID }}">{{ t "titles.recording_refresh" }}</a></p></noscript>{{ end }}
+  </div>
+  {{ $rec := . }}
+  <div id="subtitles" class="subtitles">
+    {{ with .SubtitleError }}<p class="error" role="alert">{{ . }}</p>{{ end }}
+    {{ if eq .WarnNoSubtitles "live" }}<p class="error">{{ t "titles.subtitles_warn_live" }}</p>{{ else if eq .WarnNoSubtitles "pending" }}<p>{{ t "titles.subtitles_warn_pending" }}</p>{{ end }}
+    {{ range .Subtitles }}
+    {{ $base := printf "/admin/titles/%s/recording/%s/subtitles" $.ID .AssetID }}
+    <h3>{{ if .Playing }}{{ t "titles.subtitles_playing" }}{{ else }}{{ t "titles.subtitles" }}{{ end }}</h3>
+    {{ if .List }}
+    <table>
+      <tbody>
+      {{ range .List }}
+        <tr>
+          <th scope="row">{{ t (printf "titles.lang.%s" .Lang) }}</th>
+          <td>{{ printf (t "titles.subtitles_cues") .Cues }}, {{ t "titles.subtitles_updated" }} {{ .UpdatedAt }}</td>
+          <td>
+            <details><summary>{{ t "titles.subtitles_replace" }}</summary>
+              <form method="post" action="{{ $base }}" enctype="multipart/form-data">
+                <input type="hidden" name="lang" value="{{ .Lang }}">
+                <label>{{ t "titles.subtitles_file" }} <input type="file" name="file" accept=".vtt,.srt" required></label>
+                <button type="submit">{{ t "titles.subtitles_replace" }}</button>
+              </form>
+            </details>
+            <form method="post" action="{{ $base }}/{{ .Lang }}/delete" onsubmit="return confirm('{{ t "titles.subtitles_confirm_delete" }}')"><button type="submit">{{ t "titles.subtitles_delete" }}</button></form>
+          </td>
+        </tr>
+      {{ end }}
+      </tbody>
+    </table>
+    {{ else }}
+    <p>{{ t "titles.subtitles_none" }}</p>
+    {{ end }}
+    {{ if .CanCopy }}
+    <form method="post" action="{{ $base }}/copy"><button type="submit">{{ t "titles.subtitles_copy" }}</button></form>
+    <p class="hint">{{ t "titles.subtitles_copy_hint" }}</p>
+    {{ end }}
+    <form class="form" method="post" action="{{ $base }}" enctype="multipart/form-data">
+      <label for="sub-lang-{{ .AssetID }}">{{ t "titles.subtitles_lang" }}</label>
+      <select id="sub-lang-{{ .AssetID }}" name="lang">{{ range $rec.SubtitleLangs }}<option value="{{ . }}">{{ t (printf "titles.lang.%s" .) }}</option>{{ end }}</select>
+      <label for="sub-file-{{ .AssetID }}">{{ t "titles.subtitles_file" }}</label>
+      <input id="sub-file-{{ .AssetID }}" type="file" name="file" accept=".vtt,.srt" required aria-describedby="sub-hint-{{ .AssetID }}">
+      <p class="hint" id="sub-hint-{{ .AssetID }}">{{ t "titles.subtitles_hint" }}</p>
+      <button class="primary" type="submit">{{ t "titles.subtitles_upload" }}</button>
+    </form>
+    {{ end }}
   </div>
   {{ else }}
   <p>{{ t "titles.recording_none" }}</p>

@@ -102,6 +102,35 @@ titles:
     stalled: Przetwarzanie stanęło na 10 minut bez postępu; spróbuj ponownie albo sprawdź plik i logi encodera.
     packaging: Pakowanie strumienia nie powiodło się.
     stream_check: Strumień jest niekompletny.
+  recording_repacking: Aktualizowanie strumienia (napisy)…
+  recording_repack_failed: Nie udało się zaktualizować strumienia; widzowie oglądają poprzednią wersję.
+  subtitles: Napisy
+  subtitles_playing: Napisy oglądanego nagrania
+  subtitles_none: Brak napisów.
+  subtitles_cues: "napisy: %d"
+  subtitles_updated: zmienione
+  subtitles_replace: Zastąp
+  subtitles_delete: Usuń
+  subtitles_confirm_delete: Usunąć te napisy?
+  subtitles_lang: Język
+  subtitles_file: Plik napisów
+  subtitles_hint: "WebVTT (.vtt) lub SRT (.srt), UTF-8, do 1 MB. Napisy w wybranym języku zastąpią dotychczasowe; strumień zaktualizuje się w tle."
+  subtitles_upload: Wgraj napisy
+  subtitles_copy: Skopiuj napisy z poprzedniego nagrania
+  subtitles_copy_hint: Sprawdź synchronizację, jeśli nagranie się zmieniło.
+  subtitles_warn_live: Nowe nagranie nie ma napisów, poprzednie miało.
+  subtitles_warn_pending: Nowe nagranie nie będzie miało napisów, oglądane ma.
+  subtitles_error_line: "Linia %d: %s"
+  subtitles_error:
+    too_large: Plik jest za duży (najwyżej 1 MB).
+    encoding: Plik nie jest w UTF-8. Zapisz go jako UTF-8 i wgraj ponownie.
+    header: To nie jest plik WebVTT ani SRT.
+    timing: Niepoprawny czas napisu.
+    order: Napis kończy się przed swoim początkiem.
+    empty_text: Napis bez tekstu.
+    no_cues: W pliku nie ma napisów.
+    too_long: Napis kończy się po końcu nagrania.
+    no_file: Wybierz plik napisów.
   recording_none: Ten tytuł nie ma jeszcze nagrania.
   recording_label: Plik nagrania
   recording_hint: "MP4, MOV, MKV, MXF, M4V, WebM lub AVI. Plik idzie kawałkami: można wstrzymać, a po zerwaniu połączenia albo odświeżeniu strony wybrać ten sam plik i wysyłanie ruszy od miejsca przerwania."
@@ -137,6 +166,9 @@ titles:
     image_added: Dodano zdjęcie.
     image_first: Zmieniono pierwsze zdjęcie.
     image_deleted: Usunięto zdjęcie.
+    subtitles_saved: Zapisano napisy.
+    subtitles_deleted: Usunięto napisy.
+    subtitles_copied: Skopiowano napisy z poprzedniego nagrania.
 err:
   required: To pole jest wymagane.
   too_long: Tekst jest za długi.

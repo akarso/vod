@@ -72,7 +72,8 @@ func realPath(p string) (string, error) {
 	}
 }
 
-func newMedia(cfg config.Config, pool *pgxpool.Pool, bus *eventbus.Bus, sameOrigin func(http.Handler) http.Handler, log *slog.Logger) (media, error) {
+// langs are the site's locales: the languages subtitles may be in.
+func newMedia(cfg config.Config, pool *pgxpool.Pool, bus *eventbus.Bus, sameOrigin func(http.Handler) http.Handler, langs []string, log *slog.Logger) (media, error) {
 	if err := checkStorageDir(cfg); err != nil {
 		return media{}, err
 	}
@@ -87,7 +88,7 @@ func newMedia(cfg config.Config, pool *pgxpool.Pool, bus *eventbus.Bus, sameOrig
 		st, files = s, s
 	}
 	free := freeForUploads(cfg.StorageDir)
-	svc := mediaapp.NewService(mediapg.NewRepo(pool, bus, time.Now), st, mediapg.NewTitles(pool), free, limits, time.Now)
+	svc := mediaapp.NewService(mediapg.NewRepo(pool, bus, time.Now), st, mediapg.NewTitles(pool), free, limits, time.Now).WithSubtitleLangs(langs)
 	m := media{svc: svc}
 	if st == nil {
 		return m, nil
@@ -138,9 +139,27 @@ func (m media) recording(cfg config.Config, locale string) func(context.Context,
 		vm.Status, vm.Pct, vm.ETA, vm.Duration, vm.Qualities = v.Status, v.Pct, v.ETA, v.Duration, v.Qualities
 		vm.ErrorCode, vm.ErrorDetail, vm.ThumbURL = v.ErrorCode, v.ErrorDetail, v.ThumbURL
 		vm.CanCancel, vm.CanRetry, vm.UploadOther, vm.EncoderDown = v.CanCancel, v.CanRetry, v.UploadOther, v.EncoderDown
-		vm.PlayingSince = v.PlayingSince
+		vm.PlayingSince, vm.RepackFailed = v.PlayingSince, v.RepackFailed
+		fillSubtitles(&vm, rs)
 		return vm, nil
 	}
+}
+
+// fillSubtitles adds the subtitle blocks: the current recording's, and the
+// watched one's while a newer recording is processed.
+func fillSubtitles(vm *catalogadmin.RecordingVM, rs mediaapp.RecordingStatus) {
+	block := func(id string, playing bool, subs []domain.SubtitleInfo, canCopy bool) catalogadmin.SubtitlesVM {
+		b := catalogadmin.SubtitlesVM{AssetID: id, Playing: playing, CanCopy: canCopy}
+		for _, s := range subs {
+			b.List = append(b.List, catalogadmin.SubtitleVM{Lang: s.Lang, Cues: s.Cues, UpdatedAt: s.UpdatedAt.Local().Format("2006-01-02 15:04")})
+		}
+		return b
+	}
+	vm.Subtitles = []catalogadmin.SubtitlesVM{block(rs.Asset.ID, false, rs.Subtitles, rs.CanCopy)}
+	if p := rs.Playing; p != nil && p.ID != rs.Asset.ID {
+		vm.Subtitles = append(vm.Subtitles, block(p.ID, true, rs.PlayingSubtitles, rs.CanCopyPlaying))
+	}
+	vm.WarnNoSubtitles = recordingweb.SubtitleWarning(rs)
 }
 
 // humanSize: "4,5 GB" in Polish, "4.5 GB" in English; MB below 1 GB.

@@ -25,6 +25,24 @@ type fakeSvc struct {
 	cancelled []string
 	retried   [][2]string
 	retryErr  error
+
+	subCalls []string // "op title asset lang by"
+	subData  []byte
+	subErr   error
+}
+
+func (f *fakeSvc) UploadSubtitles(_ context.Context, title, asset, lang string, data []byte, by string) error {
+	f.subCalls = append(f.subCalls, "upload "+title+" "+asset+" "+lang+" "+by)
+	f.subData = data
+	return f.subErr
+}
+func (f *fakeSvc) DeleteSubtitles(_ context.Context, title, asset, lang string) error {
+	f.subCalls = append(f.subCalls, "delete "+title+" "+asset+" "+lang)
+	return f.subErr
+}
+func (f *fakeSvc) CopySubtitles(_ context.Context, title, asset, by string) error {
+	f.subCalls = append(f.subCalls, "copy "+title+" "+asset+" "+by)
+	return f.subErr
 }
 
 func (f *fakeSvc) Status(context.Context, string) (app.RecordingStatus, error) { return f.rs, f.err }

@@ -6,7 +6,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	catalogadmin "github.com/akarso/vod/internal/catalog/adapters/adminweb"
+	mediaapp "github.com/akarso/vod/internal/media/app"
+	"github.com/akarso/vod/internal/media/domain"
 	"github.com/akarso/vod/internal/platform/config"
 )
 
@@ -82,5 +86,33 @@ func TestFreeForUploads_SubtractsPending(t *testing.T) {
 	}
 	if d := before - after; d < 1<<40-1<<30 || d > 1<<40+1<<30 {
 		t.Fatalf("free went from %d to %d; want about 1 TiB less", before, after)
+	}
+}
+
+func TestFillSubtitles(t *testing.T) {
+	at := time.Date(2026, 12, 28, 10, 0, 0, 0, time.Local)
+	ready := &domain.Asset{ID: "a0", State: domain.StateReady}
+	newer := &domain.Asset{ID: "a1", State: domain.StateUploaded}
+	rs := mediaapp.RecordingStatus{Asset: newer, Playing: ready, CanCopy: true,
+		PlayingSubtitles: []domain.SubtitleInfo{{Lang: "pl", Cues: 12, UpdatedAt: at}}}
+	var vm catalogadmin.RecordingVM
+	fillSubtitles(&vm, rs)
+	if len(vm.Subtitles) != 2 {
+		t.Fatalf("blocks = %+v", vm.Subtitles)
+	}
+	cur, play := vm.Subtitles[0], vm.Subtitles[1]
+	if cur.AssetID != "a1" || cur.Playing || !cur.CanCopy || len(cur.List) != 0 {
+		t.Errorf("current block = %+v", cur)
+	}
+	if play.AssetID != "a0" || !play.Playing || play.CanCopy || len(play.List) != 1 || play.List[0] != (catalogadmin.SubtitleVM{Lang: "pl", Cues: 12, UpdatedAt: "2026-12-28 10:00"}) {
+		t.Errorf("playing block = %+v", play)
+	}
+	if vm.WarnNoSubtitles != "pending" {
+		t.Errorf("warning = %q", vm.WarnNoSubtitles)
+	}
+	vm = catalogadmin.RecordingVM{}
+	fillSubtitles(&vm, mediaapp.RecordingStatus{Asset: ready, Playing: ready})
+	if len(vm.Subtitles) != 1 || vm.Subtitles[0].Playing {
+		t.Errorf("one recording: %+v", vm.Subtitles)
 	}
 }

@@ -266,7 +266,7 @@ func parseStamp(s string, sep byte) (int64, bool) {
 	}
 	var v [3]int64
 	for k, p := range parts {
-		if len(p) < 2 && !(k == 0 && len(parts) == 3) {
+		if len(p) < 2 && (k != 0 || len(parts) != 3) { // only a leading hour may have one digit
 			return 0, false
 		}
 		n, ok := digits(p)
