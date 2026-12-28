@@ -181,3 +181,46 @@ func TestRepo_ChangeOnWatchedDuringCopyPackaging(t *testing.T) {
 		t.Errorf("copy's jobs = %v, want a repack for the fix", got)
 	}
 }
+
+// A fix too long for the newer recording leaves its copy as it was, and
+// says so: the copy is behind. A later fix that fits catches it up.
+func TestRepo_ChangeOnWatchedTooLongMarksCopyBehind(t *testing.T) {
+	r, _, pool, a, b := watchedWithCopy(t)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `UPDATE assets SET duration_ms = 4000 WHERE id = $1`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	const long = "WEBVTT\n\n00:00:05.000 --> 00:00:06.000\nZa długie\n"
+	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, long), ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := body(t, pool, b.ID, "pl"); got != vtt2 {
+		t.Errorf("newer pl = %q, want the old copy", got)
+	}
+	if infos, _ := r.Subtitles(ctx, b.ID); len(infos) != 1 || !infos[0].Behind || infos[0].CopiedFrom != a.ID {
+		t.Errorf("newer infos = %+v, want a copy marked behind", infos)
+	}
+	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
+		t.Fatal(err)
+	}
+	if infos, _ := r.Subtitles(ctx, b.ID); len(infos) != 1 || infos[0].Behind || body(t, pool, b.ID, "pl") != vtt1 {
+		t.Errorf("after a fix that fits: %+v", infos)
+	}
+}
+
+// Deleting the watched recording's only copied language ends the link:
+// a later upload there does not reach the newer one (the panel warns that
+// it lacks the language).
+func TestRepo_DeleteThenUploadOnWatchedEndsLink(t *testing.T) {
+	r, _, pool, a, b := watchedWithCopy(t)
+	ctx := context.Background()
+	if err := r.DeleteSubtitle(ctx, a.ID, "pl"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := body(t, pool, b.ID, "pl"); got != "" {
+		t.Errorf("newer pl = %q, want none", got)
+	}
+}

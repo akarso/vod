@@ -153,3 +153,16 @@ func TestFillSubtitles_Copies(t *testing.T) {
 		t.Errorf("no copies: %+v", vm.Subtitles[1])
 	}
 }
+
+func TestFillSubtitles_Behind(t *testing.T) {
+	ready := &domain.Asset{ID: "a0", State: domain.StateReady}
+	newer := &domain.Asset{ID: "a1", State: domain.StateUploaded}
+	rs := mediaapp.RecordingStatus{Asset: newer, Playing: ready,
+		Subtitles:        []domain.SubtitleInfo{{Lang: "pl", CopiedFrom: "a0", Behind: true}},
+		PlayingSubtitles: []domain.SubtitleInfo{{Lang: "pl"}}}
+	var vm catalogadmin.RecordingVM
+	fillSubtitles(&vm, rs, nil)
+	if row := vm.Subtitles[0].List[0]; !row.Behind || !row.FromPlaying {
+		t.Errorf("row = %+v", row)
+	}
+}

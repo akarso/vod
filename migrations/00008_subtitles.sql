@@ -5,7 +5,8 @@
 -- packages a ready recording again (new subtitles); it goes first in the
 -- queue. copied_from is the recording a copy came from (the copy button,
 -- a reencode); changes there reach the copy while it is not the
--- watched one. NULL: uploaded for this recording.
+-- watched one. NULL: uploaded for this recording. copy_behind: a change
+-- there did not fit this recording's length, so the copy is older.
 CREATE TABLE asset_subtitles (
     asset_id    uuid        NOT NULL REFERENCES assets (id) ON DELETE CASCADE,
     lang        text        NOT NULL,
@@ -15,8 +16,10 @@ CREATE TABLE asset_subtitles (
     uploaded_by uuid        NULL,
     updated_at  timestamptz NOT NULL,
     copied_from uuid        NULL REFERENCES assets (id) ON DELETE SET NULL,
+    copy_behind boolean     NOT NULL DEFAULT false,
     PRIMARY KEY (asset_id, lang)
 );
+CREATE INDEX asset_subtitles_copied_from ON asset_subtitles (copied_from) WHERE copied_from IS NOT NULL;
 ALTER TABLE assets ADD COLUMN subtitles_rev int NOT NULL DEFAULT 0;
 ALTER TABLE encoding_jobs ADD COLUMN kind text NOT NULL DEFAULT 'encode' CHECK (kind IN ('encode', 'repack'));
 

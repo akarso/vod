@@ -92,6 +92,7 @@ type SubtitleVM struct {
 	Cues        int
 	UpdatedAt   string
 	FromPlaying bool // a copy of the watched recording's; its changes come here too
+	Behind      bool // a change there did not fit this recording's length
 }
 
 // uploadSlack is room for the multipart envelope and the other fields of the upload form.

@@ -84,8 +84,9 @@ const (
 	CodeFilesMissing = "files_missing"
 )
 
-// Permanent reports whether a failure is about the file itself: retrying
-// cannot help, another file is needed.
+// Permanent reports whether retrying cannot help: the file itself is the
+// problem (another file is needed), or a ready recording's encoded files
+// are gone (vod media:reencode encodes it again).
 func Permanent(code string) bool {
 	switch code {
 	case CodeUnreadable, CodeNoVideo, CodeEmpty, CodeTooSmall, CodeHDR, CodeFilesMissing:

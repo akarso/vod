@@ -122,6 +122,7 @@ titles:
   subtitles_copy_hint: Sprawdź synchronizację, jeśli nagranie się zmieniło.
   subtitles_warn_live: Nowe nagranie nie ma napisów, poprzednie miało.
   subtitles_warn_pending: Nowe nagranie nie będzie miało wszystkich napisów, które ma oglądane.
+  subtitles_behind: "Uwaga: ostatnia zmiana w oglądanym nagraniu nie zmieściła się w długości tego nagrania, więc te napisy są starsze. Wgraj poprawione dla tego nagrania."
   subtitles_from_playing: kopia napisów oglądanego nagrania; ich zmiany trafiają też tutaj
   subtitles_reaches_newer: "Zmiany (poprawki, usunięcie, nowy język) trafią też do nowszego nagrania, które ma kopię tych napisów, o ile napisy zmieszczą się w jego długości."
   subtitles_error_line: "Linia %d: %s"

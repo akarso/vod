@@ -45,6 +45,7 @@ type AssetSubtitle struct {
 	UploadedBy pgtype.UUID
 	UpdatedAt  time.Time
 	CopiedFrom pgtype.UUID
+	CopyBehind bool
 }
 
 type Collection struct {

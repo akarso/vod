@@ -75,7 +75,7 @@ func (r *Repo) changeSubtitles(ctx context.Context, assetID, by string, change f
 		if !ready || spread == nil {
 			return nil
 		}
-		copies, err := q.CopiesOf(ctx, optUUID(assetID))
+		copies, err := q.CopiesOf(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -121,7 +121,8 @@ func bumpSubtitles(ctx context.Context, q *gen.Queries, id uuid.UUID, ready bool
 
 // SetSubtitle stores (or replaces) the asset's subtitles in lang, as
 // uploaded for it. On the watched recording they also go to its copies
-// that have none in lang or a copy, if they fit the copy's length.
+// that have none in lang or a copy, if they fit the copy's length; a copy
+// they do not fit is marked as behind.
 func (r *Repo) SetSubtitle(ctx context.Context, assetID, lang string, p domain.ParsedSubtitles, by string) error {
 	upsert := func(q *gen.Queries, id uuid.UUID, from pgtype.UUID) error {
 		return q.UpsertSubtitle(ctx, gen.UpsertSubtitleParams{
@@ -132,7 +133,14 @@ func (r *Repo) SetSubtitle(ctx context.Context, assetID, lang string, p domain.P
 		return true, upsert(q, id, pgtype.UUID{})
 	}, func(q *gen.Queries, from uuid.UUID, to gen.CopiesOfRow) (bool, error) {
 		none, isCopy, err := copiedFrom(ctx, q, from, to.ID, lang)
-		if err != nil || (!none && !isCopy) || p.Fits(to.DurationMs.Int64) != nil {
+		if err != nil || (!none && !isCopy) {
+			return false, err
+		}
+		if p.Fits(to.DurationMs.Int64) != nil {
+			// Too long for it: the copy stays as it was, marked as behind.
+			if isCopy {
+				err = q.MarkCopyBehind(ctx, gen.MarkCopyBehindParams{AssetID: to.ID, Lang: lang})
+			}
 			return false, err
 		}
 		return true, upsert(q, to.ID, pgtype.UUID{Bytes: from, Valid: true})
@@ -182,7 +190,7 @@ func (r *Repo) Subtitles(ctx context.Context, assetID string) ([]domain.Subtitle
 	}
 	out := make([]domain.SubtitleInfo, len(rows))
 	for i, x := range rows {
-		out[i] = domain.SubtitleInfo{Lang: x.Lang, Cues: int(x.Cues), UpdatedAt: x.UpdatedAt}
+		out[i] = domain.SubtitleInfo{Lang: x.Lang, Cues: int(x.Cues), UpdatedAt: x.UpdatedAt, Behind: x.CopyBehind}
 		if x.CopiedFrom.Valid {
 			out[i].CopiedFrom = uuid.UUID(x.CopiedFrom.Bytes).String()
 		}

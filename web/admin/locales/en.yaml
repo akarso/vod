@@ -122,6 +122,7 @@ titles:
   subtitles_copy_hint: Check the timing if the recording changed.
   subtitles_warn_live: The new recording has no subtitles; the previous one had.
   subtitles_warn_pending: The new recording will lack subtitles the one viewers watch has.
+  subtitles_behind: "Note: the last change on the watched recording did not fit this recording's length, so these subtitles are older. Upload corrected ones for this recording."
   subtitles_from_playing: a copy of the watched recording's subtitles; changes there come here too
   subtitles_reaches_newer: "Changes (fixes, deletion, a new language) also go to the newer recording, which holds a copy of these subtitles, if they fit its length."
   subtitles_error_line: "Line %d: %s"

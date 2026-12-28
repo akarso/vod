@@ -62,6 +62,9 @@ type SubtitleInfo struct {
 	// CopiedFrom is the recording they were copied from (the copy button,
 	// a reencode); "" when uploaded for this one.
 	CopiedFrom string
+	// Behind: a later change there did not fit this recording's length,
+	// so this copy is older than the source.
+	Behind bool
 }
 
 // subtitleSlackMS: how far the last cue may run past the recording.

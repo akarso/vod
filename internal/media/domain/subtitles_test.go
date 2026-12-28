@@ -115,3 +115,11 @@ func TestSubtitleLangKnown(t *testing.T) {
 		}
 	}
 }
+
+// deploy/nginx/vod.conf redirects bodies over 4m with sub_err=too_large:
+// renaming the code breaks that message.
+func TestSubTooLargeMatchesNginx(t *testing.T) {
+	if SubTooLarge != "too_large" {
+		t.Errorf("SubTooLarge = %q; update deploy/nginx/vod.conf", SubTooLarge)
+	}
+}

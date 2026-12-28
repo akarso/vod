@@ -136,7 +136,7 @@
       {{ range .List }}
         <tr>
           <th scope="row">{{ t (printf "titles.lang.%s" .Lang) }}</th>
-          <td>{{ printf (t "titles.subtitles_cues") .Cues }}, {{ t "titles.subtitles_updated" }} {{ .UpdatedAt }}{{ if .FromPlaying }}<br><span class="hint">{{ t "titles.subtitles_from_playing" }}</span>{{ end }}</td>
+          <td>{{ printf (t "titles.subtitles_cues") .Cues }}, {{ t "titles.subtitles_updated" }} {{ .UpdatedAt }}{{ if .FromPlaying }}<br><span class="hint">{{ t "titles.subtitles_from_playing" }}</span>{{ end }}{{ if .Behind }}<br><span class="error">{{ t "titles.subtitles_behind" }}</span>{{ end }}</td>
           <td>
             <details><summary>{{ t "titles.subtitles_replace" }}</summary>
               <form method="post" action="{{ $base }}" enctype="multipart/form-data">

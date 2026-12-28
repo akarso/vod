@@ -765,10 +765,11 @@ func TestTitles_SubtitleCopiesMarked(t *testing.T) {
 	rec := subtitledRecording()
 	rec.Subtitles[0].List[0].FromPlaying = true
 	rec.Subtitles[1].ReachesNewer = true
+	rec.Subtitles[0].List[0].Behind = true
 	e := setupFull(t, true, func(context.Context, string) (adminweb.RecordingVM, error) { return rec, nil })
 	id := e.create(t, "wesele", "Wesele")
 	body := e.get(t, "/admin/titles/"+id).Body.String()
-	for _, want := range []string{"kopia napisów oglądanego nagrania", "trafią też do nowszego nagrania"} {
+	for _, want := range []string{"kopia napisów oglądanego nagrania", "trafią też do nowszego nagrania", "ostatnia zmiana w oglądanym nagraniu nie zmieściła się"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q", want)
 		}

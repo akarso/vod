@@ -24,7 +24,7 @@ func (q *Queries) BumpSubtitlesRev(ctx context.Context, id uuid.UUID) error {
 
 const copiesOf = `-- name: CopiesOf :many
 SELECT a.id, a.duration_ms FROM assets a
-WHERE a.state <> 'superseded'
+WHERE a.title_id = (SELECT t.title_id FROM assets t WHERE t.id = $1) AND a.state <> 'superseded'
   AND EXISTS (SELECT 1 FROM asset_subtitles s WHERE s.asset_id = a.id AND s.copied_from = $1)
 ORDER BY a.created_at, a.id
 FOR UPDATE
@@ -35,9 +35,9 @@ type CopiesOfRow struct {
 	DurationMs pgtype.Int8
 }
 
-// Recordings, not superseded, holding subtitles copied from $1.
-func (q *Queries) CopiesOf(ctx context.Context, copiedFrom pgtype.UUID) ([]CopiesOfRow, error) {
-	rows, err := q.db.Query(ctx, copiesOf, copiedFrom)
+// Recordings of $1's title, not superseded, holding subtitles copied from it.
+func (q *Queries) CopiesOf(ctx context.Context, id uuid.UUID) ([]CopiesOfRow, error) {
+	rows, err := q.db.Query(ctx, copiesOf, id)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +62,7 @@ SELECT $1::uuid, src.lang, src.body, src.cues, src.last_end_ms, $2::uuid, clock_
 FROM asset_subtitles src WHERE src.asset_id = $3::uuid
 ON CONFLICT (asset_id, lang) DO UPDATE SET body = EXCLUDED.body, cues = EXCLUDED.cues,
     last_end_ms = EXCLUDED.last_end_ms, uploaded_by = EXCLUDED.uploaded_by, updated_at = EXCLUDED.updated_at,
-    copied_from = EXCLUDED.copied_from
+    copied_from = EXCLUDED.copied_from, copy_behind = false
 `
 
 type CopySubtitlesFromParams struct {
@@ -97,7 +97,7 @@ func (q *Queries) DeleteSubtitle(ctx context.Context, arg DeleteSubtitleParams) 
 }
 
 const listSubtitleInfo = `-- name: ListSubtitleInfo :many
-SELECT lang, cues, updated_at, copied_from FROM asset_subtitles WHERE asset_id = $1 ORDER BY lang
+SELECT lang, cues, updated_at, copied_from, copy_behind FROM asset_subtitles WHERE asset_id = $1 ORDER BY lang
 `
 
 type ListSubtitleInfoRow struct {
@@ -105,6 +105,7 @@ type ListSubtitleInfoRow struct {
 	Cues       int32
 	UpdatedAt  time.Time
 	CopiedFrom pgtype.UUID
+	CopyBehind bool
 }
 
 func (q *Queries) ListSubtitleInfo(ctx context.Context, assetID uuid.UUID) ([]ListSubtitleInfoRow, error) {
@@ -121,6 +122,7 @@ func (q *Queries) ListSubtitleInfo(ctx context.Context, assetID uuid.UUID) ([]Li
 			&i.Cues,
 			&i.UpdatedAt,
 			&i.CopiedFrom,
+			&i.CopyBehind,
 		); err != nil {
 			return nil, err
 		}
@@ -130,6 +132,20 @@ func (q *Queries) ListSubtitleInfo(ctx context.Context, assetID uuid.UUID) ([]Li
 		return nil, err
 	}
 	return items, nil
+}
+
+const markCopyBehind = `-- name: MarkCopyBehind :exec
+UPDATE asset_subtitles SET copy_behind = true WHERE asset_id = $1 AND lang = $2
+`
+
+type MarkCopyBehindParams struct {
+	AssetID uuid.UUID
+	Lang    string
+}
+
+func (q *Queries) MarkCopyBehind(ctx context.Context, arg MarkCopyBehindParams) error {
+	_, err := q.db.Exec(ctx, markCopyBehind, arg.AssetID, arg.Lang)
+	return err
 }
 
 const olderWithSubtitles = `-- name: OlderWithSubtitles :many
@@ -250,7 +266,7 @@ INSERT INTO asset_subtitles (asset_id, lang, body, cues, last_end_ms, uploaded_b
 VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp(), $7)
 ON CONFLICT (asset_id, lang) DO UPDATE SET body = EXCLUDED.body, cues = EXCLUDED.cues,
     last_end_ms = EXCLUDED.last_end_ms, uploaded_by = EXCLUDED.uploaded_by, updated_at = EXCLUDED.updated_at,
-    copied_from = EXCLUDED.copied_from
+    copied_from = EXCLUDED.copied_from, copy_behind = false
 `
 
 type UpsertSubtitleParams struct {
