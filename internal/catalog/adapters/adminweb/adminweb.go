@@ -81,13 +81,17 @@ type SubtitlesVM struct {
 	Playing bool // the watched recording, while a newer one is processed
 	List    []SubtitleVM
 	CanCopy bool // none yet, an older recording has some
+	// ReachesNewer: the watched block's changes also go to the newer
+	// recording, which holds a copy of these subtitles.
+	ReachesNewer bool
 }
 
 // SubtitleVM is one language's subtitles.
 type SubtitleVM struct {
-	Lang      string
-	Cues      int
-	UpdatedAt string
+	Lang        string
+	Cues        int
+	UpdatedAt   string
+	FromPlaying bool // a copy of the watched recording's; its changes come here too
 }
 
 // uploadSlack is room for the multipart envelope and the other fields of the upload form.

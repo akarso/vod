@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -279,7 +280,7 @@ func (w *Web) copySubtitles(rw http.ResponseWriter, r *http.Request) {
 
 // SubtitleWarning: "live" when the recording viewers watch has no
 // subtitles and an older one had; "pending" when the newer recording
-// being processed has none and the watched one has; else "".
+// being processed lacks a language the watched one has; else "".
 func SubtitleWarning(rs app.RecordingStatus) string {
 	p := rs.Playing
 	switch {
@@ -291,8 +292,18 @@ func SubtitleWarning(rs app.RecordingStatus) string {
 		}
 	case len(rs.PlayingSubtitles) == 0 && rs.CanCopyPlaying:
 		return "live"
-	case len(rs.Subtitles) == 0 && len(rs.PlayingSubtitles) > 0:
+	case lacksAny(rs.Subtitles, rs.PlayingSubtitles):
 		return "pending"
 	}
 	return ""
+}
+
+// lacksAny reports whether have lacks a language of want.
+func lacksAny(have, want []domain.SubtitleInfo) bool {
+	for _, w := range want {
+		if !slices.ContainsFunc(have, func(h domain.SubtitleInfo) bool { return h.Lang == w.Lang }) {
+			return true
+		}
+	}
+	return false
 }

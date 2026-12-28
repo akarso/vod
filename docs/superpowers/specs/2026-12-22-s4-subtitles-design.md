@@ -37,7 +37,8 @@ Widzowie mają mieć napisy PL/EN (TASK §5 p. 4, ROADMAP S4, Done S5/S9). Redak
 
 ## Model
 
-- Migracja 8: tabela `asset_subtitles (asset_id uuid REFERENCES assets ON DELETE CASCADE, lang text, body text NOT NULL, cues int NOT NULL, uploaded_by uuid NULL, updated_at timestamptz, PRIMARY KEY (asset_id, lang))`; `assets.subtitles_rev int NOT NULL DEFAULT 0`, zwiększany przy każdej zmianie napisów assetu (wgranie, zastąpienie, usunięcie, kopiowanie) w tej samej transakcji. Bez backfillu.
+- Migracja 8: tabela `asset_subtitles (asset_id uuid REFERENCES assets ON DELETE CASCADE, lang text, body text NOT NULL, cues int NOT NULL, uploaded_by uuid NULL, updated_at timestamptz, PRIMARY KEY (asset_id, lang))`; `assets.subtitles_rev int NOT NULL DEFAULT 0`, zwiększany przy każdej zmianie napisów assetu (wgranie, zastąpienie, usunięcie, kopiowanie) w tej samej transakcji. Bez backfillu. Kolumna `copied_from uuid NULL` mówi, z którego nagrania napisy skopiowano (przycisk, reencode); własne wgranie ją czyści.
+- Zmiana napisów oglądanego nagrania (wgranie, zastąpienie, usunięcie języka) trafia też do nowszych, niezastąpionych nagrań, które mają skopiowane z niego napisy: do języków będących kopią i do języków, których nowsze nie ma, o ile napisy mieszczą się w jego długości. Napisy wgrane dla nowszego nagrania zostają nietknięte. Inaczej poprawka zrobiona w trakcie reencode przepadłaby, gdy nowe nagranie przejmie odtwarzanie (decyzja autora PR, po przeglądzie). Panel oznacza takie kopie, a ostrzeżenie „pending” pojawia się, gdy nowszemu brakuje któregokolwiek języka oglądanego.
 - Zmiana napisów na assecie `superseded`: odmowa (`ErrJobState`).
 - Co uruchamia pakowanie po zmianie napisów (w tej samej transakcji co zmiana):
   - asset `ready` bez aktywnego joba: job pakowania (`InsertJob`);

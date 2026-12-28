@@ -121,7 +121,9 @@ titles:
   subtitles_copy: Skopiuj napisy z poprzedniego nagrania
   subtitles_copy_hint: Sprawdź synchronizację, jeśli nagranie się zmieniło.
   subtitles_warn_live: Nowe nagranie nie ma napisów, poprzednie miało.
-  subtitles_warn_pending: Nowe nagranie nie będzie miało napisów, oglądane ma.
+  subtitles_warn_pending: Nowe nagranie nie będzie miało wszystkich napisów, które ma oglądane.
+  subtitles_from_playing: kopia napisów oglądanego nagrania; ich zmiany trafiają też tutaj
+  subtitles_reaches_newer: "Zmiany (poprawki, usunięcie, nowy język) trafią też do nowszego nagrania, które ma kopię tych napisów, o ile napisy zmieszczą się w jego długości."
   subtitles_error_line: "Linia %d: %s"
   subtitles_error:
     too_large: Plik jest za duży (najwyżej 1 MB).

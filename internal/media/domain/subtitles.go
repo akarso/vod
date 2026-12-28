@@ -59,6 +59,9 @@ type SubtitleInfo struct {
 	Lang      string
 	Cues      int
 	UpdatedAt time.Time
+	// CopiedFrom is the recording they were copied from (the copy button,
+	// a reencode); "" when uploaded for this one.
+	CopiedFrom string
 }
 
 // subtitleSlackMS: how far the last cue may run past the recording.

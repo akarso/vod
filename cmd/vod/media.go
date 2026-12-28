@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -163,16 +164,24 @@ func (m media) recording(cfg config.Config, locale string) func(context.Context,
 // watched one's while a newer recording is processed.
 func fillSubtitles(vm *catalogadmin.RecordingVM, rs mediaapp.RecordingStatus, langs []string) {
 	vm.SubtitleLangs = langs
+	playingID := ""
+	if rs.Playing != nil && rs.Playing.ID != rs.Asset.ID {
+		playingID = rs.Playing.ID
+	}
 	block := func(id string, playing bool, subs []domain.SubtitleInfo, canCopy bool) catalogadmin.SubtitlesVM {
 		b := catalogadmin.SubtitlesVM{AssetID: id, Playing: playing, CanCopy: canCopy}
 		for _, s := range subs {
-			b.List = append(b.List, catalogadmin.SubtitleVM{Lang: s.Lang, Cues: s.Cues, UpdatedAt: s.UpdatedAt.Local().Format("2006-01-02 15:04")})
+			from := playingID != "" && s.CopiedFrom == playingID
+			b.List = append(b.List, catalogadmin.SubtitleVM{Lang: s.Lang, Cues: s.Cues, UpdatedAt: s.UpdatedAt.Local().Format("2006-01-02 15:04"), FromPlaying: from})
 		}
 		return b
 	}
-	vm.Subtitles = []catalogadmin.SubtitlesVM{block(rs.Asset.ID, false, rs.Subtitles, rs.CanCopy)}
-	if p := rs.Playing; p != nil && p.ID != rs.Asset.ID {
-		vm.Subtitles = append(vm.Subtitles, block(p.ID, true, rs.PlayingSubtitles, rs.CanCopyPlaying))
+	cur := block(rs.Asset.ID, false, rs.Subtitles, rs.CanCopy)
+	vm.Subtitles = []catalogadmin.SubtitlesVM{cur}
+	if playingID != "" {
+		play := block(playingID, true, rs.PlayingSubtitles, rs.CanCopyPlaying)
+		play.ReachesNewer = slices.ContainsFunc(cur.List, func(s catalogadmin.SubtitleVM) bool { return s.FromPlaying })
+		vm.Subtitles = append(vm.Subtitles, play)
 	}
 	vm.WarnNoSubtitles = recordingweb.SubtitleWarning(rs)
 }

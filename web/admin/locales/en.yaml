@@ -121,7 +121,9 @@ titles:
   subtitles_copy: Copy subtitles from the previous recording
   subtitles_copy_hint: Check the timing if the recording changed.
   subtitles_warn_live: The new recording has no subtitles; the previous one had.
-  subtitles_warn_pending: The new recording will have no subtitles; the one viewers watch has.
+  subtitles_warn_pending: The new recording will lack subtitles the one viewers watch has.
+  subtitles_from_playing: a copy of the watched recording's subtitles; changes there come here too
+  subtitles_reaches_newer: "Changes (fixes, deletion, a new language) also go to the newer recording, which holds a copy of these subtitles, if they fit its length."
   subtitles_error_line: "Line %d: %s"
   subtitles_error:
     too_large: The file is too large (1 MB at most).

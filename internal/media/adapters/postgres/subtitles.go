@@ -34,12 +34,12 @@ func optUUID(s string) pgtype.UUID {
 // ready asset is queued for repacking (an active job is left alone: it
 // reads the subtitles when it packages).
 //
-// A change in lang to the watched (ready) recording is made to newer
-// recordings of the title holding an exact copy of its subtitles in lang
-// too, so a fix made while a reencode runs reaches viewers. Subtitles a
-// newer recording got on its own are left alone. lang "" changes only
-// the asset.
-func (r *Repo) changeSubtitles(ctx context.Context, assetID, by, lang string, change func(q *gen.Queries, id uuid.UUID) (bool, error)) error {
+// When the asset is the watched (ready) recording, spread (if not nil)
+// then makes the same change to each newer recording holding subtitles
+// copied from it (a reencode, the copy button), so a change made while it
+// is processed reaches viewers once it takes over. spread reports whether
+// it changed the copy.
+func (r *Repo) changeSubtitles(ctx context.Context, assetID, by string, change func(q *gen.Queries, id uuid.UUID) (bool, error), spread func(q *gen.Queries, from uuid.UUID, to gen.CopiesOfRow) (bool, error)) error {
 	id, err := uuid.Parse(assetID)
 	if err != nil {
 		return domain.ErrJobState
@@ -61,45 +61,49 @@ func (r *Repo) changeSubtitles(ctx context.Context, assetID, by, lang string, ch
 		if err != nil {
 			return err
 		}
-		state := domain.AssetState(rows[0].State)
-		if state == domain.StateSuperseded {
+		if len(rows) == 0 || domain.AssetState(rows[0].State) == domain.StateSuperseded {
 			return domain.ErrJobState
 		}
-		var copies []uuid.UUID
-		if state == domain.StateReady && lang != "" {
-			if copies, err = copiesOf(ctx, q, id, lang); err != nil {
-				return err
-			}
-		}
+		ready := domain.AssetState(rows[0].State) == domain.StateReady
 		changed, err := change(q, id)
 		if err != nil || !changed {
 			return err
 		}
-		if err := bumpSubtitles(ctx, q, id, state == domain.StateReady, by); err != nil {
+		if err := bumpSubtitles(ctx, q, id, ready, by); err != nil {
+			return err
+		}
+		if !ready || spread == nil {
+			return nil
+		}
+		copies, err := q.CopiesOf(ctx, optUUID(assetID))
+		if err != nil {
 			return err
 		}
 		for _, c := range copies {
-			if _, err := change(q, c); err != nil {
+			changed, err := spread(q, id, c)
+			if err != nil {
 				return err
 			}
 			// Newer than the one ready recording, so not ready itself: its
 			// packaging reads the subtitles, or Ready sees the new rev.
-			if err := bumpSubtitles(ctx, q, c, false, by); err != nil {
-				return err
+			if changed {
+				if err := bumpSubtitles(ctx, q, c.ID, false, by); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
 	})
 }
 
-// copiesOf locks and lists the newer assets whose subtitles in lang are a
-// copy of id's.
-func copiesOf(ctx context.Context, q *gen.Queries, id uuid.UUID, lang string) ([]uuid.UUID, error) {
-	old, err := q.SubtitleBody(ctx, gen.SubtitleBodyParams{AssetID: id, Lang: lang})
-	if err != nil || len(old) == 0 {
-		return nil, err
+// copiedFrom reports whether asset to's subtitles in lang are absent
+// (none) or a copy of from's (isCopy); otherwise they are its own.
+func copiedFrom(ctx context.Context, q *gen.Queries, from, to uuid.UUID, lang string) (none, isCopy bool, err error) {
+	src, err := q.SubtitleSource(ctx, gen.SubtitleSourceParams{AssetID: to, Lang: lang})
+	if err != nil || len(src) == 0 {
+		return err == nil, false, err
 	}
-	return q.NewerCopies(ctx, gen.NewerCopiesParams{ID: id, Lang: lang, Body: old[0]})
+	return false, src[0].Valid && uuid.UUID(src[0].Bytes) == from, nil
 }
 
 // bumpSubtitles raises the asset's subtitles_rev and, for a ready asset,
@@ -115,21 +119,39 @@ func bumpSubtitles(ctx context.Context, q *gen.Queries, id uuid.UUID, ready bool
 	return err
 }
 
-// SetSubtitle stores (or replaces) the asset's subtitles in lang.
+// SetSubtitle stores (or replaces) the asset's subtitles in lang, as
+// uploaded for it. On the watched recording they also go to its copies
+// that have none in lang or a copy, if they fit the copy's length.
 func (r *Repo) SetSubtitle(ctx context.Context, assetID, lang string, p domain.ParsedSubtitles, by string) error {
-	return r.changeSubtitles(ctx, assetID, by, lang, func(q *gen.Queries, id uuid.UUID) (bool, error) {
-		err := q.UpsertSubtitle(ctx, gen.UpsertSubtitleParams{
-			AssetID: id, Lang: lang, Body: p.Body, Cues: int32(p.Cues), LastEndMs: p.LastEndMS, UploadedBy: optUUID(by),
+	upsert := func(q *gen.Queries, id uuid.UUID, from pgtype.UUID) error {
+		return q.UpsertSubtitle(ctx, gen.UpsertSubtitleParams{
+			AssetID: id, Lang: lang, Body: p.Body, Cues: int32(p.Cues), LastEndMs: p.LastEndMS, UploadedBy: optUUID(by), CopiedFrom: from,
 		})
-		return err == nil, err
+	}
+	return r.changeSubtitles(ctx, assetID, by, func(q *gen.Queries, id uuid.UUID) (bool, error) {
+		return true, upsert(q, id, pgtype.UUID{})
+	}, func(q *gen.Queries, from uuid.UUID, to gen.CopiesOfRow) (bool, error) {
+		none, isCopy, err := copiedFrom(ctx, q, from, to.ID, lang)
+		if err != nil || (!none && !isCopy) || p.Fits(to.DurationMs.Int64) != nil {
+			return false, err
+		}
+		return true, upsert(q, to.ID, pgtype.UUID{Bytes: from, Valid: true})
 	})
 }
 
 // DeleteSubtitle removes the asset's subtitles in lang; none is no change.
+// On the watched recording it also removes its copies' copy.
 func (r *Repo) DeleteSubtitle(ctx context.Context, assetID, lang string) error {
-	return r.changeSubtitles(ctx, assetID, "", lang, func(q *gen.Queries, id uuid.UUID) (bool, error) {
+	del := func(q *gen.Queries, id uuid.UUID) (bool, error) {
 		n, err := q.DeleteSubtitle(ctx, gen.DeleteSubtitleParams{AssetID: id, Lang: lang})
 		return n > 0, err
+	}
+	return r.changeSubtitles(ctx, assetID, "", del, func(q *gen.Queries, from uuid.UUID, to gen.CopiesOfRow) (bool, error) {
+		_, isCopy, err := copiedFrom(ctx, q, from, to.ID, lang)
+		if err != nil || !isCopy {
+			return false, err
+		}
+		return del(q, to.ID)
 	})
 }
 
@@ -137,14 +159,14 @@ func (r *Repo) DeleteSubtitle(ctx context.Context, assetID, lang string) error {
 // title that has subtitles, and reports how many; 0 when there is none.
 func (r *Repo) CopySubtitles(ctx context.Context, toAssetID, by string) (int, error) {
 	var copied int64
-	err := r.changeSubtitles(ctx, toAssetID, by, "", func(q *gen.Queries, id uuid.UUID) (bool, error) {
+	err := r.changeSubtitles(ctx, toAssetID, by, func(q *gen.Queries, id uuid.UUID) (bool, error) {
 		from, err := q.OlderWithSubtitles(ctx, id)
 		if err != nil || len(from) == 0 {
 			return false, err
 		}
 		copied, err = q.CopySubtitlesFrom(ctx, gen.CopySubtitlesFromParams{ToID: id, By: optUUID(by), FromID: from[0]})
 		return copied > 0, err
-	})
+	}, nil)
 	return int(copied), err
 }
 
@@ -161,6 +183,9 @@ func (r *Repo) Subtitles(ctx context.Context, assetID string) ([]domain.Subtitle
 	out := make([]domain.SubtitleInfo, len(rows))
 	for i, x := range rows {
 		out[i] = domain.SubtitleInfo{Lang: x.Lang, Cues: int(x.Cues), UpdatedAt: x.UpdatedAt}
+		if x.CopiedFrom.Valid {
+			out[i].CopiedFrom = uuid.UUID(x.CopiedFrom.Bytes).String()
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Lang < out[j].Lang })
 	return out, nil

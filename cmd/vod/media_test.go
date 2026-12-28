@@ -128,3 +128,28 @@ func TestUnsupportedSubtitleLangs(t *testing.T) {
 		t.Errorf("got %v", got)
 	}
 }
+
+// The panel marks the newer recording's copies of the watched one's
+// subtitles, and tells on the watched block that changes go to them too.
+func TestFillSubtitles_Copies(t *testing.T) {
+	ready := &domain.Asset{ID: "a0", State: domain.StateReady}
+	newer := &domain.Asset{ID: "a1", State: domain.StateUploaded}
+	rs := mediaapp.RecordingStatus{Asset: newer, Playing: ready,
+		Subtitles:        []domain.SubtitleInfo{{Lang: "en"}, {Lang: "pl", CopiedFrom: "a0"}},
+		PlayingSubtitles: []domain.SubtitleInfo{{Lang: "pl"}}}
+	var vm catalogadmin.RecordingVM
+	fillSubtitles(&vm, rs, nil)
+	cur, play := vm.Subtitles[0], vm.Subtitles[1]
+	if cur.List[0].FromPlaying || !cur.List[1].FromPlaying || cur.ReachesNewer {
+		t.Errorf("current block = %+v", cur)
+	}
+	if !play.ReachesNewer {
+		t.Errorf("playing block = %+v", play)
+	}
+	vm = catalogadmin.RecordingVM{}
+	rs.Subtitles = []domain.SubtitleInfo{{Lang: "pl"}}
+	fillSubtitles(&vm, rs, nil)
+	if vm.Subtitles[1].ReachesNewer {
+		t.Errorf("no copies: %+v", vm.Subtitles[1])
+	}
+}

@@ -129,13 +129,14 @@
     {{ range .Subtitles }}
     {{ $base := printf "/admin/titles/%s/recording/%s/subtitles" $.ID .AssetID }}
     <h3>{{ if .Playing }}{{ t "titles.subtitles_playing" }}{{ else }}{{ t "titles.subtitles" }}{{ end }}</h3>
+    {{ if .ReachesNewer }}<p class="hint">{{ t "titles.subtitles_reaches_newer" }}</p>{{ end }}
     {{ if .List }}
     <table>
       <tbody>
       {{ range .List }}
         <tr>
           <th scope="row">{{ t (printf "titles.lang.%s" .Lang) }}</th>
-          <td>{{ printf (t "titles.subtitles_cues") .Cues }}, {{ t "titles.subtitles_updated" }} {{ .UpdatedAt }}</td>
+          <td>{{ printf (t "titles.subtitles_cues") .Cues }}, {{ t "titles.subtitles_updated" }} {{ .UpdatedAt }}{{ if .FromPlaying }}<br><span class="hint">{{ t "titles.subtitles_from_playing" }}</span>{{ end }}</td>
           <td>
             <details><summary>{{ t "titles.subtitles_replace" }}</summary>
               <form method="post" action="{{ $base }}" enctype="multipart/form-data">

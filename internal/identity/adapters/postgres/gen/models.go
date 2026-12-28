@@ -44,6 +44,7 @@ type AssetSubtitle struct {
 	LastEndMs  int64
 	UploadedBy pgtype.UUID
 	UpdatedAt  time.Time
+	CopiedFrom pgtype.UUID
 }
 
 type Collection struct {

@@ -3,7 +3,9 @@
 -- times match one recording. subtitles_rev counts changes, so a packaging
 -- run can tell whether it packaged the latest ones. A repack job only
 -- packages a ready recording again (new subtitles); it goes first in the
--- queue.
+-- queue. copied_from is the recording a copy came from (the copy button,
+-- a reencode); changes there reach the copy while it is not the
+-- watched one. NULL: uploaded for this recording.
 CREATE TABLE asset_subtitles (
     asset_id    uuid        NOT NULL REFERENCES assets (id) ON DELETE CASCADE,
     lang        text        NOT NULL,
@@ -12,6 +14,7 @@ CREATE TABLE asset_subtitles (
     last_end_ms bigint      NOT NULL,
     uploaded_by uuid        NULL,
     updated_at  timestamptz NOT NULL,
+    copied_from uuid        NULL REFERENCES assets (id) ON DELETE SET NULL,
     PRIMARY KEY (asset_id, lang)
 );
 ALTER TABLE assets ADD COLUMN subtitles_rev int NOT NULL DEFAULT 0;

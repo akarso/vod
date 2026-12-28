@@ -122,6 +122,7 @@ func TestSubtitleWarning(t *testing.T) {
 	ready := &domain.Asset{ID: "a0", State: domain.StateReady}
 	newer := &domain.Asset{ID: "a1", State: domain.StateUploaded}
 	pl := []domain.SubtitleInfo{{Lang: "pl", Cues: 3}}
+	plEn := []domain.SubtitleInfo{{Lang: "en", Cues: 3}, {Lang: "pl", Cues: 3}}
 	for name, c := range map[string]struct {
 		rs   app.RecordingStatus
 		want string
@@ -131,6 +132,8 @@ func TestSubtitleWarning(t *testing.T) {
 		"never had any":           {app.RecordingStatus{Asset: ready, Playing: ready}, ""},
 		"processing, watched has": {app.RecordingStatus{Asset: newer, Playing: ready, PlayingSubtitles: pl}, "pending"},
 		"processing, has its own": {app.RecordingStatus{Asset: newer, Playing: ready, PlayingSubtitles: pl, Subtitles: pl}, ""},
+		"processing, lacks one":   {app.RecordingStatus{Asset: newer, Playing: ready, PlayingSubtitles: plEn, Subtitles: pl}, "pending"},
+		"processing, has more":    {app.RecordingStatus{Asset: newer, Playing: ready, PlayingSubtitles: pl, Subtitles: plEn}, ""},
 		"watched lost them":       {app.RecordingStatus{Asset: newer, Playing: ready, CanCopyPlaying: true}, "live"},
 		"nothing playing":         {app.RecordingStatus{Asset: newer, CanCopy: true}, ""},
 	} {
