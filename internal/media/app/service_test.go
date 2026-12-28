@@ -30,6 +30,10 @@ type fakeRepo struct {
 	renditions []domain.Rendition
 	cancelled  []string
 	retried    []string
+
+	subs   map[string][]domain.SubtitleInfo // per asset
+	older  map[string]bool                  // HasOlderSubtitles per asset
+	stored []string                         // "asset/lang" per SetSubtitle
 }
 
 func (r *fakeRepo) LatestJob(_ context.Context, assetID string) (*domain.Job, error) {
