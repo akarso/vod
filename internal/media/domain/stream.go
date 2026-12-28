@@ -17,7 +17,18 @@ type StreamWant struct {
 	HasAudio   bool
 	VideoMS    int64 // the rungs' length
 	AudioMS    int64 // audio.mp4's length
+	Subtitles  []TextWant
 }
+
+// TextWant is one subtitle track a stream must hold.
+type TextWant struct {
+	Lang      string // site locale, e.g. "pl"
+	LastEndMS int64  // where its last cue ends
+}
+
+// textSegmentMS is the packager's segment length: a subtitle track ends on
+// the segment boundary after its last cue.
+const textSegmentMS = 6000
 
 // StreamFiles names one stream's init and first and last segments, for a
 // read with FFprobe. Paths are relative to the stream directory.
@@ -33,7 +44,7 @@ const streamSlackMS = 1000
 // every segment they name. A failure is a *Rejection with CodeStreamCheck
 // naming the file.
 func CheckStream(fsys fs.FS, want StreamWant) ([]StreamFiles, error) {
-	variants, audio, err := readMaster(fsys)
+	variants, audio, subs, err := readMaster(fsys)
 	if err != nil {
 		return nil, err
 	}
@@ -45,6 +56,14 @@ func CheckStream(fsys fs.FS, want StreamWant) ([]StreamFiles, error) {
 		return nil, bad("master.m3u8", "no audio group")
 	case !want.HasAudio && audio != "":
 		return nil, bad("master.m3u8", "audio group for a source without audio")
+	}
+	if len(subs) != len(want.Subtitles) {
+		return nil, bad("master.m3u8", fmt.Sprintf("%d subtitle tracks, want %d", len(subs), len(want.Subtitles)))
+	}
+	for _, t := range want.Subtitles {
+		if lang, ok := subs[TextDir(t.Lang)+"/index.m3u8"]; !ok || lang != t.Lang {
+			return nil, bad("master.m3u8", "no subtitles "+t.Lang)
+		}
 	}
 	type media struct {
 		name, playlist string
@@ -70,8 +89,8 @@ func CheckStream(fsys fs.FS, want StreamWant) ([]StreamFiles, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(reps) != len(streams) {
-		return nil, bad("manifest.mpd", fmt.Sprintf("%d representations, want %d", len(reps), len(streams)))
+	if n := len(streams) + len(want.Subtitles); len(reps) != n {
+		return nil, bad("manifest.mpd", fmt.Sprintf("%d representations, want %d", len(reps), n))
 	}
 	var out []StreamFiles
 	for _, m := range streams {
@@ -91,21 +110,63 @@ func CheckStream(fsys fs.FS, want StreamWant) ([]StreamFiles, error) {
 		}
 		out = append(out, f)
 	}
+	for _, t := range want.Subtitles {
+		if err := checkText(fsys, t, want.VideoMS, reps); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
+}
+
+// checkText checks one subtitle track: its playlist, segments and DASH
+// representation. Its segments are not probed.
+func checkText(fsys fs.FS, t TextWant, videoMS int64, reps map[string]mpdRep) error {
+	dir := TextDir(t.Lang)
+	playlist := dir + "/index.m3u8"
+	if t.LastEndMS > videoMS+streamSlackMS {
+		return bad(playlist, fmt.Sprintf("last cue at %d ms, the video %d ms", t.LastEndMS, videoMS))
+	}
+	pl, err := readPlaylist(fsys, playlist)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(pl.segs) == 0:
+		return bad(playlist, "no segments")
+	case !pl.ended:
+		return bad(playlist, "no #EXT-X-ENDLIST")
+	case pl.ms < t.LastEndMS:
+		return bad(playlist, fmt.Sprintf("lasts %d ms, the last cue ends at %d ms", pl.ms, t.LastEndMS))
+	case pl.ms > max(videoMS, t.LastEndMS)+textSegmentMS+streamSlackMS:
+		return bad(playlist, fmt.Sprintf("lasts %d ms, the video %d ms", pl.ms, videoMS))
+	}
+	for _, p := range pl.segs {
+		if st, err := fs.Stat(fsys, p); err != nil || st.Size() == 0 {
+			return bad(p, "missing or empty")
+		}
+	}
+	rep, ok := reps[dir]
+	switch {
+	case !ok:
+		return bad("manifest.mpd", "no representation for "+dir)
+	case rep.segments != len(pl.segs):
+		return bad("manifest.mpd", fmt.Sprintf("%s has %d segments, the playlist %d", dir, rep.segments, len(pl.segs)))
+	}
+	return nil
 }
 
 func bad(file, why string) error {
 	return &Rejection{Code: CodeStreamCheck, Detail: file + ": " + why}
 }
 
-// readMaster returns the variants (playlist URI → RESOLUTION) and the
-// audio group's playlist URI.
-func readMaster(fsys fs.FS) (map[string]string, string, error) {
+// readMaster returns the variants (playlist URI → RESOLUTION), the
+// audio group's playlist URI and the subtitle tracks (URI → LANGUAGE).
+func readMaster(fsys fs.FS) (map[string]string, string, map[string]string, error) {
 	b, err := fs.ReadFile(fsys, "master.m3u8")
 	if err != nil {
-		return nil, "", bad("master.m3u8", "missing")
+		return nil, "", nil, bad("master.m3u8", "missing")
 	}
-	variants := map[string]string{}
+	variants, subs := map[string]string{}, map[string]string{}
 	var audio, pending string
 	inf := false
 	sc := bufio.NewScanner(strings.NewReader(string(b)))
@@ -116,12 +177,14 @@ func readMaster(fsys fs.FS) (map[string]string, string, error) {
 			pending, inf = attr(line, "RESOLUTION"), true
 		case strings.HasPrefix(line, "#EXT-X-MEDIA:") && attr(line, "TYPE") == "AUDIO":
 			audio = attr(line, "URI")
+		case strings.HasPrefix(line, "#EXT-X-MEDIA:") && attr(line, "TYPE") == "SUBTITLES":
+			subs[attr(line, "URI")] = attr(line, "LANGUAGE")
 		case line == "" || strings.HasPrefix(line, "#"):
 		case inf:
 			variants[line], inf = pending, false
 		}
 	}
-	return variants, audio, nil
+	return variants, audio, subs, nil
 }
 
 // attr reads KEY=value or KEY="value" from an HLS tag line.
@@ -143,56 +206,72 @@ func attr(line, key string) string {
 	return ""
 }
 
-// checkPlaylist checks one media playlist and returns its files and the
-// number of segments.
-func checkPlaylist(fsys fs.FS, playlist string, lengthMS int64) (StreamFiles, int, error) {
+type playlistInfo struct {
+	init  string
+	segs  []string
+	ms    int64
+	ended bool
+}
+
+// readPlaylist reads a media playlist: its init segment, segments (paths
+// relative to the stream directory) and length.
+func readPlaylist(fsys fs.FS, playlist string) (playlistInfo, error) {
+	var pl playlistInfo
 	b, err := fs.ReadFile(fsys, playlist)
 	if err != nil {
-		return StreamFiles{}, 0, bad(playlist, "missing")
+		return pl, bad(playlist, "missing")
 	}
 	dir := path.Dir(playlist)
-	var f StreamFiles
-	var segs []string
 	var total float64
-	ended := false
 	sc := bufio.NewScanner(strings.NewReader(string(b)))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		switch {
 		case strings.HasPrefix(line, "#EXT-X-MAP:"):
-			f.Init = path.Join(dir, attr(line, "URI"))
+			pl.init = path.Join(dir, attr(line, "URI"))
 		case strings.HasPrefix(line, "#EXTINF:"):
 			d, _, _ := strings.Cut(strings.TrimPrefix(line, "#EXTINF:"), ",")
-			s, err := strconv.ParseFloat(d, 64)
+			v, err := strconv.ParseFloat(d, 64)
 			if err != nil {
-				return f, 0, bad(playlist, "bad "+line)
+				return pl, bad(playlist, "bad "+line)
 			}
-			total += s
+			total += v
 		case line == "#EXT-X-ENDLIST":
-			ended = true
+			pl.ended = true
 		case line == "" || strings.HasPrefix(line, "#"):
 		default:
-			segs = append(segs, path.Join(dir, line))
+			pl.segs = append(pl.segs, path.Join(dir, line))
 		}
 	}
+	pl.ms = int64(math.Round(total * 1000))
+	return pl, nil
+}
+
+// checkPlaylist checks one media playlist and returns its files and the
+// number of segments.
+func checkPlaylist(fsys fs.FS, playlist string, lengthMS int64) (StreamFiles, int, error) {
+	pl, err := readPlaylist(fsys, playlist)
+	f := StreamFiles{Init: pl.init}
 	switch {
+	case err != nil:
+		return f, 0, err
 	case f.Init == "":
 		return f, 0, bad(playlist, "no #EXT-X-MAP")
-	case len(segs) == 0:
+	case len(pl.segs) == 0:
 		return f, 0, bad(playlist, "no segments")
-	case !ended:
+	case !pl.ended:
 		return f, 0, bad(playlist, "no #EXT-X-ENDLIST")
 	}
-	if ms := int64(math.Round(total * 1000)); ms < lengthMS-streamSlackMS || ms > lengthMS+streamSlackMS {
-		return f, 0, bad(playlist, fmt.Sprintf("lasts %d ms, the media %d ms", ms, lengthMS))
+	if pl.ms < lengthMS-streamSlackMS || pl.ms > lengthMS+streamSlackMS {
+		return f, 0, bad(playlist, fmt.Sprintf("lasts %d ms, the media %d ms", pl.ms, lengthMS))
 	}
-	for _, p := range append([]string{f.Init}, segs...) {
+	for _, p := range append([]string{f.Init}, pl.segs...) {
 		if st, err := fs.Stat(fsys, p); err != nil || st.Size() == 0 {
 			return f, 0, bad(p, "missing or empty")
 		}
 	}
-	f.First, f.Last = segs[0], segs[len(segs)-1]
-	return f, len(segs), nil
+	f.First, f.Last = pl.segs[0], pl.segs[len(pl.segs)-1]
+	return f, len(pl.segs), nil
 }
 
 type mpdRep struct {
