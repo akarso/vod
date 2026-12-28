@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,5 +176,94 @@ func TestEncoderIntegration_CorruptOriginalFails(t *testing.T) {
 	j, _ := it.repo.LatestJob(ctx, a.ID)
 	if j.State != domain.JobFailed || j.ErrorCode != domain.CodeUnreadable {
 		t.Fatalf("job = %+v", j)
+	}
+}
+
+// Subtitles added to a ready recording are packaged into its stream by a
+// repack, off by default.
+func TestEncoderIntegration_Subtitles(t *testing.T) {
+	it := newInteg(t)
+	a := it.upload(t, func(p string) {
+		out, err := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+			"-f", "lavfi", "-i", "testsrc=size=640x360:rate=25", "-f", "lavfi", "-i", "sine",
+			"-t", "4", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", p).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	})
+	ctx := context.Background()
+	if ok, err := it.enc.Step(ctx); !ok || err != nil {
+		t.Fatalf("Step = %v, %v", ok, err)
+	}
+	p, err := domain.ParseSubtitles([]byte("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nZażółć gęślą jaźń\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := it.repo.SetSubtitle(ctx, a.ID, "pl", p, ""); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := it.enc.Step(ctx); !ok || err != nil {
+		t.Fatalf("repack Step = %v, %v", ok, err)
+	}
+	if j, _ := it.repo.LatestJob(ctx, a.ID); j.State != domain.JobSucceeded {
+		t.Fatalf("repack job = %+v", j)
+	}
+	stream := filepath.Join(it.dir, "encoded", a.ID, domain.StreamDir)
+	master, err := os.ReadFile(filepath.Join(stream, "master.m3u8"))
+	if err != nil || !strings.Contains(string(master), `TYPE=SUBTITLES,URI="text-pl/index.m3u8"`) || !strings.Contains(string(master), "DEFAULT=NO") {
+		t.Fatalf("master = %s, %v", master, err)
+	}
+	seg, err := os.ReadFile(filepath.Join(stream, "text-pl", "1.vtt"))
+	if err != nil || !strings.Contains(string(seg), "Zażółć gęślą jaźń") {
+		t.Fatalf("text-pl/1.vtt = %q, %v", seg, err)
+	}
+}
+
+// A re-encode is a new recording from a hard link of the same original:
+// once it is ready it replaces the old one, whose key goes while the data
+// stays under the new key.
+func TestEncoderIntegration_Reencode(t *testing.T) {
+	it := newInteg(t)
+	a := it.upload(t, func(p string) {
+		out, err := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+			"-f", "lavfi", "-i", "testsrc=size=640x360:rate=25", "-f", "lavfi", "-i", "sine",
+			"-t", "3", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", p).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	})
+	ctx := context.Background()
+	if ok, err := it.enc.Step(ctx); !ok || err != nil {
+		t.Fatalf("Step = %v, %v", ok, err)
+	}
+	p, _ := domain.ParseSubtitles([]byte("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nRaz\n"))
+	if err := it.repo.SetSubtitle(ctx, a.ID, "pl", p, ""); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := it.enc.Step(ctx); !ok || err != nil { // the repack
+		t.Fatalf("repack Step = %v, %v", ok, err)
+	}
+	svc := app.NewService(it.repo, it.st, nil, nil, domain.Limits{}, time.Now)
+	b, err := svc.Reencode(ctx, a.TitleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := it.enc.Step(ctx); !ok || err != nil {
+		t.Fatalf("re-encode Step = %v, %v", ok, err)
+	}
+	if cur, _ := it.repo.Playing(ctx, a.TitleID); cur == nil || cur.ID != b.ID {
+		t.Fatalf("playing = %+v, want the re-encode %s", cur, b.ID)
+	}
+	if _, err := os.Stat(filepath.Join(it.dir, a.OriginalKey)); !os.IsNotExist(err) {
+		t.Fatalf("old key: %v, want deleted", err)
+	}
+	if st, err := os.Stat(filepath.Join(it.dir, b.OriginalKey)); err != nil || st.Size() == 0 {
+		t.Fatalf("new key: %v", err)
+	}
+	if subs, _ := it.repo.Subtitles(ctx, b.ID); len(subs) != 1 {
+		t.Fatalf("subtitles = %+v", subs)
+	}
+	if _, err := os.Stat(filepath.Join(it.dir, "encoded", b.ID, domain.StreamDir, "text-pl", "index.m3u8")); err != nil {
+		t.Fatalf("re-encoded stream lacks subtitles: %v", err)
 	}
 }

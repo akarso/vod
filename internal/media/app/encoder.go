@@ -25,8 +25,8 @@ type Claimed struct {
 	Job   domain.Job
 	Asset domain.Asset
 	Token string
-	// Renditions are the stored rungs when the asset is encoded already
-	// (the job only packages); empty otherwise.
+	// Renditions are the stored rungs when the asset is encoded or ready
+	// already (the job only packages); empty otherwise.
 	Renditions []domain.Rendition
 }
 
@@ -61,9 +61,14 @@ type JobStore interface {
 	// meanwhile, the job is cancelled instead and superseded is true: the
 	// output must be deleted.
 	MarkEncoded(ctx context.Context, jobID, token string, r EncodeResult) (superseded bool, err error)
-	// Ready finishes the job, marks the asset ready and supersedes the
-	// title's other assets, in one transaction with AssetReady.
-	Ready(ctx context.Context, jobID, token string) (ReadyResult, error)
+	// Subtitles are the asset's subtitles by language and their revision,
+	// read together.
+	Subtitles(ctx context.Context, jobID, token string) (subs []domain.Subtitle, rev int, err error)
+	// Ready finishes the job. An encoded asset becomes ready and supersedes
+	// the title's other assets, in one transaction with AssetReady; a ready
+	// one (a repack) stays as it is. When the subtitles changed since rev
+	// was read, a repack is queued in the same transaction.
+	Ready(ctx context.Context, jobID, token string, subtitlesRev int) (ReadyResult, error)
 	Fail(ctx context.Context, jobID, token, code, detail string) error
 	Cancel(ctx context.Context, jobID, token string) error
 	// Release puts the job back in the queue (planned shutdown).
@@ -387,6 +392,12 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 		}
 	}()
 
+	if c.Asset.State == domain.StateReady && !e.haveEncoding(c, log) {
+		// Encoding again would replace encoded/<id>, with the stream viewers watch.
+		stopRenew()
+		e.conclude(ctx, c, prog, nil, &failure{domain.CodeFilesMissing, "encoded files missing; run vod media:reencode"}, domain.CodeFilesMissing, log, nil)
+		return
+	}
 	if !e.haveEncoding(c, log) {
 		res, workDir, err := e.encode(jobCtx, c, prog)
 		if cause := context.Cause(jobCtx); err != nil || cause != nil {
@@ -418,7 +429,7 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 		c.Asset.DurationMS, c.Asset.Width, c.Asset.Height, c.Asset.HasAudio = p.DurationMS, p.Width, p.Height, p.HasAudio
 	}
 
-	streamDir, err := e.pack(jobCtx, c, prog)
+	streamDir, rev, err := e.pack(jobCtx, c, prog)
 	cause := context.Cause(jobCtx)
 	stopRenew()
 	e.conclude(ctx, c, prog, cause, err, domain.CodePackaging, log, func(final context.Context) (bool, error) {
@@ -426,7 +437,7 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 			log.Error("encoder.publish_stream_failed", "error", err)
 			return false, e.js.Fail(final, c.Job.ID, c.Token, domain.CodePackaging, err.Error())
 		}
-		rr, err := e.js.Ready(final, c.Job.ID, c.Token)
+		rr, err := e.js.Ready(final, c.Job.ID, c.Token, rev)
 		if err != nil {
 			return false, err
 		}
@@ -520,7 +531,7 @@ func (e *Encoder) conclude(ctx context.Context, c *Claimed, prog *progress, caus
 // encoded and every file packaging reads is in encoded/<id>. An encoded
 // asset whose files are gone is encoded again.
 func (e *Encoder) haveEncoding(c *Claimed, log *slog.Logger) bool {
-	if c.Asset.State != domain.StateEncoded || len(c.Renditions) == 0 {
+	if (c.Asset.State != domain.StateEncoded && c.Asset.State != domain.StateReady) || len(c.Renditions) == 0 {
 		return false
 	}
 	dir, err := e.f.EncodedPath(c.Asset.ID)
@@ -543,21 +554,26 @@ func (e *Encoder) haveEncoding(c *Claimed, log *slog.Logger) bool {
 	return true
 }
 
-// pack packages the encoded files into a fresh stream directory in the
-// job's work directory and checks the result.
-func (e *Encoder) pack(ctx context.Context, c *Claimed, prog *progress) (string, error) {
+// pack packages the encoding with the asset's subtitles into a stream in
+// the work directory, checks it, and returns it with the subtitles'
+// revision it holds.
+func (e *Encoder) pack(ctx context.Context, c *Claimed, prog *progress) (string, int, error) {
 	prog.packaging()
+	subs, rev, err := e.js.Subtitles(ctx, c.Job.ID, c.Token)
+	if err != nil {
+		return "", 0, err
+	}
 	in, err := e.f.EncodedPath(c.Asset.ID)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	dir, err := e.f.NewWork(c.Job.ID, c.Token)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	out := filepath.Join(dir, domain.StreamDir)
 	if err := os.Mkdir(out, 0o750); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	rends := c.Renditions
 	top := rends[0]
@@ -570,45 +586,55 @@ func (e *Encoder) pack(ctx context.Context, c *Claimed, prog *progress) (string,
 	info, err := e.t.Output(ctx, filepath.Join(in, "v"+top.Name+".mp4"))
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return "", 0, ctx.Err()
 		}
-		return "", bad(domain.CodePackaging, "v"+top.Name+".mp4: "+err.Error())
+		return "", 0, bad(domain.CodePackaging, "v"+top.Name+".mp4: "+err.Error())
 	}
 	want := domain.StreamWant{Renditions: rends, HasAudio: c.Asset.HasAudio, VideoMS: info.DurationMS}
 	if want.HasAudio {
 		if want.AudioMS, err = e.t.Duration(ctx, filepath.Join(in, domain.AudioFile)); err != nil {
 			if ctx.Err() != nil {
-				return "", ctx.Err()
+				return "", 0, ctx.Err()
 			}
-			return "", bad(domain.CodePackaging, domain.AudioFile+": "+err.Error())
+			return "", 0, bad(domain.CodePackaging, domain.AudioFile+": "+err.Error())
 		}
 	}
 	if err := e.spaceForStream(in, rends, want.HasAudio); err != nil {
-		return "", err
+		return "", 0, err
 	}
-	args := domain.PackageArgs(domain.PackageInput{InDir: in, OutDir: out, Lang: e.c.AudioLang, Rungs: rends, HasAudio: want.HasAudio})
+	// next to stream/, so the source files are not published with it
+	var tracks []domain.TextTrack
+	for _, sub := range subs {
+		f := filepath.Join(dir, "sub-"+sub.Lang+".vtt")
+		if err := os.WriteFile(f, []byte(sub.Body), 0o600); err != nil {
+			return "", 0, err
+		}
+		tracks = append(tracks, domain.TextTrack{Lang: sub.Lang, File: f})
+		want.Subtitles = append(want.Subtitles, domain.TextWant{Lang: sub.Lang, LastEndMS: sub.LastEndMS})
+	}
+	args := domain.PackageArgs(domain.PackageInput{InDir: in, OutDir: out, Lang: e.c.AudioLang, Rungs: rends, HasAudio: want.HasAudio, Subtitles: tracks})
 	stopWatch := e.watchGrowth(out, prog)
 	tail, err := e.t.Package(ctx, args)
 	stopWatch()
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return "", 0, ctx.Err()
 		}
-		return "", bad(domain.CodePackaging, tail)
+		return "", 0, bad(domain.CodePackaging, tail)
 	}
 	prog.touch()
 	streams, err := domain.CheckStream(os.DirFS(out), want)
 	var rej *domain.Rejection
 	if errors.As(err, &rej) {
-		return "", bad(rej.Code, rej.Detail)
+		return "", 0, bad(rej.Code, rej.Detail)
 	}
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if err := e.probeSegments(ctx, dir, out, streams, rends); err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return out, nil
+	return out, rev, nil
 }
 
 // watchGrowth marks progress while the packager writes into dir: a long

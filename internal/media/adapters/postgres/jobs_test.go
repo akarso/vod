@@ -24,7 +24,11 @@ const lease = time.Minute
 
 func newJobs(t *testing.T) (*postgres.Repo, *postgres.Jobs, *pgxpool.Pool) {
 	t.Helper()
-	pool := testdb.New(t)
+	return newJobsOn(t, testdb.New(t))
+}
+
+func newJobsOn(t *testing.T, pool *pgxpool.Pool) (*postgres.Repo, *postgres.Jobs, *pgxpool.Pool) {
+	t.Helper()
 	bus, err := eventbus.New(pool, time.Now)
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +212,7 @@ func TestJobs_RenewAfterLossReturnsLeaseLost(t *testing.T) {
 	if _, err := js.MarkEncoded(context.Background(), c.Job.ID, c.Token, app.EncodeResult{}); !errors.Is(err, app.ErrLeaseLost) {
 		t.Errorf("MarkEncoded = %v, want ErrLeaseLost", err)
 	}
-	if _, err := js.Ready(context.Background(), c.Job.ID, c.Token); !errors.Is(err, app.ErrLeaseLost) {
+	if _, err := js.Ready(context.Background(), c.Job.ID, c.Token, 0); !errors.Is(err, app.ErrLeaseLost) {
 		t.Errorf("Ready = %v, want ErrLeaseLost", err)
 	}
 }

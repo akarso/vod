@@ -80,13 +80,16 @@ const (
 	CodePackaging   = "packaging"
 	CodeStreamCheck = "stream_check"
 	CodeCancelled   = "cancelled"
+	// A ready recording's encoded files are gone: only a reencode helps.
+	CodeFilesMissing = "files_missing"
 )
 
-// Permanent reports whether a failure is about the file itself: retrying
-// cannot help, another file is needed.
+// Permanent reports whether retrying cannot help: the file itself is the
+// problem (another file is needed), or a ready recording's encoded files
+// are gone (vod media:reencode encodes it again).
 func Permanent(code string) bool {
 	switch code {
-	case CodeUnreadable, CodeNoVideo, CodeEmpty, CodeTooSmall, CodeHDR:
+	case CodeUnreadable, CodeNoVideo, CodeEmpty, CodeTooSmall, CodeHDR, CodeFilesMissing:
 		return true
 	}
 	return false
@@ -428,12 +431,7 @@ func PresetAllowed(p string) bool {
 }
 
 // AudioLang maps the site locale to the audio track's ISO 639-2 code.
-func AudioLang(locale string) string {
-	if locale == "en" {
-		return "eng"
-	}
-	return "pol"
-}
+func AudioLang(locale string) string { return LangCode(locale) }
 
 // StreamDir is the packaged stream's directory next to the rungs.
 const StreamDir = "stream"
@@ -445,7 +443,17 @@ type PackageInput struct {
 	Lang          string // ISO 639-2, e.g. "pol"
 	Rungs         []Rendition
 	HasAudio      bool
+	Subtitles     []TextTrack
 }
+
+// TextTrack is one language's subtitles for packaging.
+type TextTrack struct {
+	Lang string // site locale, e.g. "pl"
+	File string // the .vtt file, outside OutDir
+}
+
+// TextDir is a subtitle track's directory in the stream.
+func TextDir(lang string) string { return "text-" + lang }
 
 // PackageArgs are Shaka Packager's arguments (without the program name):
 // 6 s segments, one set for HLS and DASH (S0 spike).
@@ -461,6 +469,15 @@ func PackageArgs(in PackageInput) []string {
 	}
 	if in.HasAudio {
 		args = append(args, stream(AudioFile, "audio", "audio")+",hls_group_id=audio,hls_name=main,language="+in.Lang)
+	}
+	for _, t := range in.Subtitles {
+		dir := TextDir(t.Lang)
+		args = append(args, fmt.Sprintf("in=%s,stream=text,segment_template=%s,playlist_name=%s/index.m3u8,hls_group_id=text,hls_name=%s,language=%s",
+			t.File, path.Join(in.OutDir, dir, "$Number$.vtt"), dir, SubtitleName(t.Lang), LangCode(t.Lang)))
+	}
+	if len(in.Subtitles) > 0 {
+		// No track is on by default ("zxx": no linguistic content); the player decides.
+		args = append(args, "--default_text_language", "zxx")
 	}
 	return append(args, "--segment_duration", "6", "--default_language", in.Lang, "--generate_static_live_mpd",
 		"--hls_master_playlist_output", path.Join(in.OutDir, "master.m3u8"),

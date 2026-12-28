@@ -86,10 +86,10 @@ UPDATE encoding_jobs SET state = 'running', started_at = clock_timestamp(), leas
     progress = 0, eta_seconds = NULL
 WHERE id = (
     SELECT q.id FROM encoding_jobs q WHERE q.state = 'queued'
-    ORDER BY q.created_at, q.id
+    ORDER BY (q.kind = 'repack') DESC, q.created_at, q.id
     LIMIT 1 FOR UPDATE SKIP LOCKED
 )
-RETURNING id, asset_id, state, progress, eta_seconds, error_code, error_detail, cancel_requested, lease_owner, lease_token, lease_until, interruptions, created_by, created_at, started_at, finished_at
+RETURNING id, asset_id, state, progress, eta_seconds, error_code, error_detail, cancel_requested, lease_owner, lease_token, lease_until, interruptions, created_by, created_at, started_at, finished_at, kind
 `
 
 type ClaimJobParams struct {
@@ -124,6 +124,7 @@ func (q *Queries) ClaimJob(ctx context.Context, arg ClaimJobParams) ([]EncodingJ
 			&i.CreatedAt,
 			&i.StartedAt,
 			&i.FinishedAt,
+			&i.Kind,
 		); err != nil {
 			return nil, err
 		}
@@ -218,8 +219,8 @@ func (q *Queries) HoldJob(ctx context.Context, arg HoldJobParams) ([]uuid.UUID, 
 }
 
 const insertJob = `-- name: InsertJob :execrows
-INSERT INTO encoding_jobs (id, asset_id, state, created_by, created_at)
-VALUES ($1, $2, 'queued', $3, clock_timestamp())
+INSERT INTO encoding_jobs (id, asset_id, state, created_by, created_at, kind)
+VALUES ($1, $2, 'queued', $3, clock_timestamp(), $4)
 ON CONFLICT (asset_id) WHERE state IN ('queued', 'running') DO NOTHING
 `
 
@@ -227,10 +228,16 @@ type InsertJobParams struct {
 	ID        uuid.UUID
 	AssetID   uuid.UUID
 	CreatedBy pgtype.UUID
+	Kind      string
 }
 
 func (q *Queries) InsertJob(ctx context.Context, arg InsertJobParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertJob, arg.ID, arg.AssetID, arg.CreatedBy)
+	result, err := q.db.Exec(ctx, insertJob,
+		arg.ID,
+		arg.AssetID,
+		arg.CreatedBy,
+		arg.Kind,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -267,7 +274,7 @@ func (q *Queries) JobAsset(ctx context.Context, arg JobAssetParams) ([]uuid.UUID
 }
 
 const latestJob = `-- name: LatestJob :many
-SELECT id, asset_id, state, progress, eta_seconds, error_code, error_detail, cancel_requested, lease_owner, lease_token, lease_until, interruptions, created_by, created_at, started_at, finished_at FROM encoding_jobs WHERE asset_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1
+SELECT id, asset_id, state, progress, eta_seconds, error_code, error_detail, cancel_requested, lease_owner, lease_token, lease_until, interruptions, created_by, created_at, started_at, finished_at, kind FROM encoding_jobs WHERE asset_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1
 `
 
 func (q *Queries) LatestJob(ctx context.Context, assetID uuid.UUID) ([]EncodingJob, error) {
@@ -296,6 +303,7 @@ func (q *Queries) LatestJob(ctx context.Context, assetID uuid.UUID) ([]EncodingJ
 			&i.CreatedAt,
 			&i.StartedAt,
 			&i.FinishedAt,
+			&i.Kind,
 		); err != nil {
 			return nil, err
 		}
@@ -333,7 +341,7 @@ func (q *Queries) LiveTokens(ctx context.Context) ([]uuid.UUID, error) {
 }
 
 const lockLatestJob = `-- name: LockLatestJob :many
-SELECT id, asset_id, state, progress, eta_seconds, error_code, error_detail, cancel_requested, lease_owner, lease_token, lease_until, interruptions, created_by, created_at, started_at, finished_at FROM encoding_jobs WHERE asset_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE
+SELECT id, asset_id, state, progress, eta_seconds, error_code, error_detail, cancel_requested, lease_owner, lease_token, lease_until, interruptions, created_by, created_at, started_at, finished_at, kind FROM encoding_jobs WHERE asset_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE
 `
 
 func (q *Queries) LockLatestJob(ctx context.Context, assetID uuid.UUID) ([]EncodingJob, error) {
@@ -362,6 +370,7 @@ func (q *Queries) LockLatestJob(ctx context.Context, assetID uuid.UUID) ([]Encod
 			&i.CreatedAt,
 			&i.StartedAt,
 			&i.FinishedAt,
+			&i.Kind,
 		); err != nil {
 			return nil, err
 		}

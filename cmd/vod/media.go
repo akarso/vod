@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -72,7 +73,8 @@ func realPath(p string) (string, error) {
 	}
 }
 
-func newMedia(cfg config.Config, pool *pgxpool.Pool, bus *eventbus.Bus, sameOrigin func(http.Handler) http.Handler, log *slog.Logger) (media, error) {
+// langs are the site's locales: the languages subtitles may be in.
+func newMedia(cfg config.Config, pool *pgxpool.Pool, bus *eventbus.Bus, sameOrigin func(http.Handler) http.Handler, langs []string, log *slog.Logger) (media, error) {
 	if err := checkStorageDir(cfg); err != nil {
 		return media{}, err
 	}
@@ -87,7 +89,10 @@ func newMedia(cfg config.Config, pool *pgxpool.Pool, bus *eventbus.Bus, sameOrig
 		st, files = s, s
 	}
 	free := freeForUploads(cfg.StorageDir)
-	svc := mediaapp.NewService(mediapg.NewRepo(pool, bus, time.Now), st, mediapg.NewTitles(pool), free, limits, time.Now)
+	svc := mediaapp.NewService(mediapg.NewRepo(pool, bus, time.Now), st, mediapg.NewTitles(pool), free, limits, time.Now).WithSubtitleLangs(langs)
+	if no := unsupportedSubtitleLangs(langs); len(no) > 0 {
+		log.Warn("media.subtitle_langs_unsupported", "langs", no, "supported", svc.SubtitleLangs())
+	}
 	m := media{svc: svc}
 	if st == nil {
 		return m, nil
@@ -118,6 +123,17 @@ func freeForUploads(storageDir string) mediaapp.FreeSpace {
 	}
 }
 
+// unsupportedSubtitleLangs are the site's locales subtitles cannot be in.
+func unsupportedSubtitleLangs(langs []string) []string {
+	var out []string
+	for _, l := range langs {
+		if !domain.SubtitleLangKnown(l) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 // recording builds the title form's "Recording" section.
 func (m media) recording(cfg config.Config, locale string) func(context.Context, string) (catalogadmin.RecordingVM, error) {
 	exts := domain.VideoExtensions()
@@ -138,9 +154,36 @@ func (m media) recording(cfg config.Config, locale string) func(context.Context,
 		vm.Status, vm.Pct, vm.ETA, vm.Duration, vm.Qualities = v.Status, v.Pct, v.ETA, v.Duration, v.Qualities
 		vm.ErrorCode, vm.ErrorDetail, vm.ThumbURL = v.ErrorCode, v.ErrorDetail, v.ThumbURL
 		vm.CanCancel, vm.CanRetry, vm.UploadOther, vm.EncoderDown = v.CanCancel, v.CanRetry, v.UploadOther, v.EncoderDown
-		vm.PlayingSince = v.PlayingSince
+		vm.PlayingSince, vm.RepackFailed = v.PlayingSince, v.RepackFailed
+		fillSubtitles(&vm, rs, m.svc.SubtitleLangs())
 		return vm, nil
 	}
+}
+
+// fillSubtitles adds the subtitle blocks: the current recording's, and the
+// watched one's while a newer recording is processed.
+func fillSubtitles(vm *catalogadmin.RecordingVM, rs mediaapp.RecordingStatus, langs []string) {
+	vm.SubtitleLangs = langs
+	playingID := ""
+	if rs.Playing != nil && rs.Playing.ID != rs.Asset.ID {
+		playingID = rs.Playing.ID
+	}
+	block := func(id string, playing bool, subs []domain.SubtitleInfo, canCopy bool) catalogadmin.SubtitlesVM {
+		b := catalogadmin.SubtitlesVM{AssetID: id, Playing: playing, CanCopy: canCopy}
+		for _, s := range subs {
+			from := playingID != "" && s.CopiedFrom == playingID
+			b.List = append(b.List, catalogadmin.SubtitleVM{Lang: s.Lang, Cues: s.Cues, UpdatedAt: s.UpdatedAt.Local().Format("2006-01-02 15:04"), FromPlaying: from, Behind: from && s.Behind})
+		}
+		return b
+	}
+	cur := block(rs.Asset.ID, false, rs.Subtitles, rs.CanCopy)
+	vm.Subtitles = []catalogadmin.SubtitlesVM{cur}
+	if playingID != "" {
+		play := block(playingID, true, rs.PlayingSubtitles, rs.CanCopyPlaying)
+		play.ReachesNewer = slices.ContainsFunc(cur.List, func(s catalogadmin.SubtitleVM) bool { return s.FromPlaying })
+		vm.Subtitles = append(vm.Subtitles, play)
+	}
+	vm.WarnNoSubtitles = recordingweb.SubtitleWarning(rs)
 }
 
 // humanSize: "4,5 GB" in Polish, "4.5 GB" in English; MB below 1 GB.

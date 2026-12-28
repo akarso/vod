@@ -392,3 +392,26 @@ func TestPackageArgs(t *testing.T) {
 		t.Errorf("StreamDir = %q", StreamDir)
 	}
 }
+
+func TestPackageArgs_Subtitles(t *testing.T) {
+	in := PackageInput{InDir: "/in", OutDir: "/out", Lang: "pol", HasAudio: true,
+		Rungs:     []Rendition{{Name: "360", Width: 640, Height: 360}},
+		Subtitles: []TextTrack{{Lang: "pl", File: "/w/sub-pl.vtt"}, {Lang: "en", File: "/w/sub-en.vtt"}}}
+	args := PackageArgs(in)
+	for _, want := range [][]string{
+		{"in=/w/sub-pl.vtt,stream=text,segment_template=/out/text-pl/$Number$.vtt,playlist_name=text-pl/index.m3u8,hls_group_id=text,hls_name=Polski,language=pol"},
+		{"in=/w/sub-en.vtt,stream=text,segment_template=/out/text-en/$Number$.vtt,playlist_name=text-en/index.m3u8,hls_group_id=text,hls_name=English,language=eng"},
+		{"--default_text_language", "zxx"},
+	} {
+		if !contains(args, want...) {
+			t.Errorf("args lack %v: %v", want, args)
+		}
+	}
+	in.Subtitles = nil
+	if j := strings.Join(PackageArgs(in), " "); strings.Contains(j, "stream=text") || strings.Contains(j, "default_text_language") {
+		t.Errorf("no subtitles, yet: %s", j)
+	}
+	if TextDir("pl") != "text-pl" {
+		t.Errorf("TextDir = %q", TextDir("pl"))
+	}
+}

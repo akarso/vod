@@ -61,6 +61,7 @@ func commands() map[string]command {
 		"doctor":         {needsDB: true, run: runDoctor},
 		"admin:create":   {needsDB: true, run: runAdminCreate},
 		"media:import":   {needsDB: true, run: runMediaImport},
+		"media:reencode": {needsDB: true, run: runMediaReencode},
 		"theme:check":    {run: runThemeCheck},
 		"theme:fixtures": {run: runThemeFixtures},
 		"theme:preview":  {run: runThemePreview},
@@ -209,7 +210,7 @@ func runServe(e env) error {
 	}()
 	idWeb := identityweb.New(identityweb.Deps{Svc: idSvc, Admin: adminR, AdminStatic: theme.NewStatic(adminweb.FS, vendor.FS), Engine: get,
 		SiteName: e.cfg.SiteName, ViewerAccounts: e.cfg.ViewerAccounts, BaseURL: e.cfg.BaseURL, TrustedProxies: e.cfg.TrustedProxies, Log: log})
-	med, err := newMedia(e.cfg, pool, bus, idWeb.SameOrigin, log)
+	med, err := newMedia(e.cfg, pool, bus, idWeb.SameOrigin, engine.Locales(), log)
 	if err != nil {
 		return err
 	}

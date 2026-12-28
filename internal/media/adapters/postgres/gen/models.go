@@ -25,6 +25,7 @@ type Asset struct {
 	Width        pgtype.Int4
 	Height       pgtype.Int4
 	HasAudio     pgtype.Bool
+	SubtitlesRev int32
 }
 
 type AssetRendition struct {
@@ -33,6 +34,18 @@ type AssetRendition struct {
 	Width       int32
 	Height      int32
 	BitrateKbps int32
+}
+
+type AssetSubtitle struct {
+	AssetID    uuid.UUID
+	Lang       string
+	Body       string
+	Cues       int32
+	LastEndMs  int64
+	UploadedBy pgtype.UUID
+	UpdatedAt  time.Time
+	CopiedFrom pgtype.UUID
+	CopyBehind bool
 }
 
 type Collection struct {
@@ -88,6 +101,7 @@ type EncodingJob struct {
 	CreatedAt       time.Time
 	StartedAt       pgtype.Timestamptz
 	FinishedAt      pgtype.Timestamptz
+	Kind            string
 }
 
 type LinkRequest struct {

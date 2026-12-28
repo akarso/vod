@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +22,13 @@ type Repository interface {
 	// asset with a.UploadID exists already it changes nothing and
 	// reports inserted=false.
 	Insert(ctx context.Context, a domain.Asset) (inserted bool, superseded []domain.Asset, err error)
+	// InsertCopy is Insert, and copies subtitlesFrom's subtitles to a in
+	// the same transaction.
+	InsertCopy(ctx context.Context, a domain.Asset, subtitlesFrom string) (inserted bool, superseded []domain.Asset, err error)
+	// TitleBySlug is the id of the title with slug, or "".
+	TitleBySlug(ctx context.Context, slug string) (string, error)
+	// PlayingTitles are the titles with a ready recording, by slug.
+	PlayingTitles(ctx context.Context) ([]TitleRef, error)
 	// Current is the title's newest asset that is not superseded, or nil.
 	Current(ctx context.Context, titleID string) (*domain.Asset, error)
 	// Playing is the title's ready asset (the one viewers watch), or nil.
@@ -36,8 +45,9 @@ type Repository interface {
 	// stop a running one. Without an active job it does nothing.
 	RequestCancel(ctx context.Context, assetID string) error
 	// Retry queues a new job when the latest one failed or was cancelled
-	// and the asset is uploaded or encoded, or when an encoded asset's job
-	// succeeded without packaging it; otherwise domain.ErrJobState.
+	// and the asset is uploaded, encoded or ready (a repack), or when an
+	// encoded asset's job succeeded without packaging it; otherwise
+	// domain.ErrJobState.
 	Retry(ctx context.Context, assetID, by string) error
 	// EncoderSeen is the last heartbeat of any encoder (zero: never).
 	EncoderSeen(ctx context.Context) (time.Time, error)
@@ -45,7 +55,23 @@ type Repository interface {
 	AssetStates(ctx context.Context, ids []string) (map[string]domain.AssetState, error)
 	// Renditions are the asset's encoded rungs, largest first.
 	Renditions(ctx context.Context, assetID string) ([]domain.Rendition, error)
+
+	// SetSubtitle stores (or replaces) an asset's subtitles in lang, and
+	// queues a repack of a ready asset; a superseded or unknown asset is
+	// domain.ErrJobState. DeleteSubtitle and CopySubtitles likewise.
+	SetSubtitle(ctx context.Context, assetID, lang string, p domain.ParsedSubtitles, by string) error
+	DeleteSubtitle(ctx context.Context, assetID, lang string) error
+	// CopySubtitles copies every language from the newest older asset of
+	// the title that has subtitles, and reports how many (0: none).
+	CopySubtitles(ctx context.Context, toAssetID, by string) (int, error)
+	// Subtitles lists an asset's subtitles by language.
+	Subtitles(ctx context.Context, assetID string) ([]domain.SubtitleInfo, error)
+	// HasOlderSubtitles: an older asset of the title has subtitles to copy.
+	HasOlderSubtitles(ctx context.Context, assetID string) (bool, error)
 }
+
+// TitleRef names a title.
+type TitleRef struct{ ID, Slug string }
 
 // StoredFile is one file in Storage.
 type StoredFile struct {
@@ -58,6 +84,8 @@ type Storage interface {
 	// Adopt moves the finished upload at srcPath to key. When srcPath is
 	// gone and key exists, it was adopted already and Adopt returns nil.
 	Adopt(ctx context.Context, srcPath, key string) error
+	// Link makes dstKey a hard link of srcKey, with the current time.
+	Link(ctx context.Context, srcKey, dstKey string) error
 	Delete(ctx context.Context, key string) error
 	List(ctx context.Context, prefix string) ([]StoredFile, error)
 	// DeleteEncoded removes an asset's encoding; a missing one is not an error.
@@ -87,7 +115,28 @@ type Service struct {
 	limits domain.Limits
 	now    func() time.Time
 	log    *slog.Logger
+	langs  []string // subtitle languages: the site's locales the packager knows
 }
+
+// ErrSubtitleLang: subtitles in a language the site does not offer, or
+// one the packager cannot label (see domain.SubtitleLangKnown).
+var ErrSubtitleLang = errors.New("media: subtitle language not offered")
+
+// WithSubtitleLangs sets the languages subtitles may be in: the theme's
+// locales the packager knows. Others are left out, since their track would
+// be mislabelled and fail the stream check.
+func (s *Service) WithSubtitleLangs(langs []string) *Service {
+	s.langs = nil
+	for _, l := range langs {
+		if domain.SubtitleLangKnown(l) && !slices.Contains(s.langs, l) {
+			s.langs = append(s.langs, l)
+		}
+	}
+	return s
+}
+
+// SubtitleLangs is the languages subtitles may be uploaded in.
+func (s *Service) SubtitleLangs() []string { return slices.Clone(s.langs) }
 
 // NewService builds the service. A nil st disables uploads.
 func NewService(repo Repository, st Storage, titles Titles, free FreeSpace, l domain.Limits, now func() time.Time) *Service {
@@ -155,9 +204,15 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) error {
 		// The original stays; the sweep removes it if no retry claims it.
 		return fmt.Errorf("media: insert asset: %w", err)
 	}
-	if !inserted {
-		return nil
+	if inserted {
+		s.dropSuperseded(ctx, superseded)
 	}
+	return nil
+}
+
+// dropSuperseded deletes the files of assets a new one replaced. What
+// fails here the sweeps remove later.
+func (s *Service) dropSuperseded(ctx context.Context, superseded []domain.Asset) {
 	for _, old := range superseded {
 		if err := s.st.Delete(ctx, old.OriginalKey); err != nil {
 			s.log.Error("media.superseded_delete_failed", "asset_id", old.ID, "key", old.OriginalKey, "err", err)
@@ -166,7 +221,71 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) error {
 			s.log.Error("media.superseded_delete_failed", "asset_id", old.ID, "key", "encoded", "err", err)
 		}
 	}
-	return nil
+}
+
+var (
+	// ErrNothingPlaying: the title has no ready recording to re-encode.
+	ErrNothingPlaying = errors.New("media: title has no ready recording")
+	// ErrBusy: a newer recording of the title is still being processed.
+	ErrBusy = errors.New("media: a newer recording is still processing")
+)
+
+// Reencode processes the recording viewers watch again from its original,
+// as a new recording (a hard link of the same file, with its subtitles).
+// The watched one plays until the new one is ready. A newer upload still
+// being processed is left alone: ErrBusy.
+func (s *Service) Reencode(ctx context.Context, titleID string) (domain.Asset, error) {
+	if !s.Enabled() {
+		return domain.Asset{}, domain.ErrUploadsDisabled
+	}
+	src, err := s.repo.Playing(ctx, titleID)
+	if err != nil {
+		return domain.Asset{}, err
+	}
+	if src == nil {
+		return domain.Asset{}, ErrNothingPlaying
+	}
+	cur, err := s.repo.Current(ctx, titleID)
+	if err != nil {
+		return domain.Asset{}, err
+	}
+	if cur != nil && cur.ID != src.ID {
+		j, err := s.repo.LatestJob(ctx, cur.ID)
+		if err != nil {
+			return domain.Asset{}, err
+		}
+		if j != nil && j.Active() {
+			return domain.Asset{}, ErrBusy
+		}
+	}
+	up := uuid.NewString()
+	a := domain.Asset{
+		ID: uuid.NewString(), TitleID: titleID, State: domain.StateUploaded,
+		OriginalKey:  domain.OriginalKey(up, strings.TrimPrefix(path.Ext(src.OriginalKey), ".")),
+		OriginalName: src.OriginalName, SizeBytes: src.SizeBytes, UploadID: up, CreatedAt: s.now(),
+	}
+	if err := s.st.Link(ctx, src.OriginalKey, a.OriginalKey); err != nil {
+		return domain.Asset{}, fmt.Errorf("media: link original: %w", err)
+	}
+	_, superseded, err := s.repo.InsertCopy(ctx, a, src.ID)
+	if err != nil {
+		if derr := s.st.Delete(ctx, a.OriginalKey); derr != nil {
+			s.log.Error("media.reencode_link_delete_failed", "key", a.OriginalKey, "err", derr)
+		}
+		return domain.Asset{}, fmt.Errorf("media: insert asset: %w", err)
+	}
+	s.dropSuperseded(ctx, superseded)
+	return a, nil
+}
+
+// TitleBySlug is the id of the title with slug, or "".
+func (s *Service) TitleBySlug(ctx context.Context, slug string) (string, error) {
+	return s.repo.TitleBySlug(ctx, slug)
+}
+
+// PlayingTitles are the titles with a ready recording, by slug.
+func (s *Service) PlayingTitles(ctx context.Context) ([]TitleRef, error) {
+	return s.repo.PlayingTitles(ctx)
 }
 
 // Current is the title's current recording, or nil.
@@ -270,6 +389,13 @@ type RecordingStatus struct {
 	// Playing is the title's ready recording, the one viewers watch; it
 	// differs from Asset while a newer upload is processed (or failed).
 	Playing *domain.Asset
+
+	Subtitles []domain.SubtitleInfo // of Asset
+	CanCopy   bool                  // Asset has none, an older recording has some
+	// PlayingSubtitles and CanCopyPlaying: the same for Playing, when it
+	// is not Asset.
+	PlayingSubtitles []domain.SubtitleInfo
+	CanCopyPlaying   bool
 }
 
 // Status describes the title's current recording.
@@ -289,6 +415,14 @@ func (s *Service) Status(ctx context.Context, titleID string) (RecordingStatus, 
 	}
 	if rs.Playing, err = s.repo.Playing(ctx, titleID); err != nil {
 		return RecordingStatus{}, err
+	}
+	if rs.Subtitles, rs.CanCopy, err = s.subtitlesOf(ctx, a.ID); err != nil {
+		return RecordingStatus{}, err
+	}
+	if p := rs.Playing; p != nil && p.ID != a.ID {
+		if rs.PlayingSubtitles, rs.CanCopyPlaying, err = s.subtitlesOf(ctx, p.ID); err != nil {
+			return RecordingStatus{}, err
+		}
 	}
 	// Only encoders requeue an expired lease: with none running, a job
 	// stays "running" for good.
@@ -325,4 +459,76 @@ func (s *Service) RetryJob(ctx context.Context, titleID, by string) error {
 		return domain.ErrJobState
 	}
 	return s.repo.Retry(ctx, a.ID, by)
+}
+
+func (s *Service) subtitlesOf(ctx context.Context, assetID string) ([]domain.SubtitleInfo, bool, error) {
+	subs, err := s.repo.Subtitles(ctx, assetID)
+	if err != nil || len(subs) > 0 {
+		return subs, false, err
+	}
+	can, err := s.repo.HasOlderSubtitles(ctx, assetID)
+	return nil, can, err
+}
+
+// editable is assetID when its subtitles may change: it is the title's
+// newest recording or the one viewers watch. Otherwise domain.ErrJobState.
+func (s *Service) editable(ctx context.Context, titleID, assetID string) (*domain.Asset, error) {
+	cur, err := s.repo.Current(ctx, titleID)
+	if err != nil {
+		return nil, err
+	}
+	if cur != nil && cur.ID == assetID {
+		return cur, nil
+	}
+	p, err := s.repo.Playing(ctx, titleID)
+	if err != nil {
+		return nil, err
+	}
+	if p != nil && p.ID == assetID {
+		return p, nil
+	}
+	return nil, domain.ErrJobState
+}
+
+// UploadSubtitles stores a subtitle file for one of the title's editable
+// recordings. A refused file is a *domain.SubtitleError.
+func (s *Service) UploadSubtitles(ctx context.Context, titleID, assetID, lang string, data []byte, by string) error {
+	if !slices.Contains(s.langs, lang) {
+		return ErrSubtitleLang
+	}
+	a, err := s.editable(ctx, titleID, assetID)
+	if err != nil {
+		return err
+	}
+	p, err := domain.ParseSubtitles(data)
+	if err != nil {
+		return err
+	}
+	if err := p.Fits(a.DurationMS); err != nil {
+		return err
+	}
+	return s.repo.SetSubtitle(ctx, a.ID, lang, p, by)
+}
+
+// DeleteSubtitles removes a recording's subtitles in lang.
+func (s *Service) DeleteSubtitles(ctx context.Context, titleID, assetID, lang string) error {
+	a, err := s.editable(ctx, titleID, assetID)
+	if err != nil {
+		return err
+	}
+	return s.repo.DeleteSubtitle(ctx, a.ID, lang)
+}
+
+// CopySubtitles copies the subtitles of the title's newest older recording
+// that has some; with none, domain.ErrJobState.
+func (s *Service) CopySubtitles(ctx context.Context, titleID, assetID, by string) error {
+	a, err := s.editable(ctx, titleID, assetID)
+	if err != nil {
+		return err
+	}
+	n, err := s.repo.CopySubtitles(ctx, a.ID, by)
+	if err == nil && n == 0 {
+		return domain.ErrJobState
+	}
+	return err
 }

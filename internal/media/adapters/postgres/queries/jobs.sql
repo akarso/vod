@@ -1,6 +1,6 @@
 -- name: InsertJob :execrows
-INSERT INTO encoding_jobs (id, asset_id, state, created_by, created_at)
-VALUES ($1, $2, 'queued', $3, clock_timestamp())
+INSERT INTO encoding_jobs (id, asset_id, state, created_by, created_at, kind)
+VALUES ($1, $2, 'queued', $3, clock_timestamp(), sqlc.arg(kind))
 ON CONFLICT (asset_id) WHERE state IN ('queued', 'running') DO NOTHING;
 
 -- name: CancelQueuedJobs :many
@@ -18,7 +18,7 @@ UPDATE encoding_jobs SET state = 'running', started_at = clock_timestamp(), leas
     progress = 0, eta_seconds = NULL
 WHERE id = (
     SELECT q.id FROM encoding_jobs q WHERE q.state = 'queued'
-    ORDER BY q.created_at, q.id
+    ORDER BY (q.kind = 'repack') DESC, q.created_at, q.id
     LIMIT 1 FOR UPDATE SKIP LOCKED
 )
 RETURNING *;

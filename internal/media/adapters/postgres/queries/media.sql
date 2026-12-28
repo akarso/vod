@@ -7,7 +7,7 @@ RETURNING id;
 -- name: SupersedeOthers :many
 UPDATE assets SET state = 'superseded'
 WHERE title_id = $1 AND id <> $2 AND state NOT IN ('superseded', 'ready')
-RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio;
+RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev;
 
 -- name: LockTitle :exec
 -- Title-wide changes of assets (a new upload, a recording becoming ready)
@@ -17,11 +17,11 @@ RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_i
 SELECT id FROM titles WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: PlayingAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev
 FROM assets WHERE title_id = $1 AND state = 'ready';
 
 -- name: CurrentAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev
 FROM assets
 WHERE title_id = $1 AND state <> 'superseded'
 ORDER BY created_at DESC, id DESC
@@ -37,11 +37,11 @@ SELECT EXISTS (SELECT 1 FROM titles WHERE id = $1);
 SELECT size_bytes FROM assets WHERE upload_id = $1;
 
 -- name: GetAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev
 FROM assets WHERE id = $1;
 
 -- name: LockAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev
 FROM assets WHERE id = $1 FOR UPDATE;
 
 -- name: MarkAssetEncoded :exec
@@ -54,7 +54,7 @@ UPDATE assets SET state = 'ready' WHERE id = $1;
 -- name: SupersedeOthersForReady :many
 UPDATE assets SET state = 'superseded'
 WHERE title_id = $1 AND id <> $2 AND state <> 'superseded'
-RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio;
+RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev;
 
 -- name: InsertRendition :exec
 INSERT INTO asset_renditions (asset_id, name, width, height, bitrate_kbps)
@@ -67,3 +67,11 @@ WHERE asset_id = $1 ORDER BY height DESC, name;
 
 -- name: AssetStates :many
 SELECT id, state FROM assets WHERE id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: TitleIDBySlug :many
+SELECT id FROM titles WHERE slug = $1;
+
+-- name: PlayingTitles :many
+SELECT t.id, t.slug FROM titles t
+WHERE EXISTS (SELECT 1 FROM assets a WHERE a.title_id = t.id AND a.state = 'ready')
+ORDER BY t.slug;

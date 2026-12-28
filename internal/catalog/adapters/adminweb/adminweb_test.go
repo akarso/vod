@@ -674,3 +674,104 @@ func TestTitles_RecordingStatuses(t *testing.T) {
 		t.Error("no recording: no status script")
 	}
 }
+
+func subtitledRecording() adminweb.RecordingVM {
+	return adminweb.RecordingVM{Enabled: true, Has: true, Name: "Wesele.MOV", Status: "ready", WarnNoSubtitles: "live", SubtitleLangs: []string{"pl", "en"},
+		Subtitles: []adminweb.SubtitlesVM{
+			{AssetID: "a1", List: []adminweb.SubtitleVM{{Lang: "pl", Cues: 2, UpdatedAt: "2026-12-28 10:00"}}},
+			{AssetID: "a0", Playing: true, CanCopy: true},
+		}}
+}
+
+func TestTitles_SubtitlesSection(t *testing.T) {
+	e := setupFull(t, true, func(context.Context, string) (adminweb.RecordingVM, error) { return subtitledRecording(), nil })
+	id := e.create(t, "wesele", "Wesele")
+	body := e.get(t, "/admin/titles/"+id).Body.String()
+	for _, want := range []string{`id="subtitles"`, "Napisy", "Polski", "napisy: 2", "2026-12-28 10:00",
+		`action="/admin/titles/` + id + `/recording/a1/subtitles"`, `action="/admin/titles/` + id + `/recording/a1/subtitles/pl/delete"`,
+		`enctype="multipart/form-data"`, `name="file"`, `accept=".vtt,.srt"`, `<option value="pl">`, `<option value="en">`,
+		"Napisy oglądanego nagrania", `action="/admin/titles/` + id + `/recording/a0/subtitles/copy"`,
+		"Sprawdź synchronizację", "Nowe nagranie nie ma napisów, poprzednie miało."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("edit page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, `/recording/a1/subtitles/copy"`) {
+		t.Error("copy offered for a recording that has subtitles")
+	}
+}
+
+func TestTitles_SubtitleErrorFlash(t *testing.T) {
+	e := setupFull(t, true, func(context.Context, string) (adminweb.RecordingVM, error) { return subtitledRecording(), nil })
+	id := e.create(t, "wesele", "Wesele")
+	if body := e.get(t, "/admin/titles/"+id+"?sub_err=timing&sub_line=42").Body.String(); !strings.Contains(body, "Linia 42: ") {
+		t.Errorf("no line in the error:\n%s", body)
+	}
+	if body := e.get(t, "/admin/titles/"+id+"?sub_err=too_large&sub_line=0").Body.String(); strings.Contains(body, "Linia 0") || !strings.Contains(body, "1 MB") {
+		t.Errorf("whole-file error: %s", body)
+	}
+	if body := e.get(t, "/admin/titles/"+id+"?sub_err=<script>").Body.String(); strings.Contains(body, `role="alert">titles.`) {
+		t.Error("unknown code shown as a key")
+	}
+	if body := e.get(t, "/admin/titles/"+id+"?ok=subtitles_saved").Body.String(); !strings.Contains(body, "Zapisano napisy.") {
+		t.Error("no flash for saved subtitles")
+	}
+}
+
+func TestTitles_Repacking(t *testing.T) {
+	rec := subtitledRecording()
+	rec.Status = "repacking"
+	e := setupFull(t, true, func(context.Context, string) (adminweb.RecordingVM, error) { return rec, nil })
+	id := e.create(t, "wesele", "Wesele")
+	body := e.get(t, "/admin/titles/"+id).Body.String()
+	if !strings.Contains(body, "Aktualizowanie strumienia (napisy)") || !strings.Contains(body, `data-active="true"`) || !strings.Contains(body, "Gotowe do odtwarzania") {
+		t.Errorf("repacking page:\n%s", body)
+	}
+	rec.Status, rec.RepackFailed, rec.ErrorCode, rec.CanRetry = "ready", true, "stream_check", true
+	body = e.get(t, "/admin/titles/"+id).Body.String()
+	if !strings.Contains(body, "widzowie oglądają poprzednią wersję") || !strings.Contains(body, "Strumień jest niekompletny.") || !strings.Contains(body, "/recording/retry") {
+		t.Errorf("failed repack page:\n%s", body)
+	}
+}
+
+// The form offers the languages the recording module accepts, not every site locale.
+func TestTitles_SubtitleLangsFromRecording(t *testing.T) {
+	rec := subtitledRecording()
+	rec.SubtitleLangs = []string{"pl"}
+	e := setupFull(t, true, func(context.Context, string) (adminweb.RecordingVM, error) { return rec, nil })
+	id := e.create(t, "wesele", "Wesele")
+	body := e.get(t, "/admin/titles/"+id).Body.String()
+	if !strings.Contains(body, `<option value="pl">`) || strings.Contains(body, `<option value="en">`) {
+		t.Errorf("options: want pl only")
+	}
+}
+
+// With no language subtitles can be in, the form is replaced by a note.
+func TestTitles_NoSubtitleLangsHidesUpload(t *testing.T) {
+	rec := subtitledRecording()
+	rec.SubtitleLangs = nil
+	e := setupFull(t, true, func(context.Context, string) (adminweb.RecordingVM, error) { return rec, nil })
+	id := e.create(t, "wesele", "Wesele")
+	body := e.get(t, "/admin/titles/"+id).Body.String()
+	if strings.Contains(body, `<select id="sub-lang-`) {
+		t.Error("upload form shown without languages")
+	}
+	if !strings.Contains(body, "Napisy można dodać tylko po polsku lub angielsku") {
+		t.Error("no note about languages")
+	}
+}
+
+func TestTitles_SubtitleCopiesMarked(t *testing.T) {
+	rec := subtitledRecording()
+	rec.Subtitles[0].List[0].FromPlaying = true
+	rec.Subtitles[1].ReachesNewer = true
+	rec.Subtitles[0].List[0].Behind = true
+	e := setupFull(t, true, func(context.Context, string) (adminweb.RecordingVM, error) { return rec, nil })
+	id := e.create(t, "wesele", "Wesele")
+	body := e.get(t, "/admin/titles/"+id).Body.String()
+	for _, want := range []string{"kopia napisów oglądanego nagrania", "trafią też do nowszego nagrania", "ostatnia zmiana w oglądanym nagraniu nie zmieściła się"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}

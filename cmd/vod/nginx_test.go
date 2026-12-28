@@ -20,6 +20,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/akarso/vod/internal/catalog/app"
+	mediadomain "github.com/akarso/vod/internal/media/domain"
 )
 
 // appStub answers like the app for the routes nginx treats specially: the upload
@@ -35,6 +36,18 @@ func appStub() http.Handler {
 				return
 			}
 			w.WriteHeader(http.StatusSeeOther)
+			return
+		}
+		if regexp.MustCompile(`^/admin/titles/[^/]+/recording/[^/]+/subtitles$`).MatchString(r.URL.Path) {
+			// As the real handler: it stops reading at its limit and
+			// redirects with the rest of the body unread.
+			r.Body = http.MaxBytesReader(w, r.Body, mediadomain.MaxSubtitleBytes+64<<10)
+			var tooBig *http.MaxBytesError
+			if err := r.ParseMultipartForm(mediadomain.MaxSubtitleBytes + 64<<10); errors.As(err, &tooBig) {
+				http.Redirect(w, r, "/admin/titles/abc?sub_err=too_large#subtitles", http.StatusSeeOther)
+				return
+			}
+			_, _ = io.WriteString(w, "app: subtitles")
 			return
 		}
 		if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/admin/uploads/") {
@@ -125,6 +138,25 @@ func TestNginx_RealConfig(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(b), "app: file larger") {
 		t.Fatalf("12 MB upload: %d %q", resp.StatusCode, b)
+	}
+
+	// a subtitle file over the app's 1 MB, up to nginx's 4m, reaches the app,
+	// whose redirect (with the body partly unread) comes back, not a 502;
+	// above 4m nginx answers with the same redirect, not its bare 413
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for _, size := range []int{1<<20 + 200<<10, 3<<20 + 900<<10, 6 << 20} {
+		for range 5 {
+			body, ct = multipartBody(t, size)
+			resp, err = noFollow.Post(base+"/admin/titles/abc/recording/def/subtitles", ct, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusSeeOther || !strings.Contains(resp.Header.Get("Location"), "sub_err=too_large") {
+				t.Fatalf("%d B subtitles: %d %q", size, resp.StatusCode, resp.Header.Get("Location"))
+			}
+		}
 	}
 
 	// a recording chunk (32 MiB by default) passes; a body above 40m does not

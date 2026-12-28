@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -25,6 +27,9 @@ type Service interface {
 	Status(ctx context.Context, titleID string) (app.RecordingStatus, error)
 	CancelJob(ctx context.Context, titleID string) error
 	RetryJob(ctx context.Context, titleID, by string) error
+	UploadSubtitles(ctx context.Context, titleID, assetID, lang string, data []byte, by string) error
+	DeleteSubtitles(ctx context.Context, titleID, assetID, lang string) error
+	CopySubtitles(ctx context.Context, titleID, assetID, by string) error
 }
 
 // Deps are what the routes need from the composition root.
@@ -53,11 +58,14 @@ func (w *Web) Routes(r chi.Router) {
 	so := r.With(w.d.SameOrigin)
 	so.Post("/titles/{id}/recording/cancel", w.cancel)
 	so.Post("/titles/{id}/recording/retry", w.retry)
+	so.Post("/titles/{id}/recording/{asset}/subtitles", w.uploadSubtitles)
+	so.Post("/titles/{id}/recording/{asset}/subtitles/{lang}/delete", w.deleteSubtitles)
+	so.Post("/titles/{id}/recording/{asset}/subtitles/copy", w.copySubtitles)
 }
 
 // View is the recording section's state, for the page and for polling.
 type View struct {
-	Status      string // none, uploaded, queued, running, encoded, ready, failed, cancelled
+	Status      string // none, uploaded, queued, running, encoded, ready, repacking, failed, cancelled
 	Pct         int
 	ETA         string // "1 h 10 min", "5 min"; empty when unknown
 	Final       bool   // nothing will change without an action
@@ -70,6 +78,9 @@ type View struct {
 	ErrorCode   string
 	ErrorDetail string
 	ThumbURL    string
+	// RepackFailed: the ready recording's stream could not be updated
+	// (ErrorCode says why); viewers keep the previous one.
+	RepackFailed bool
 	// PlayingSince is the upload date (02.01.2006) of the recording
 	// viewers watch, when that is not the current one; empty otherwise.
 	PlayingSince string
@@ -90,7 +101,15 @@ func describe(rs app.RecordingStatus) View {
 	case a == nil:
 		return View{Status: "none", Final: true}
 	case a.State == domain.StateReady:
-		return result("ready", rs)
+		v := result("ready", rs)
+		switch {
+		case j != nil && j.Active(): // its stream is being updated (subtitles)
+			v.Status, v.Final, v.CanCancel, v.EncoderDown = "repacking", false, !j.CancelRequested, rs.EncoderDown
+		case j != nil && (j.State == domain.JobFailed || j.State == domain.JobCancelled):
+			v.RepackFailed, v.ErrorCode, v.ErrorDetail = true, j.ErrorCode, j.ErrorDetail
+			v.CanRetry = !domain.Permanent(j.ErrorCode)
+		}
+		return v
 	case a.State == domain.StateEncoded && (j == nil || j.State == domain.JobSucceeded):
 		v := result("encoded", rs) // encoded by an old encoder, never packaged
 		v.CanRetry = true
@@ -195,4 +214,96 @@ func (w *Web) thumb(rw http.ResponseWriter, r *http.Request) {
 	rw.Header().Set("Content-Type", "image/jpeg")
 	rw.Header().Set("Cache-Control", "private, max-age=300")
 	http.ServeContent(rw, r, "thumb.jpg", st.ModTime(), f)
+}
+
+// subtitleForm is the most a subtitle upload's request may carry.
+const subtitleForm = domain.MaxSubtitleBytes + 64<<10
+
+// subtitlesDone goes back to the title page's subtitles: with ok on
+// success, with the file's error and line when it was refused.
+func (w *Web) subtitlesDone(rw http.ResponseWriter, r *http.Request, ok string, err error) {
+	id := chi.URLParam(r, "id")
+	to := "/admin/titles/" + id
+	var se *domain.SubtitleError
+	switch {
+	case err == nil:
+		to += "?ok=" + ok
+	case errors.As(err, &se):
+		to += fmt.Sprintf("?sub_err=%s&sub_line=%d", se.Code, se.Line)
+	case errors.Is(err, domain.ErrJobState), errors.Is(err, app.ErrSubtitleLang):
+		// the page shows the state as it is now
+	default:
+		w.d.Log.ErrorContext(r.Context(), "recording.subtitles_failed", "title_id", id, "err", err)
+		http.Error(rw, "action failed", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(rw, r, to+"#subtitles", http.StatusSeeOther)
+}
+
+func (w *Web) uploadSubtitles(rw http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(rw, r.Body, subtitleForm)
+	if err := r.ParseMultipartForm(subtitleForm); err != nil {
+		var mbe *http.MaxBytesError
+		code := "no_file"
+		if errors.As(err, &mbe) {
+			code = domain.SubTooLarge
+		}
+		w.subtitlesDone(rw, r, "", &domain.SubtitleError{Code: code})
+		return
+	}
+	f, _, err := r.FormFile("file")
+	if err != nil {
+		w.subtitlesDone(rw, r, "", &domain.SubtitleError{Code: "no_file"})
+		return
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, domain.MaxSubtitleBytes+1))
+	if err != nil {
+		w.subtitlesDone(rw, r, "", err)
+		return
+	}
+	p, _ := admin.PrincipalFrom(r.Context())
+	err = w.d.Service.UploadSubtitles(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "asset"), r.FormValue("lang"), data, p.ID)
+	w.subtitlesDone(rw, r, "subtitles_saved", err)
+}
+
+func (w *Web) deleteSubtitles(rw http.ResponseWriter, r *http.Request) {
+	err := w.d.Service.DeleteSubtitles(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "asset"), chi.URLParam(r, "lang"))
+	w.subtitlesDone(rw, r, "subtitles_deleted", err)
+}
+
+func (w *Web) copySubtitles(rw http.ResponseWriter, r *http.Request) {
+	p, _ := admin.PrincipalFrom(r.Context())
+	err := w.d.Service.CopySubtitles(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "asset"), p.ID)
+	w.subtitlesDone(rw, r, "subtitles_copied", err)
+}
+
+// SubtitleWarning: "live" when the recording viewers watch has no
+// subtitles and an older one had; "pending" when the newer recording
+// being processed lacks a language the watched one has; else "".
+func SubtitleWarning(rs app.RecordingStatus) string {
+	p := rs.Playing
+	switch {
+	case p == nil || rs.Asset == nil:
+		return ""
+	case p.ID == rs.Asset.ID:
+		if len(rs.Subtitles) == 0 && rs.CanCopy {
+			return "live"
+		}
+	case len(rs.PlayingSubtitles) == 0 && rs.CanCopyPlaying:
+		return "live"
+	case lacksAny(rs.Subtitles, rs.PlayingSubtitles):
+		return "pending"
+	}
+	return ""
+}
+
+// lacksAny reports whether have lacks a language of want.
+func lacksAny(have, want []domain.SubtitleInfo) bool {
+	for _, w := range want {
+		if !slices.ContainsFunc(have, func(h domain.SubtitleInfo) bool { return h.Lang == w.Lang }) {
+			return true
+		}
+	}
+	return false
 }

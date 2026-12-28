@@ -5,6 +5,7 @@ package adminweb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -57,6 +58,41 @@ type RecordingVM struct {
 	// PlayingSince: the upload date of the recording viewers watch, when
 	// it is not the current one.
 	PlayingSince string
+	// RepackFailed: the ready recording's stream was not updated; viewers
+	// keep the previous one (ErrorCode says why).
+	RepackFailed bool
+
+	// Subtitles: the current recording's block, then the watched one's
+	// when it is another recording.
+	Subtitles []SubtitlesVM
+	// WarnNoSubtitles: "live" (the watched recording lost the subtitles an
+	// older one had), "pending" (the newer one will lack them) or "".
+	WarnNoSubtitles string
+	// The languages subtitles may be in (set by the recording module; none
+	// hides the upload form). SubtitleError is set by the form: the error of
+	// the last upload.
+	SubtitleLangs []string
+	SubtitleError string
+}
+
+// SubtitlesVM is one recording's subtitles.
+type SubtitlesVM struct {
+	AssetID string
+	Playing bool // the watched recording, while a newer one is processed
+	List    []SubtitleVM
+	CanCopy bool // none yet, an older recording has some
+	// ReachesNewer: the watched block's changes also go to the newer
+	// recording, which holds a copy of these subtitles.
+	ReachesNewer bool
+}
+
+// SubtitleVM is one language's subtitles.
+type SubtitleVM struct {
+	Lang        string
+	Cues        int
+	UpdatedAt   string
+	FromPlaying bool // a copy of the watched recording's; its changes come here too
+	Behind      bool // a change there did not fit this recording's length
 }
 
 // uploadSlack is room for the multipart envelope and the other fields of the upload form.
@@ -180,13 +216,28 @@ func redirectOK(w http.ResponseWriter, r *http.Request, id, ok string) {
 	http.Redirect(w, r, "/admin/titles/"+id+"?ok="+ok, http.StatusSeeOther)
 }
 
-var flashKeys = map[string]bool{"saved": true, "created": true, "published": true, "unpublished": true, "image_added": true, "image_first": true, "image_deleted": true}
+var flashKeys = map[string]bool{"saved": true, "created": true, "published": true, "unpublished": true, "image_added": true, "image_first": true, "image_deleted": true,
+	"subtitles_saved": true, "subtitles_deleted": true, "subtitles_copied": true}
 
 func (h handlers) flash(r *http.Request) string {
 	if k := r.URL.Query().Get("ok"); flashKeys[k] {
 		return h.Admin.T("titles.ok." + k)
 	}
 	return ""
+}
+
+// subtitleError is the refused subtitle file's message ("Linia 42: …"),
+// from the redirect's sub_err and sub_line; "" for an unknown code.
+func (h handlers) subtitleError(r *http.Request) string {
+	key := "titles.subtitles_error." + r.URL.Query().Get("sub_err")
+	msg := h.Admin.T(key)
+	if msg == key {
+		return ""
+	}
+	if line, _ := strconv.Atoi(r.URL.Query().Get("sub_line")); line > 0 {
+		return fmt.Sprintf(h.Admin.T("titles.subtitles_error_line"), line, msg)
+	}
+	return msg
 }
 
 func formVersion(r *http.Request) int {
@@ -245,6 +296,7 @@ func (h handlers) formFrom(r *http.Request, t domain.AdminTitle) editVM {
 			// The rest of the form stays usable; only the section is left out.
 			h.Log.ErrorContext(r.Context(), "admin.recording_lookup_failed", "title_id", t.ID, "err", err)
 		} else {
+			rec.SubtitleError = h.subtitleError(r)
 			vm.Recording = &rec
 		}
 	}

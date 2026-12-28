@@ -102,6 +102,40 @@ titles:
     stalled: Processing made no progress for 10 minutes; retry, or check the file and the encoder logs.
     packaging: Packaging the stream failed.
     stream_check: The stream is incomplete.
+    files_missing: "The recording's encoded files are missing. To encode it again: vod media:reencode."
+  recording_repacking: Updating the stream (subtitles)…
+  recording_repack_failed: The stream could not be updated; viewers watch the previous version.
+  subtitles: Subtitles
+  subtitles_playing: Subtitles of the recording viewers watch
+  subtitles_none: No subtitles.
+  subtitles_no_langs: "Subtitles can only be in Polish or English, and the site offers neither."
+  subtitles_cues: "cues: %d"
+  subtitles_updated: changed
+  subtitles_replace: Replace
+  subtitles_delete: Delete
+  subtitles_confirm_delete: Delete these subtitles?
+  subtitles_lang: Language
+  subtitles_file: Subtitle file
+  subtitles_hint: "WebVTT (.vtt) or SRT (.srt), UTF-8, up to 1 MB. They replace the subtitles in that language; the stream updates in the background."
+  subtitles_upload: Upload subtitles
+  subtitles_copy: Copy subtitles from the previous recording
+  subtitles_copy_hint: Check the timing if the recording changed.
+  subtitles_warn_live: The new recording has no subtitles; the previous one had.
+  subtitles_warn_pending: The new recording will lack subtitles the one viewers watch has.
+  subtitles_behind: "Note: the last change on the watched recording did not fit this recording's length, so these subtitles are older. Upload corrected ones for this recording."
+  subtitles_from_playing: a copy of the watched recording's subtitles; changes there come here too
+  subtitles_reaches_newer: "Changes (fixes, deletion, a new language) also go to the newer recording, which holds a copy of these subtitles, if they fit its length."
+  subtitles_error_line: "Line %d: %s"
+  subtitles_error:
+    too_large: The file is too large (1 MB at most).
+    encoding: The file is not UTF-8. Save it as UTF-8 and upload it again.
+    header: This is not a WebVTT or SRT file.
+    timing: Invalid cue timing.
+    order: A cue ends before it starts.
+    empty_text: A cue without text.
+    no_cues: The file has no cues.
+    too_long: A cue ends after the recording.
+    no_file: Choose a subtitle file.
   recording_none: This title has no recording yet.
   recording_label: Recording file
   recording_hint: "MP4, MOV, MKV, MXF, M4V, WebM or AVI. The file goes in chunks: you can pause, and after a dropped connection or a page reload choose the same file and sending carries on where it stopped."
@@ -137,6 +171,9 @@ titles:
     image_added: Image added.
     image_first: First image changed.
     image_deleted: Image deleted.
+    subtitles_saved: Subtitles saved.
+    subtitles_deleted: Subtitles deleted.
+    subtitles_copied: Copied the subtitles of the previous recording.
 err:
   required: This field is required.
   too_long: The text is too long.
