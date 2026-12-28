@@ -107,3 +107,11 @@ func TestLangCode(t *testing.T) {
 		}
 	}
 }
+
+func TestSubtitleLangKnown(t *testing.T) {
+	for lang, want := range map[string]bool{"pl": true, "en": true, "uk": false, "": false} {
+		if got := SubtitleLangKnown(lang); got != want {
+			t.Errorf("SubtitleLangKnown(%q) = %v", lang, got)
+		}
+	}
+}

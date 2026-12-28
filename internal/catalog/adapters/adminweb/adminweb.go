@@ -70,7 +70,7 @@ type RecordingVM struct {
 	WarnNoSubtitles string
 	// Set by the form: the languages subtitles may be in, and the error of
 	// the last upload.
-	SubtitleLangs []string
+	SubtitleLangs []string // languages the recording module accepts
 	SubtitleError string
 }
 
@@ -290,7 +290,6 @@ func (h handlers) formFrom(r *http.Request, t domain.AdminTitle) editVM {
 			// The rest of the form stays usable; only the section is left out.
 			h.Log.ErrorContext(r.Context(), "admin.recording_lookup_failed", "title_id", t.ID, "err", err)
 		} else {
-			_, rec.SubtitleLangs = h.locales()
 			rec.SubtitleError = h.subtitleError(r)
 			vm.Recording = &rec
 		}

@@ -73,7 +73,15 @@ func (p ParsedSubtitles) Fits(durationMS int64) error {
 	return nil
 }
 
+// subtitleNames lists the languages subtitles may be in: each needs its
+// own name for players and an ISO 639-2 code (LangCode) for the packager.
 var subtitleNames = map[string]string{"pl": "Polski", "en": "English"}
+
+// SubtitleLangKnown reports whether subtitles can be packaged in lang.
+func SubtitleLangKnown(lang string) bool {
+	_, ok := subtitleNames[lang]
+	return ok
+}
 
 // SubtitleName is a language's own name, as players list the track.
 func SubtitleName(lang string) string {

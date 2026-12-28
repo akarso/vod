@@ -115,18 +115,27 @@ type Service struct {
 	limits domain.Limits
 	now    func() time.Time
 	log    *slog.Logger
-	langs  []string // subtitle languages: the site's locales
+	langs  []string // subtitle languages: the site's locales the packager knows
 }
 
 // ErrSubtitleLang: subtitles in a language the site does not offer.
 var ErrSubtitleLang = errors.New("media: subtitle language not offered")
 
-// WithSubtitleLangs sets the languages subtitles may be in (the theme's
-// locales).
+// WithSubtitleLangs sets the languages subtitles may be in: the theme's
+// locales the packager knows. Others are left out, since their track would
+// be mislabelled and fail the stream check.
 func (s *Service) WithSubtitleLangs(langs []string) *Service {
-	s.langs = slices.Clone(langs)
+	s.langs = nil
+	for _, l := range langs {
+		if domain.SubtitleLangKnown(l) && !slices.Contains(s.langs, l) {
+			s.langs = append(s.langs, l)
+		}
+	}
 	return s
 }
+
+// SubtitleLangs is the languages subtitles may be uploaded in.
+func (s *Service) SubtitleLangs() []string { return slices.Clone(s.langs) }
 
 // NewService builds the service. A nil st disables uploads.
 func NewService(repo Repository, st Storage, titles Titles, free FreeSpace, l domain.Limits, now func() time.Time) *Service {

@@ -96,7 +96,10 @@ func TestFillSubtitles(t *testing.T) {
 	rs := mediaapp.RecordingStatus{Asset: newer, Playing: ready, CanCopy: true,
 		PlayingSubtitles: []domain.SubtitleInfo{{Lang: "pl", Cues: 12, UpdatedAt: at}}}
 	var vm catalogadmin.RecordingVM
-	fillSubtitles(&vm, rs)
+	fillSubtitles(&vm, rs, []string{"pl"})
+	if len(vm.SubtitleLangs) != 1 || vm.SubtitleLangs[0] != "pl" {
+		t.Errorf("langs = %v", vm.SubtitleLangs)
+	}
 	if len(vm.Subtitles) != 2 {
 		t.Fatalf("blocks = %+v", vm.Subtitles)
 	}
@@ -111,7 +114,7 @@ func TestFillSubtitles(t *testing.T) {
 		t.Errorf("warning = %q", vm.WarnNoSubtitles)
 	}
 	vm = catalogadmin.RecordingVM{}
-	fillSubtitles(&vm, mediaapp.RecordingStatus{Asset: ready, Playing: ready})
+	fillSubtitles(&vm, mediaapp.RecordingStatus{Asset: ready, Playing: ready}, nil)
 	if len(vm.Subtitles) != 1 || vm.Subtitles[0].Playing {
 		t.Errorf("one recording: %+v", vm.Subtitles)
 	}

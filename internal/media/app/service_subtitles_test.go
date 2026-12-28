@@ -144,3 +144,16 @@ func TestService_StatusSubtitles(t *testing.T) {
 		t.Errorf("playing: subtitles %v, can copy %v", rs.PlayingSubtitles, rs.CanCopyPlaying)
 	}
 }
+
+// A site locale the packager mapping does not know gets no subtitles:
+// its track would be mislabelled and fail the stream check.
+func TestService_SubtitleLangsOnlyKnown(t *testing.T) {
+	repo := subsRepo()
+	svc := newService(repo, newStorage()).WithSubtitleLangs([]string{"pl", "uk", "en"})
+	if got := svc.SubtitleLangs(); len(got) != 2 || got[0] != "pl" || got[1] != "en" {
+		t.Fatalf("SubtitleLangs = %v", got)
+	}
+	if err := svc.UploadSubtitles(context.Background(), "t1", "a1", "uk", []byte(vttOK), ""); !errors.Is(err, app.ErrSubtitleLang) {
+		t.Fatalf("uk: err = %v", err)
+	}
+}

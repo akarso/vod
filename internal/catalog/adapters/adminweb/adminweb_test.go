@@ -676,7 +676,7 @@ func TestTitles_RecordingStatuses(t *testing.T) {
 }
 
 func subtitledRecording() adminweb.RecordingVM {
-	return adminweb.RecordingVM{Enabled: true, Has: true, Name: "Wesele.MOV", Status: "ready", WarnNoSubtitles: "live",
+	return adminweb.RecordingVM{Enabled: true, Has: true, Name: "Wesele.MOV", Status: "ready", WarnNoSubtitles: "live", SubtitleLangs: []string{"pl", "en"},
 		Subtitles: []adminweb.SubtitlesVM{
 			{AssetID: "a1", List: []adminweb.SubtitleVM{{Lang: "pl", Cues: 2, UpdatedAt: "2026-12-28 10:00"}}},
 			{AssetID: "a0", Playing: true, CanCopy: true},
@@ -731,5 +731,17 @@ func TestTitles_Repacking(t *testing.T) {
 	body = e.get(t, "/admin/titles/"+id).Body.String()
 	if !strings.Contains(body, "widzowie oglądają poprzednią wersję") || !strings.Contains(body, "Strumień jest niekompletny.") || !strings.Contains(body, "/recording/retry") {
 		t.Errorf("failed repack page:\n%s", body)
+	}
+}
+
+// The form offers the languages the recording module accepts, not every site locale.
+func TestTitles_SubtitleLangsFromRecording(t *testing.T) {
+	rec := subtitledRecording()
+	rec.SubtitleLangs = []string{"pl"}
+	e := setupFull(t, true, func(context.Context, string) (adminweb.RecordingVM, error) { return rec, nil })
+	id := e.create(t, "wesele", "Wesele")
+	body := e.get(t, "/admin/titles/"+id).Body.String()
+	if !strings.Contains(body, `<option value="pl">`) || strings.Contains(body, `<option value="en">`) {
+		t.Errorf("options: want pl only")
 	}
 }

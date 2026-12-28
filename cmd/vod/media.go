@@ -140,14 +140,15 @@ func (m media) recording(cfg config.Config, locale string) func(context.Context,
 		vm.ErrorCode, vm.ErrorDetail, vm.ThumbURL = v.ErrorCode, v.ErrorDetail, v.ThumbURL
 		vm.CanCancel, vm.CanRetry, vm.UploadOther, vm.EncoderDown = v.CanCancel, v.CanRetry, v.UploadOther, v.EncoderDown
 		vm.PlayingSince, vm.RepackFailed = v.PlayingSince, v.RepackFailed
-		fillSubtitles(&vm, rs)
+		fillSubtitles(&vm, rs, m.svc.SubtitleLangs())
 		return vm, nil
 	}
 }
 
 // fillSubtitles adds the subtitle blocks: the current recording's, and the
 // watched one's while a newer recording is processed.
-func fillSubtitles(vm *catalogadmin.RecordingVM, rs mediaapp.RecordingStatus) {
+func fillSubtitles(vm *catalogadmin.RecordingVM, rs mediaapp.RecordingStatus, langs []string) {
+	vm.SubtitleLangs = langs
 	block := func(id string, playing bool, subs []domain.SubtitleInfo, canCopy bool) catalogadmin.SubtitlesVM {
 		b := catalogadmin.SubtitlesVM{AssetID: id, Playing: playing, CanCopy: canCopy}
 		for _, s := range subs {
