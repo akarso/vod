@@ -60,7 +60,7 @@ Widzowie mają mieć napisy PL/EN (TASK §5 p. 4, ROADMAP S4, Done S5/S9). Redak
 ## Pakowanie i sprawdzenie
 
 - `PackageInput` dostaje napisy: `[]{Lang string /*pl*/, File string /*ścieżka .vtt w katalogu roboczym*/, Name string /*„Polski”*/}`. Strumień na język: `in=<work>/sub-<lang>.vtt,stream=text,segment_template=<out>/text-<lang>/$Number$.vtt,playlist_name=text-<lang>/index.m3u8,hls_group_id=text,hls_name=<Name>,language=<ISO 639-2>` (spike na v3.9.3: działa, HLS `#EXT-X-MEDIA:TYPE=SUBTITLES`, DASH `AdaptationSet contentType="text"` z `SegmentTimeline`, segmenty `.vtt` po 6 s).
-- Ścieżka napisów nie może być domyślnie włączona: w spike'u Shaka oznaczyła ją `DEFAULT=YES` (z `--default_language`). Do ustalenia flagą (`--default_text_language` na język, którego nie ma, albo inny sposób), sprawdzone testem z prawdziwym packagerem; player w S5 i tak sam decyduje o widoczności.
+- Ścieżka napisów nie może być domyślnie włączona: w spike'u Shaka oznaczyła ją `DEFAULT=YES` (z `--default_language`). Rozwiązanie sprawdzone na v3.9.3: `--default_text_language zxx` (kod „bez treści językowej”) daje `DEFAULT=NO` dla wszystkich napisów, audio zostaje `DEFAULT=YES`. Ścieżka tekstowa kończy się na granicy segmentu po ostatnim napisie (napisy do 9 s przy 14 s obrazu: 12 s), nie na końcu obrazu.
 - `CheckStream` (`StreamWant.Subtitles []string` z językami): w masterze grupa `SUBTITLES` z każdym językiem, każda playlista ma `#EXT-X-ENDLIST`, segmenty istnieją i są niepuste (segment bez napisów to sam nagłówek `WEBVTT`), suma `#EXTINF` ≥ koniec ostatniego napisu i ≤ długość obrazu + jeden segment (spike: tekst kończy się pełnym segmentem po końcu obrazu); w MPD reprezentacja `text` na język z liczbą segmentów jak w HLS. Bez FFprobe dla tekstu. Brak napisów: zero ścieżek tekstowych, jak dziś.
 - Spike'owy master pokazał też, że wariant wideo dostaje `SUBTITLES="text"`; brak napisów = brak atrybutu.
 
@@ -93,6 +93,5 @@ Widzowie mają mieć napisy PL/EN (TASK §5 p. 4, ROADMAP S4, Done S5/S9). Redak
 
 ## Dla wykonawcy
 
-- Dokładna flaga Shaki dla „napisy nie domyślne” (sprawdzić na v3.9.3).
 - Nazwy języków do `hls_name` (z lokali motywu albo stała mapa pl → „Polski”, en → „English”).
 - Układ podsekcji w szablonie, teksty pl/en.
