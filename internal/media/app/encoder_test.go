@@ -243,6 +243,24 @@ func (t *fakeTools) writeStream(args []string) {
 			continue
 		}
 		in, _, _ := strings.Cut(strings.TrimPrefix(a, "in="), ",")
+		if strings.Contains(a, ",stream=text,") { // segments up to the 6 s boundary after the last cue
+			_, rest, _ := strings.Cut(a, "playlist_name=")
+			name, _, _ := strings.Cut(rest, "/")
+			body, _ := os.ReadFile(in)
+			p, _ := domain.ParseSubtitles(body)
+			_ = os.MkdirAll(filepath.Join(out, name), 0o750)
+			pl := "#EXTM3U\n"
+			n := int((p.LastEndMS + 5999) / 6000)
+			for i := 1; i <= n; i++ {
+				pl += fmt.Sprintf("#EXTINF:6.000,\n%d.vtt\n", i)
+				_ = os.WriteFile(filepath.Join(out, name, fmt.Sprintf("%d.vtt", i)), []byte("WEBVTT\n"), 0o600)
+			}
+			_ = os.WriteFile(filepath.Join(out, name, "index.m3u8"), []byte(pl+"#EXT-X-ENDLIST\n"), 0o600)
+			lang := strings.TrimPrefix(name, "text-")
+			master += fmt.Sprintf(`#EXT-X-MEDIA:TYPE=SUBTITLES,URI="%s/index.m3u8",GROUP-ID="text",LANGUAGE="%s"`+"\n", name, lang)
+			sets += fmt.Sprintf(`<AdaptationSet contentType="text"><Representation><SegmentTemplate media="%s/$Number$.vtt"><SegmentTimeline><S t="0" d="6" r="%d"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet>`, name, n-1)
+			continue
+		}
 		name := strings.TrimSuffix(filepath.Base(in), ".mp4")
 		if name == "audio" {
 			n := put("audio", t.probe.DurationMS)

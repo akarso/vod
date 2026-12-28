@@ -370,3 +370,92 @@ func TestEncoder_HungPackagerStalls(t *testing.T) {
 		t.Fatalf("last call = %+v, want stalled", c)
 	}
 }
+
+// subsTo is a WebVTT file whose last cue ends at endMS.
+func subsTo(endMS int64) domain.Subtitle {
+	stamp := func(ms int64) string {
+		return fmt.Sprintf("%02d:%02d:%02d.%03d", ms/3_600_000, ms/60_000%60, ms/1000%60, ms%1000)
+	}
+	body := "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nRaz\n\n" + stamp(endMS-1000) + " --> " + stamp(endMS) + "\nKoniec\n"
+	return domain.Subtitle{Lang: "pl", Body: body, LastEndMS: endMS}
+}
+
+func (r *rig) asReady(t *testing.T, p domain.Probe, withFiles bool) {
+	t.Helper()
+	r.asEncoded(t, p, withFiles)
+	r.store.claim.Asset.State = domain.StateReady
+}
+
+func TestEncoder_PacksSubtitles(t *testing.T) {
+	r := newRig(t, wide)
+	r.asEncoded(t, wide, true)
+	sub := subsTo(60_000)
+	r.store.subs, r.store.subsRev = []domain.Subtitle{sub}, 3
+	var seen string
+	r.tools.pkg = func(_ context.Context, args []string) (string, error) {
+		for _, a := range args {
+			if f, ok := strings.CutPrefix(a, "in="); ok && strings.Contains(a, ",stream=text,") {
+				f, _, _ = strings.Cut(f, ",")
+				if filepath.Base(f) != "sub-pl.vtt" || strings.HasPrefix(f, filepath.Join(r.dir, "encoded")) {
+					t.Errorf("subtitles read from %s", f)
+				}
+				b, _ := os.ReadFile(f)
+				seen = string(b)
+			}
+		}
+		r.tools.writeStream(args)
+		return "", nil
+	}
+	r.step(t, context.Background())
+	if got := r.store.ops(); !slices.Equal(got, []string{"ready"}) {
+		t.Fatalf("calls = %v (last %+v)", got, r.store.last())
+	}
+	if seen != sub.Body {
+		t.Fatalf("packager read %q, want the stored body", seen)
+	}
+	if r.store.readyRev != 3 {
+		t.Fatalf("Ready got rev %d, want 3", r.store.readyRev)
+	}
+	if !r.hasEncodedFile(filepath.Join(domain.StreamDir, "text-pl", "index.m3u8")) || r.hasEncodedFile(filepath.Join(domain.StreamDir, "sub-pl.vtt")) {
+		t.Fatal("stream lacks text-pl, or holds the source file")
+	}
+	r.workEmpty(t)
+}
+
+func TestEncoder_RepackOfReadyDoesNotEncode(t *testing.T) {
+	r := newRig(t, wide)
+	r.asReady(t, wide, true)
+	r.step(t, context.Background())
+	if got := r.store.ops(); !slices.Equal(got, []string{"ready"}) {
+		t.Fatalf("calls = %v (last %+v)", got, r.store.last())
+	}
+	if r.tools.runs != 0 || r.tools.packs != 1 || !r.streamPublished() {
+		t.Fatalf("ffmpeg runs %d, packs %d, published %v", r.tools.runs, r.tools.packs, r.streamPublished())
+	}
+}
+
+func TestEncoder_RepackMissingFilesFails(t *testing.T) {
+	r := newRig(t, wide)
+	r.asReady(t, wide, false)
+	r.step(t, context.Background())
+	if c := r.store.last(); c.Op != "fail" || c.Code != domain.CodePackaging || !strings.Contains(c.Detail, "media:reencode") {
+		t.Fatalf("last call = %+v", c)
+	}
+	if r.tools.runs != 0 || r.tools.packs != 0 || r.streamPublished() {
+		t.Fatalf("ffmpeg runs %d, packs %d, published %v", r.tools.runs, r.tools.packs, r.streamPublished())
+	}
+}
+
+// Review Focus 4: subtitles longer than the recording keep the old stream.
+func TestEncoder_RepackRejectsLongSubtitles(t *testing.T) {
+	r := newRig(t, wide)
+	r.asReady(t, wide, true)
+	r.store.subs = []domain.Subtitle{subsTo(wide.VideoMS + 2000)}
+	r.step(t, context.Background())
+	if c := r.store.last(); c.Op != "fail" || c.Code != domain.CodeStreamCheck || !strings.Contains(c.Detail, "text-pl") {
+		t.Fatalf("last call = %+v", c)
+	}
+	if r.streamPublished() {
+		t.Fatal("published a stream that failed its check")
+	}
+}
