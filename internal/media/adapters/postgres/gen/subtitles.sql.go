@@ -91,6 +91,44 @@ func (q *Queries) ListSubtitleInfo(ctx context.Context, assetID uuid.UUID) ([]Li
 	return items, nil
 }
 
+const newerCopies = `-- name: NewerCopies :many
+SELECT a.id FROM assets a
+JOIN assets t ON t.id = $1::uuid
+JOIN asset_subtitles s ON s.asset_id = a.id AND s.lang = $2::text
+WHERE a.title_id = t.title_id AND (a.created_at, a.id) > (t.created_at, t.id)
+  AND a.state <> 'superseded' AND s.body = $3::text
+ORDER BY a.created_at, a.id
+FOR UPDATE OF a
+`
+
+type NewerCopiesParams struct {
+	ID   uuid.UUID
+	Lang string
+	Body string
+}
+
+// Newer assets of the same title, not superseded, whose subtitles in lang
+// are exactly body: copies of $1's (a reencode or the copy button).
+func (q *Queries) NewerCopies(ctx context.Context, arg NewerCopiesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, newerCopies, arg.ID, arg.Lang, arg.Body)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const olderWithSubtitles = `-- name: OlderWithSubtitles :many
 SELECT a.id FROM assets a JOIN assets t ON t.id = $1
 WHERE a.title_id = t.title_id AND (a.created_at, a.id) < (t.created_at, t.id)
@@ -143,6 +181,35 @@ func (q *Queries) SubtitleBodies(ctx context.Context, assetID uuid.UUID) ([]Subt
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const subtitleBody = `-- name: SubtitleBody :many
+SELECT body FROM asset_subtitles WHERE asset_id = $1 AND lang = $2
+`
+
+type SubtitleBodyParams struct {
+	AssetID uuid.UUID
+	Lang    string
+}
+
+func (q *Queries) SubtitleBody(ctx context.Context, arg SubtitleBodyParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, subtitleBody, arg.AssetID, arg.Lang)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		items = append(items, body)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

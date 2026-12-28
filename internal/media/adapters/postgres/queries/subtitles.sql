@@ -33,3 +33,17 @@ SELECT sqlc.arg(to_id)::uuid, src.lang, src.body, src.cues, src.last_end_ms, sql
 FROM asset_subtitles src WHERE src.asset_id = sqlc.arg(from_id)::uuid
 ON CONFLICT (asset_id, lang) DO UPDATE SET body = EXCLUDED.body, cues = EXCLUDED.cues,
     last_end_ms = EXCLUDED.last_end_ms, uploaded_by = EXCLUDED.uploaded_by, updated_at = EXCLUDED.updated_at;
+
+-- name: SubtitleBody :many
+SELECT body FROM asset_subtitles WHERE asset_id = $1 AND lang = $2;
+
+-- name: NewerCopies :many
+-- Newer assets of the same title, not superseded, whose subtitles in lang
+-- are exactly body: copies of $1's (a reencode or the copy button).
+SELECT a.id FROM assets a
+JOIN assets t ON t.id = sqlc.arg(id)::uuid
+JOIN asset_subtitles s ON s.asset_id = a.id AND s.lang = sqlc.arg(lang)::text
+WHERE a.title_id = t.title_id AND (a.created_at, a.id) > (t.created_at, t.id)
+  AND a.state <> 'superseded' AND s.body = sqlc.arg(body)::text
+ORDER BY a.created_at, a.id
+FOR UPDATE OF a;
