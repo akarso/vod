@@ -153,8 +153,8 @@ func TestCheckStream_SubtitlesFails(t *testing.T) {
 		"ends before last cue": {edit("text-pl/index.m3u8", func(s string) string {
 			return strings.Replace(s, "#EXTINF:6.000,\n2.vtt\n", "", 1)
 		}), wantSubs, "text-pl/index.m3u8"},
-		"not asked for":   {nil, noSubs, "master.m3u8"},
-		"extra language":  {nil, onlyPL, "master.m3u8"},
+		"not asked for":  {nil, noSubs, "master.m3u8"},
+		"extra language": {nil, onlyPL, "master.m3u8"},
 	} {
 		m := streamFS(t, "subs")
 		if c.break_ != nil {
