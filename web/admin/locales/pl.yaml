@@ -107,6 +107,7 @@ titles:
   subtitles: Napisy
   subtitles_playing: Napisy oglądanego nagrania
   subtitles_none: Brak napisów.
+  subtitles_no_langs: "Napisy można dodać tylko po polsku lub angielsku, a strona nie ma żadnego z tych języków."
   subtitles_cues: "napisy: %d"
   subtitles_updated: zmienione
   subtitles_replace: Zastąp

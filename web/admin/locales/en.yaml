@@ -107,6 +107,7 @@ titles:
   subtitles: Subtitles
   subtitles_playing: Subtitles of the recording viewers watch
   subtitles_none: No subtitles.
+  subtitles_no_langs: "Subtitles can only be in Polish or English, and the site offers neither."
   subtitles_cues: "cues: %d"
   subtitles_updated: changed
   subtitles_replace: Replace

@@ -157,6 +157,7 @@
     <form method="post" action="{{ $base }}/copy"><button type="submit">{{ t "titles.subtitles_copy" }}</button></form>
     <p class="hint">{{ t "titles.subtitles_copy_hint" }}</p>
     {{ end }}
+    {{ if $rec.SubtitleLangs }}
     <form class="form" method="post" action="{{ $base }}" enctype="multipart/form-data">
       <label for="sub-lang-{{ .AssetID }}">{{ t "titles.subtitles_lang" }}</label>
       <select id="sub-lang-{{ .AssetID }}" name="lang">{{ range $rec.SubtitleLangs }}<option value="{{ . }}">{{ t (printf "titles.lang.%s" .) }}</option>{{ end }}</select>
@@ -165,6 +166,9 @@
       <p class="hint" id="sub-hint-{{ .AssetID }}">{{ t "titles.subtitles_hint" }}</p>
       <button class="primary" type="submit">{{ t "titles.subtitles_upload" }}</button>
     </form>
+    {{ else }}
+    <p class="hint">{{ t "titles.subtitles_no_langs" }}</p>
+    {{ end }}
     {{ end }}
   </div>
   {{ else }}

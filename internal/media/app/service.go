@@ -118,7 +118,8 @@ type Service struct {
 	langs  []string // subtitle languages: the site's locales the packager knows
 }
 
-// ErrSubtitleLang: subtitles in a language the site does not offer.
+// ErrSubtitleLang: subtitles in a language the site does not offer, or
+// one the packager cannot label (see domain.SubtitleLangKnown).
 var ErrSubtitleLang = errors.New("media: subtitle language not offered")
 
 // WithSubtitleLangs sets the languages subtitles may be in: the theme's

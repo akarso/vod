@@ -119,3 +119,12 @@ func TestFillSubtitles(t *testing.T) {
 		t.Errorf("one recording: %+v", vm.Subtitles)
 	}
 }
+
+func TestUnsupportedSubtitleLangs(t *testing.T) {
+	if got := unsupportedSubtitleLangs([]string{"pl", "uk", "en", "de"}); len(got) != 2 || got[0] != "uk" || got[1] != "de" {
+		t.Errorf("got %v", got)
+	}
+	if got := unsupportedSubtitleLangs([]string{"pl", "en"}); len(got) != 0 {
+		t.Errorf("got %v", got)
+	}
+}

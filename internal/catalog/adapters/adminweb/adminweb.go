@@ -68,9 +68,10 @@ type RecordingVM struct {
 	// WarnNoSubtitles: "live" (the watched recording lost the subtitles an
 	// older one had), "pending" (the newer one will lack them) or "".
 	WarnNoSubtitles string
-	// Set by the form: the languages subtitles may be in, and the error of
+	// The languages subtitles may be in (set by the recording module; none
+	// hides the upload form). SubtitleError is set by the form: the error of
 	// the last upload.
-	SubtitleLangs []string // languages the recording module accepts
+	SubtitleLangs []string
 	SubtitleError string
 }
 

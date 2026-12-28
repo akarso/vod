@@ -745,3 +745,18 @@ func TestTitles_SubtitleLangsFromRecording(t *testing.T) {
 		t.Errorf("options: want pl only")
 	}
 }
+
+// With no language subtitles can be in, the form is replaced by a note.
+func TestTitles_NoSubtitleLangsHidesUpload(t *testing.T) {
+	rec := subtitledRecording()
+	rec.SubtitleLangs = nil
+	e := setupFull(t, true, func(context.Context, string) (adminweb.RecordingVM, error) { return rec, nil })
+	id := e.create(t, "wesele", "Wesele")
+	body := e.get(t, "/admin/titles/"+id).Body.String()
+	if strings.Contains(body, `<select id="sub-lang-`) {
+		t.Error("upload form shown without languages")
+	}
+	if !strings.Contains(body, "Napisy można dodać tylko po polsku lub angielsku") {
+		t.Error("no note about languages")
+	}
+}

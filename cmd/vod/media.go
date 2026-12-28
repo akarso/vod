@@ -89,6 +89,9 @@ func newMedia(cfg config.Config, pool *pgxpool.Pool, bus *eventbus.Bus, sameOrig
 	}
 	free := freeForUploads(cfg.StorageDir)
 	svc := mediaapp.NewService(mediapg.NewRepo(pool, bus, time.Now), st, mediapg.NewTitles(pool), free, limits, time.Now).WithSubtitleLangs(langs)
+	if no := unsupportedSubtitleLangs(langs); len(no) > 0 {
+		log.Warn("media.subtitle_langs_unsupported", "langs", no, "supported", svc.SubtitleLangs())
+	}
 	m := media{svc: svc}
 	if st == nil {
 		return m, nil
@@ -117,6 +120,17 @@ func freeForUploads(storageDir string) mediaapp.FreeSpace {
 		}
 		return free - pending, nil
 	}
+}
+
+// unsupportedSubtitleLangs are the site's locales subtitles cannot be in.
+func unsupportedSubtitleLangs(langs []string) []string {
+	var out []string
+	for _, l := range langs {
+		if !domain.SubtitleLangKnown(l) {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // recording builds the title form's "Recording" section.
