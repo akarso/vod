@@ -165,4 +165,10 @@ func TestFillSubtitles_Behind(t *testing.T) {
 	if row := vm.Subtitles[0].List[0]; !row.Behind || !row.FromPlaying {
 		t.Errorf("row = %+v", row)
 	}
+	// once it is the watched one, "the watched recording" means itself: no note
+	vm = catalogadmin.RecordingVM{}
+	fillSubtitles(&vm, mediaapp.RecordingStatus{Asset: ready, Playing: ready, Subtitles: rs.Subtitles}, nil)
+	if row := vm.Subtitles[0].List[0]; row.Behind {
+		t.Errorf("after takeover: row = %+v", row)
+	}
 }

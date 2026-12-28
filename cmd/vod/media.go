@@ -172,7 +172,7 @@ func fillSubtitles(vm *catalogadmin.RecordingVM, rs mediaapp.RecordingStatus, la
 		b := catalogadmin.SubtitlesVM{AssetID: id, Playing: playing, CanCopy: canCopy}
 		for _, s := range subs {
 			from := playingID != "" && s.CopiedFrom == playingID
-			b.List = append(b.List, catalogadmin.SubtitleVM{Lang: s.Lang, Cues: s.Cues, UpdatedAt: s.UpdatedAt.Local().Format("2006-01-02 15:04"), FromPlaying: from, Behind: s.Behind})
+			b.List = append(b.List, catalogadmin.SubtitleVM{Lang: s.Lang, Cues: s.Cues, UpdatedAt: s.UpdatedAt.Local().Format("2006-01-02 15:04"), FromPlaying: from, Behind: from && s.Behind})
 		}
 		return b
 	}
