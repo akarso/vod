@@ -428,12 +428,7 @@ func PresetAllowed(p string) bool {
 }
 
 // AudioLang maps the site locale to the audio track's ISO 639-2 code.
-func AudioLang(locale string) string {
-	if locale == "en" {
-		return "eng"
-	}
-	return "pol"
-}
+func AudioLang(locale string) string { return LangCode(locale) }
 
 // StreamDir is the packaged stream's directory next to the rungs.
 const StreamDir = "stream"
