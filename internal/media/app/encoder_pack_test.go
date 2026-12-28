@@ -438,7 +438,7 @@ func TestEncoder_RepackMissingFilesFails(t *testing.T) {
 	r := newRig(t, wide)
 	r.asReady(t, wide, false)
 	r.step(t, context.Background())
-	if c := r.store.last(); c.Op != "fail" || c.Code != domain.CodePackaging || !strings.Contains(c.Detail, "media:reencode") {
+	if c := r.store.last(); c.Op != "fail" || c.Code != domain.CodeFilesMissing || !strings.Contains(c.Detail, "media:reencode") {
 		t.Fatalf("last call = %+v", c)
 	}
 	if r.tools.runs != 0 || r.tools.packs != 0 || r.streamPublished() {

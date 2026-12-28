@@ -395,7 +395,7 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 	if c.Asset.State == domain.StateReady && !e.haveEncoding(c, log) {
 		// Encoding again would replace encoded/<id>, with the stream viewers watch.
 		stopRenew()
-		e.conclude(ctx, c, prog, nil, &failure{domain.CodePackaging, "encoded files missing; run vod media:reencode"}, domain.CodePackaging, log, nil)
+		e.conclude(ctx, c, prog, nil, &failure{domain.CodeFilesMissing, "encoded files missing; run vod media:reencode"}, domain.CodeFilesMissing, log, nil)
 		return
 	}
 	if !e.haveEncoding(c, log) {

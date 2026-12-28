@@ -139,3 +139,15 @@ func TestSubtitleWarning(t *testing.T) {
 		}
 	}
 }
+
+// Retrying cannot bring missing encoded files back: no Retry, the message
+// says to reencode.
+func TestDescribe_RepackFilesMissingNoRetry(t *testing.T) {
+	rs := app.RecordingStatus{
+		Asset: &domain.Asset{ID: "a", State: domain.StateReady},
+		Job:   &domain.Job{State: domain.JobFailed, ErrorCode: domain.CodeFilesMissing},
+	}
+	if v := recordingweb.Describe(rs); !v.RepackFailed || v.CanRetry || v.ErrorCode != domain.CodeFilesMissing {
+		t.Errorf("view = %+v", v)
+	}
+}

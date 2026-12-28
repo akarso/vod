@@ -80,13 +80,15 @@ const (
 	CodePackaging   = "packaging"
 	CodeStreamCheck = "stream_check"
 	CodeCancelled   = "cancelled"
+	// A ready recording's encoded files are gone: only a reencode helps.
+	CodeFilesMissing = "files_missing"
 )
 
 // Permanent reports whether a failure is about the file itself: retrying
 // cannot help, another file is needed.
 func Permanent(code string) bool {
 	switch code {
-	case CodeUnreadable, CodeNoVideo, CodeEmpty, CodeTooSmall, CodeHDR:
+	case CodeUnreadable, CodeNoVideo, CodeEmpty, CodeTooSmall, CodeHDR, CodeFilesMissing:
 		return true
 	}
 	return false

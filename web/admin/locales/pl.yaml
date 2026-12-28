@@ -102,6 +102,7 @@ titles:
     stalled: Przetwarzanie stanęło na 10 minut bez postępu; spróbuj ponownie albo sprawdź plik i logi encodera.
     packaging: Pakowanie strumienia nie powiodło się.
     stream_check: Strumień jest niekompletny.
+    files_missing: "Brak zakodowanych plików nagrania. Ponowne kodowanie: vod media:reencode."
   recording_repacking: Aktualizowanie strumienia (napisy)…
   recording_repack_failed: Nie udało się zaktualizować strumienia; widzowie oglądają poprzednią wersję.
   subtitles: Napisy

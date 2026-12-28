@@ -102,6 +102,7 @@ titles:
     stalled: Processing made no progress for 10 minutes; retry, or check the file and the encoder logs.
     packaging: Packaging the stream failed.
     stream_check: The stream is incomplete.
+    files_missing: "The recording's encoded files are missing. To encode it again: vod media:reencode."
   recording_repacking: Updating the stream (subtitles)…
   recording_repack_failed: The stream could not be updated; viewers watch the previous version.
   subtitles: Subtitles
