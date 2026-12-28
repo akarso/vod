@@ -37,6 +37,11 @@ func appStub() http.Handler {
 			w.WriteHeader(http.StatusSeeOther)
 			return
 		}
+		if regexp.MustCompile(`^/admin/titles/[^/]+/recording/[^/]+/subtitles$`).MatchString(r.URL.Path) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			_, _ = io.WriteString(w, "app: subtitles")
+			return
+		}
 		if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/admin/uploads/") {
 			if _, err := io.Copy(io.Discard, r.Body); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
@@ -125,6 +130,18 @@ func TestNginx_RealConfig(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(b), "app: file larger") {
 		t.Fatalf("12 MB upload: %d %q", resp.StatusCode, b)
+	}
+
+	// a subtitle file just over the app's 1 MB reaches the app, which says it is too large
+	body, ct = multipartBody(t, 1<<20+200<<10)
+	resp, err = http.Post(base+"/admin/titles/abc/recording/def/subtitles", ct, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), "app: subtitles") {
+		t.Fatalf("1.2 MB subtitles: %d %q", resp.StatusCode, b)
 	}
 
 	// a recording chunk (32 MiB by default) passes; a body above 40m does not
