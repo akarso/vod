@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"sort"
 
 	"github.com/google/uuid"
@@ -9,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/akarso/vod/internal/media/adapters/postgres/gen"
+	"github.com/akarso/vod/internal/media/app"
 	"github.com/akarso/vod/internal/media/domain"
 	"github.com/akarso/vod/internal/platform/db"
 )
@@ -120,4 +122,46 @@ func (r *Repo) HasOlderSubtitles(ctx context.Context, assetID string) (bool, err
 	}
 	rows, err := gen.New(r.pool).OlderWithSubtitles(ctx, id)
 	return len(rows) > 0, err
+}
+
+// Subtitles are the held job's asset's subtitles and their revision. The
+// asset row is share-locked while both are read, so they belong together.
+func (j *Jobs) Subtitles(ctx context.Context, jobID, token string) ([]domain.Subtitle, int, error) {
+	id, tok, err := ids(jobID, token)
+	if err != nil {
+		return nil, 0, err
+	}
+	var subs []domain.Subtitle
+	var rev int
+	err = db.WithTx(ctx, j.pool, func(tx pgx.Tx) error {
+		subs, rev = nil, 0
+		q := gen.New(tx)
+		held, err := q.JobAsset(ctx, gen.JobAssetParams{ID: id, LeaseToken: tok})
+		if err != nil {
+			return err
+		}
+		if len(held) == 0 {
+			return app.ErrLeaseLost
+		}
+		revs, err := q.SubtitlesRevShared(ctx, held[0])
+		if err != nil {
+			return err
+		}
+		if len(revs) == 0 {
+			return fmt.Errorf("asset %s not found", held[0])
+		}
+		rev = int(revs[0])
+		rows, err := q.SubtitleBodies(ctx, held[0])
+		if err != nil {
+			return err
+		}
+		for _, x := range rows {
+			subs = append(subs, domain.Subtitle{Lang: x.Lang, Body: x.Body, LastEndMS: x.LastEndMs})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return subs, rev, nil
 }

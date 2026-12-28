@@ -38,6 +38,9 @@ type fakeStore struct {
 	renew    func() (bool, error) // nil: (false, nil)
 	markSp   bool                 // MarkEncoded reports superseded
 	ready    app.ReadyResult      // what Ready returns
+	subs     []domain.Subtitle    // what Subtitles returns
+	subsRev  int
+	readyRev int // the revision Ready got
 	calls    []call
 	progress []prog // what each Renew stored
 	result   *app.EncodeResult
@@ -110,10 +113,22 @@ func (s *fakeStore) MarkEncoded(ctx context.Context, _, _ string, r app.EncodeRe
 	return s.markSp, nil
 }
 
-func (s *fakeStore) Ready(ctx context.Context, _, _ string) (app.ReadyResult, error) {
+func (s *fakeStore) Subtitles(ctx context.Context, _, _ string) ([]domain.Subtitle, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.subs, s.subsRev, nil
+}
+
+func (s *fakeStore) Ready(ctx context.Context, _, _ string, rev int) (app.ReadyResult, error) {
 	if err := ctx.Err(); err != nil {
 		return app.ReadyResult{}, err
 	}
+	s.mu.Lock()
+	s.readyRev = rev
+	s.mu.Unlock()
 	s.add(call{Op: "ready"})
 	return s.ready, nil
 }

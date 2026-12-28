@@ -134,7 +134,7 @@ func (j *Jobs) Claim(ctx context.Context, owner string, lease time.Duration) (*a
 		}
 		a := toDomain(assets[0])
 		var rends []domain.Rendition
-		if a.State == domain.StateEncoded { // encoded before: this job only packages
+		if a.State == domain.StateEncoded || a.State == domain.StateReady { // encoded before: this job only packages
 			rs, err := q.Renditions(ctx, job.AssetID)
 			if err != nil {
 				return err
@@ -235,7 +235,7 @@ func (j *Jobs) MarkEncoded(ctx context.Context, jobID, token string, r app.Encod
 	return superseded, nil
 }
 
-func (j *Jobs) Ready(ctx context.Context, jobID, token string) (app.ReadyResult, error) {
+func (j *Jobs) Ready(ctx context.Context, jobID, token string, subtitlesRev int) (app.ReadyResult, error) {
 	id, tok, err := ids(jobID, token)
 	if err != nil {
 		return app.ReadyResult{}, err
@@ -272,9 +272,9 @@ func (j *Jobs) Ready(ctx context.Context, jobID, token string) (app.ReadyResult,
 		case domain.StateSuperseded:
 			out.Superseded = true
 			return j.finish(ctx, tx, id, tok, domain.JobCancelled, domain.CodeCancelled, "")
-		case domain.StateEncoded:
+		case domain.StateEncoded, domain.StateReady:
 		default:
-			return fmt.Errorf("asset %s is %s, want encoded", a.ID, a.State)
+			return fmt.Errorf("asset %s is %s, want encoded or ready", a.ID, a.State)
 		}
 		done, err := q.FinishJob(ctx, gen.FinishJobParams{State: string(domain.JobSucceeded), ID: id, Token: tok})
 		if err != nil {
@@ -283,6 +283,14 @@ func (j *Jobs) Ready(ctx context.Context, jobID, token string) (app.ReadyResult,
 		if len(done) == 0 {
 			return app.ErrLeaseLost
 		}
+		if int(a.SubtitlesRev) != subtitlesRev { // changed while packaging: package them too
+			if _, err := q.InsertJob(ctx, gen.InsertJobParams{ID: uuid.New(), AssetID: a.ID, Kind: jobKindRepack}); err != nil {
+				return err
+			}
+		}
+		if domain.AssetState(a.State) == domain.StateReady { // a repack: the stream was swapped, nothing else changes
+			return publishJob(ctx, tx, j.pub, j.now(), EventEncodingCompleted, id, a.ID, title, "")
+		}
 		prev, err := q.PlayingAsset(ctx, title)
 		if err != nil {
 			return err
@@ -290,6 +298,9 @@ func (j *Jobs) Ready(ctx context.Context, jobID, token string) (app.ReadyResult,
 		// Before the new ready: one ready per title holds at every row.
 		old, err := q.SupersedeOthersForReady(ctx, gen.SupersedeOthersForReadyParams{TitleID: title, ID: a.ID})
 		if err != nil {
+			return err
+		}
+		if err := cancelJobsOf(ctx, tx, j.pub, j.now(), title, old); err != nil { // a repack of the replaced one
 			return err
 		}
 		if err := q.MarkAssetReady(ctx, a.ID); err != nil {
@@ -458,9 +469,9 @@ func (r *Repo) RequestCancel(ctx context.Context, assetID string) error {
 }
 
 // Retry queues a new job after a failed or cancelled one, for an asset
-// that is uploaded (encode) or encoded (package). An encoded asset whose
-// job succeeded was never packaged (an old encoder finished it): it may
-// be retried too.
+// that is uploaded (encode), encoded (package) or ready (repack). An
+// encoded asset whose job succeeded was never packaged (an old encoder
+// finished it): it may be retried too.
 func (r *Repo) Retry(ctx context.Context, assetID, by string) error {
 	id, err := uuid.Parse(assetID)
 	if err != nil {
@@ -480,8 +491,11 @@ func (r *Repo) Retry(ctx context.Context, assetID, by string) error {
 			return domain.ErrJobState
 		}
 		state := domain.AssetState(assets[0].State)
+		kind := jobKindEncode
 		switch state {
 		case domain.StateUploaded, domain.StateEncoded:
+		case domain.StateReady: // a failed repack: package again
+			kind = jobKindRepack
 		default:
 			return domain.ErrJobState
 		}
@@ -497,8 +511,10 @@ func (r *Repo) Retry(ctx context.Context, assetID, by string) error {
 			default:
 				return domain.ErrJobState
 			}
+		} else if state == domain.StateReady {
+			return domain.ErrJobState
 		}
-		n, err := q.InsertJob(ctx, gen.InsertJobParams{ID: uuid.New(), AssetID: id, CreatedBy: author, Kind: jobKindEncode})
+		n, err := q.InsertJob(ctx, gen.InsertJobParams{ID: uuid.New(), AssetID: id, CreatedBy: author, Kind: kind})
 		if err != nil {
 			return err
 		}
@@ -549,9 +565,16 @@ func (r *Repo) enqueue(ctx context.Context, tx pgx.Tx, a uuid.UUID, title uuid.U
 	if _, err := q.InsertJob(ctx, gen.InsertJobParams{ID: uuid.New(), AssetID: a, CreatedBy: by, Kind: jobKindEncode}); err != nil {
 		return fmt.Errorf("queue encoding: %w", err)
 	}
+	return cancelJobsOf(ctx, tx, r.pub, r.now(), title, old)
+}
+
+// cancelJobsOf cancels the queued jobs of superseded assets (with
+// EncodingFailed) and asks the encoder to stop their running ones.
+func cancelJobsOf(ctx context.Context, tx pgx.Tx, pub Publisher, at time.Time, title uuid.UUID, old []gen.Asset) error {
 	if len(old) == 0 {
 		return nil
 	}
+	q := gen.New(tx)
 	oldIDs := make([]uuid.UUID, len(old))
 	for i, o := range old {
 		oldIDs[i] = o.ID
@@ -561,14 +584,12 @@ func (r *Repo) enqueue(ctx context.Context, tx pgx.Tx, a uuid.UUID, title uuid.U
 		return err
 	}
 	for _, c := range cancelled {
-		if err := publishJob(ctx, tx, r.pub, r.now(), EventEncodingFailed, c.ID, c.AssetID, title, domain.CodeCancelled); err != nil {
+		if err := publishJob(ctx, tx, pub, at, EventEncodingFailed, c.ID, c.AssetID, title, domain.CodeCancelled); err != nil {
 			return err
 		}
 	}
-	if _, err := q.RequestCancelRunning(ctx, oldIDs); err != nil {
-		return err
-	}
-	return nil
+	_, err = q.RequestCancelRunning(ctx, oldIDs)
+	return err
 }
 
 // AssetStates reports the state of each existing asset of ids.

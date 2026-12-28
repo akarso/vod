@@ -25,8 +25,8 @@ type Claimed struct {
 	Job   domain.Job
 	Asset domain.Asset
 	Token string
-	// Renditions are the stored rungs when the asset is encoded already
-	// (the job only packages); empty otherwise.
+	// Renditions are the stored rungs when the asset is encoded or ready
+	// already (the job only packages); empty otherwise.
 	Renditions []domain.Rendition
 }
 
@@ -61,9 +61,14 @@ type JobStore interface {
 	// meanwhile, the job is cancelled instead and superseded is true: the
 	// output must be deleted.
 	MarkEncoded(ctx context.Context, jobID, token string, r EncodeResult) (superseded bool, err error)
-	// Ready finishes the job, marks the asset ready and supersedes the
-	// title's other assets, in one transaction with AssetReady.
-	Ready(ctx context.Context, jobID, token string) (ReadyResult, error)
+	// Subtitles are the asset's subtitles by language and their revision,
+	// read together.
+	Subtitles(ctx context.Context, jobID, token string) (subs []domain.Subtitle, rev int, err error)
+	// Ready finishes the job. An encoded asset becomes ready and supersedes
+	// the title's other assets, in one transaction with AssetReady; a ready
+	// one (a repack) stays as it is. When the subtitles changed since rev
+	// was read, a repack is queued in the same transaction.
+	Ready(ctx context.Context, jobID, token string, subtitlesRev int) (ReadyResult, error)
 	Fail(ctx context.Context, jobID, token, code, detail string) error
 	Cancel(ctx context.Context, jobID, token string) error
 	// Release puts the job back in the queue (planned shutdown).
@@ -426,7 +431,7 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 			log.Error("encoder.publish_stream_failed", "error", err)
 			return false, e.js.Fail(final, c.Job.ID, c.Token, domain.CodePackaging, err.Error())
 		}
-		rr, err := e.js.Ready(final, c.Job.ID, c.Token)
+		rr, err := e.js.Ready(final, c.Job.ID, c.Token, 0)
 		if err != nil {
 			return false, err
 		}
