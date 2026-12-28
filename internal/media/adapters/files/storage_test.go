@@ -188,3 +188,58 @@ func TestSweepUploads_SkipsLockFiles(t *testing.T) {
 		t.Fatal("lock file removed")
 	}
 }
+
+func TestStorage_Link(t *testing.T) {
+	dir := t.TempDir()
+	st, err := files.NewStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	write(t, filepath.Join(dir, "originals", "a.mp4"), "film")
+	if err := st.Link(ctx, "originals/a.mp4", "originals/b.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "originals", "b.mp4")); err != nil || string(b) != "film" {
+		t.Fatalf("link = %q, %v", b, err)
+	}
+	if err := st.Delete(ctx, "originals/a.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "originals", "b.mp4")); err != nil || string(b) != "film" {
+		t.Fatalf("after the source is deleted: %q, %v", b, err)
+	}
+	for _, c := range [][2]string{{"originals/b.mp4", "../x"}, {"uploads/x", "originals/c.mp4"}, {"originals/missing.mp4", "originals/d.mp4"}} {
+		if err := st.Link(ctx, c[0], c[1]); err == nil {
+			t.Errorf("Link(%s, %s) succeeded", c[0], c[1])
+		}
+	}
+}
+
+// Review Focus 5: the sweep must not take the new key for an old orphan.
+func TestStorage_LinkFreshModTime(t *testing.T) {
+	dir := t.TempDir()
+	st, err := files.NewStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	src := filepath.Join(dir, "originals", "a.mp4")
+	write(t, src, "film")
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(src, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Link(ctx, "originals/a.mp4", "originals/b.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.List(ctx, "originals/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range got {
+		if f.Key == "originals/b.mp4" && time.Since(f.ModTime) > time.Minute {
+			t.Fatalf("new key's ModTime %v, want about now", f.ModTime)
+		}
+	}
+}

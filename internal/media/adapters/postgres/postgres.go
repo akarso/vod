@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/akarso/vod/internal/media/adapters/postgres/gen"
+	"github.com/akarso/vod/internal/media/app"
 	"github.com/akarso/vod/internal/media/domain"
 	"github.com/akarso/vod/internal/platform/db"
 	"github.com/akarso/vod/internal/platform/eventbus"
@@ -40,6 +41,20 @@ func NewRepo(pool *pgxpool.Pool, pub Publisher, now func() time.Time) *Repo {
 }
 
 func (r *Repo) Insert(ctx context.Context, a domain.Asset) (bool, []domain.Asset, error) {
+	return r.insert(ctx, a, "")
+}
+
+// InsertCopy is Insert, and copies the subtitles of asset subtitlesFrom to
+// the new asset in the same transaction (a re-encode of the same material).
+func (r *Repo) InsertCopy(ctx context.Context, a domain.Asset, subtitlesFrom string) (bool, []domain.Asset, error) {
+	from, err := uuid.Parse(subtitlesFrom)
+	if err != nil {
+		return false, nil, fmt.Errorf("subtitles from: %w", err)
+	}
+	return r.insert(ctx, a, from.String())
+}
+
+func (r *Repo) insert(ctx context.Context, a domain.Asset, subtitlesFrom string) (bool, []domain.Asset, error) {
 	id, err := uuid.Parse(a.ID)
 	if err != nil {
 		return false, nil, fmt.Errorf("asset id: %w", err)
@@ -81,6 +96,17 @@ func (r *Repo) Insert(ctx context.Context, a domain.Asset) (bool, []domain.Asset
 		}
 		if err := r.enqueue(ctx, tx, id, title, by, old); err != nil {
 			return err
+		}
+		if subtitlesFrom != "" {
+			n, err := q.CopySubtitlesFrom(ctx, gen.CopySubtitlesFromParams{ToID: id, By: by, FromID: uuid.MustParse(subtitlesFrom)})
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				if err := q.BumpSubtitlesRev(ctx, id); err != nil {
+					return err
+				}
+			}
 		}
 		payload, err := json.Marshal(map[string]any{
 			"asset_id": a.ID, "title_id": a.TitleID, "size_bytes": a.SizeBytes, "by_user_id": a.UploadedBy,
@@ -180,4 +206,26 @@ func (t Titles) Exists(ctx context.Context, id string) (bool, error) {
 		return false, nil
 	}
 	return gen.New(t.pool).TitleExists(ctx, uid)
+}
+
+// TitleBySlug is the id of the title with slug, or "".
+func (r *Repo) TitleBySlug(ctx context.Context, slug string) (string, error) {
+	rows, err := gen.New(r.pool).TitleIDBySlug(ctx, slug)
+	if err != nil || len(rows) == 0 {
+		return "", err
+	}
+	return rows[0].String(), nil
+}
+
+// PlayingTitles are the titles with a ready recording, by slug.
+func (r *Repo) PlayingTitles(ctx context.Context) ([]app.TitleRef, error) {
+	rows, err := gen.New(r.pool).PlayingTitles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]app.TitleRef, len(rows))
+	for i, x := range rows {
+		out[i] = app.TitleRef{ID: x.ID.String(), Slug: x.Slug}
+	}
+	return out, nil
 }

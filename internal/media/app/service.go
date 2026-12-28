@@ -22,6 +22,13 @@ type Repository interface {
 	// asset with a.UploadID exists already it changes nothing and
 	// reports inserted=false.
 	Insert(ctx context.Context, a domain.Asset) (inserted bool, superseded []domain.Asset, err error)
+	// InsertCopy is Insert, and copies subtitlesFrom's subtitles to a in
+	// the same transaction.
+	InsertCopy(ctx context.Context, a domain.Asset, subtitlesFrom string) (inserted bool, superseded []domain.Asset, err error)
+	// TitleBySlug is the id of the title with slug, or "".
+	TitleBySlug(ctx context.Context, slug string) (string, error)
+	// PlayingTitles are the titles with a ready recording, by slug.
+	PlayingTitles(ctx context.Context) ([]TitleRef, error)
 	// Current is the title's newest asset that is not superseded, or nil.
 	Current(ctx context.Context, titleID string) (*domain.Asset, error)
 	// Playing is the title's ready asset (the one viewers watch), or nil.
@@ -63,6 +70,9 @@ type Repository interface {
 	HasOlderSubtitles(ctx context.Context, assetID string) (bool, error)
 }
 
+// TitleRef names a title.
+type TitleRef struct{ ID, Slug string }
+
 // StoredFile is one file in Storage.
 type StoredFile struct {
 	Key     string
@@ -74,6 +84,8 @@ type Storage interface {
 	// Adopt moves the finished upload at srcPath to key. When srcPath is
 	// gone and key exists, it was adopted already and Adopt returns nil.
 	Adopt(ctx context.Context, srcPath, key string) error
+	// Link makes dstKey a hard link of srcKey, with the current time.
+	Link(ctx context.Context, srcKey, dstKey string) error
 	Delete(ctx context.Context, key string) error
 	List(ctx context.Context, prefix string) ([]StoredFile, error)
 	// DeleteEncoded removes an asset's encoding; a missing one is not an error.
@@ -182,9 +194,15 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) error {
 		// The original stays; the sweep removes it if no retry claims it.
 		return fmt.Errorf("media: insert asset: %w", err)
 	}
-	if !inserted {
-		return nil
+	if inserted {
+		s.dropSuperseded(ctx, superseded)
 	}
+	return nil
+}
+
+// dropSuperseded deletes the files of assets a new one replaced. What
+// fails here the sweeps remove later.
+func (s *Service) dropSuperseded(ctx context.Context, superseded []domain.Asset) {
 	for _, old := range superseded {
 		if err := s.st.Delete(ctx, old.OriginalKey); err != nil {
 			s.log.Error("media.superseded_delete_failed", "asset_id", old.ID, "key", old.OriginalKey, "err", err)
@@ -193,7 +211,71 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) error {
 			s.log.Error("media.superseded_delete_failed", "asset_id", old.ID, "key", "encoded", "err", err)
 		}
 	}
-	return nil
+}
+
+var (
+	// ErrNothingPlaying: the title has no ready recording to re-encode.
+	ErrNothingPlaying = errors.New("media: title has no ready recording")
+	// ErrBusy: a newer recording of the title is still being processed.
+	ErrBusy = errors.New("media: a newer recording is still processing")
+)
+
+// Reencode processes the recording viewers watch again from its original,
+// as a new recording (a hard link of the same file, with its subtitles).
+// The watched one plays until the new one is ready. A newer upload still
+// being processed is left alone: ErrBusy.
+func (s *Service) Reencode(ctx context.Context, titleID string) (domain.Asset, error) {
+	if !s.Enabled() {
+		return domain.Asset{}, domain.ErrUploadsDisabled
+	}
+	src, err := s.repo.Playing(ctx, titleID)
+	if err != nil {
+		return domain.Asset{}, err
+	}
+	if src == nil {
+		return domain.Asset{}, ErrNothingPlaying
+	}
+	cur, err := s.repo.Current(ctx, titleID)
+	if err != nil {
+		return domain.Asset{}, err
+	}
+	if cur != nil && cur.ID != src.ID {
+		j, err := s.repo.LatestJob(ctx, cur.ID)
+		if err != nil {
+			return domain.Asset{}, err
+		}
+		if j != nil && j.Active() {
+			return domain.Asset{}, ErrBusy
+		}
+	}
+	up := uuid.NewString()
+	a := domain.Asset{
+		ID: uuid.NewString(), TitleID: titleID, State: domain.StateUploaded,
+		OriginalKey:  domain.OriginalKey(up, strings.TrimPrefix(path.Ext(src.OriginalKey), ".")),
+		OriginalName: src.OriginalName, SizeBytes: src.SizeBytes, UploadID: up, CreatedAt: s.now(),
+	}
+	if err := s.st.Link(ctx, src.OriginalKey, a.OriginalKey); err != nil {
+		return domain.Asset{}, fmt.Errorf("media: link original: %w", err)
+	}
+	_, superseded, err := s.repo.InsertCopy(ctx, a, src.ID)
+	if err != nil {
+		if derr := s.st.Delete(ctx, a.OriginalKey); derr != nil {
+			s.log.Error("media.reencode_link_delete_failed", "key", a.OriginalKey, "err", derr)
+		}
+		return domain.Asset{}, fmt.Errorf("media: insert asset: %w", err)
+	}
+	s.dropSuperseded(ctx, superseded)
+	return a, nil
+}
+
+// TitleBySlug is the id of the title with slug, or "".
+func (s *Service) TitleBySlug(ctx context.Context, slug string) (string, error) {
+	return s.repo.TitleBySlug(ctx, slug)
+}
+
+// PlayingTitles are the titles with a ready recording, by slug.
+func (s *Service) PlayingTitles(ctx context.Context) ([]TitleRef, error) {
+	return s.repo.PlayingTitles(ctx)
 }
 
 // Current is the title's current recording, or nil.

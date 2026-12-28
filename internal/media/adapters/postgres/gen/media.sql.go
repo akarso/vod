@@ -349,6 +349,37 @@ func (q *Queries) PlayingAsset(ctx context.Context, titleID uuid.UUID) ([]Asset,
 	return items, nil
 }
 
+const playingTitles = `-- name: PlayingTitles :many
+SELECT t.id, t.slug FROM titles t
+WHERE EXISTS (SELECT 1 FROM assets a WHERE a.title_id = t.id AND a.state = 'ready')
+ORDER BY t.slug
+`
+
+type PlayingTitlesRow struct {
+	ID   uuid.UUID
+	Slug string
+}
+
+func (q *Queries) PlayingTitles(ctx context.Context) ([]PlayingTitlesRow, error) {
+	rows, err := q.db.Query(ctx, playingTitles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PlayingTitlesRow
+	for rows.Next() {
+		var i PlayingTitlesRow
+		if err := rows.Scan(&i.ID, &i.Slug); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const renditions = `-- name: Renditions :many
 SELECT name, width, height, bitrate_kbps FROM asset_renditions
 WHERE asset_id = $1 ORDER BY height DESC, name
@@ -511,4 +542,28 @@ func (q *Queries) TitleExists(ctx context.Context, id uuid.UUID) (bool, error) {
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const titleIDBySlug = `-- name: TitleIDBySlug :many
+SELECT id FROM titles WHERE slug = $1
+`
+
+func (q *Queries) TitleIDBySlug(ctx context.Context, slug string) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, titleIDBySlug, slug)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

@@ -67,3 +67,11 @@ WHERE asset_id = $1 ORDER BY height DESC, name;
 
 -- name: AssetStates :many
 SELECT id, state FROM assets WHERE id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: TitleIDBySlug :many
+SELECT id FROM titles WHERE slug = $1;
+
+-- name: PlayingTitles :many
+SELECT t.id, t.slug FROM titles t
+WHERE EXISTS (SELECT 1 FROM assets a WHERE a.title_id = t.id AND a.state = 'ready')
+ORDER BY t.slug;

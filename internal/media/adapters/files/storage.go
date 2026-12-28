@@ -100,6 +100,25 @@ func (s *Storage) Adopt(_ context.Context, srcPath, key string) error {
 }
 
 // Delete removes key; a missing file is not an error.
+// Link makes dstKey a hard link of srcKey (no copy, no space) and gives it
+// the current time, so the orphan sweep does not take the new key for an
+// old one before its asset row exists. The two keys share one file: the
+// source's time changes too, which does not matter (it is a known key).
+func (s *Storage) Link(_ context.Context, srcKey, dstKey string) error {
+	if err := errors.Join(checkKey(srcKey), checkKey(dstKey)); err != nil {
+		return err
+	}
+	if err := s.root.Link(srcKey, dstKey); err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	now := time.Now()
+	if err := s.root.Chtimes(dstKey, now, now); err != nil {
+		_ = s.root.Remove(dstKey)
+		return fmt.Errorf("storage: %w", err)
+	}
+	return nil
+}
+
 func (s *Storage) Delete(_ context.Context, key string) error {
 	if err := checkKey(key); err != nil {
 		return err

@@ -61,6 +61,7 @@ func commands() map[string]command {
 		"doctor":         {needsDB: true, run: runDoctor},
 		"admin:create":   {needsDB: true, run: runAdminCreate},
 		"media:import":   {needsDB: true, run: runMediaImport},
+		"media:reencode": {needsDB: true, run: runMediaReencode},
 		"theme:check":    {run: runThemeCheck},
 		"theme:fixtures": {run: runThemeFixtures},
 		"theme:preview":  {run: runThemePreview},

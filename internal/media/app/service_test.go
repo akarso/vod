@@ -34,6 +34,8 @@ type fakeRepo struct {
 	subs   map[string][]domain.SubtitleInfo // per asset
 	older  map[string]bool                  // HasOlderSubtitles per asset
 	stored []string                         // "asset/lang" per SetSubtitle
+
+	copiedFrom string // InsertCopy's subtitlesFrom
 }
 
 func (r *fakeRepo) LatestJob(_ context.Context, assetID string) (*domain.Job, error) {
