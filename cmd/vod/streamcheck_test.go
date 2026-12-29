@@ -180,3 +180,21 @@ func TestNewPlayback_CheckFileFailureIsNotFatal(t *testing.T) {
 		t.Fatalf("serve changed encoded/ to %v; only the encoder sets modes", info.Mode().Perm())
 	}
 }
+
+// nginx's group may pass through storage_dir to encoded/, but not into the originals.
+func TestStreamChecks_PrivateDirs(t *testing.T) {
+	storage := t.TempDir()
+	if _, err := mediafiles.NewStorage(storage); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{StorageDir: storage, StreamTTL: 10 * time.Minute}
+	none := func(context.Context) ([]string, error) { return nil, nil }
+	if c := checkNamed(t, streamChecks(t.Context(), cfg, none, http.DefaultClient), "storage_private"); !c.OK {
+		t.Errorf("fresh storage: %+v", c)
+	}
+	_ = os.Chmod(filepath.Join(storage, "originals"), 0o750)
+	c := checkNamed(t, streamChecks(t.Context(), cfg, none, http.DefaultClient), "storage_private")
+	if c.OK || !strings.Contains(c.Detail, "originals") || !strings.Contains(c.Detail, "run vod media:fix-permissions") {
+		t.Errorf("originals 0750: %+v", c)
+	}
+}

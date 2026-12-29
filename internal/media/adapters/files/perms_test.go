@@ -146,3 +146,40 @@ func TestFixPermissions_ContinuesPastErrors(t *testing.T) {
 	}
 	modes(t, filepath.Join(dir, "encoded"), 0o750, 0o640) // modes fixed everywhere anyway
 }
+
+// Only encoded/ is for nginx's group; originals, uploads in progress and
+// work in progress are the owner's alone.
+func TestNewStorage_PrivateDirs(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := files.NewStorage(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"originals", "uploads", "work"} {
+		if info, _ := os.Stat(filepath.Join(dir, d)); info.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v, want 0700", d, info.Mode().Perm())
+		}
+	}
+}
+
+// Installs from before S5 have them 0750: fix-permissions tightens them.
+func TestFixPermissions_TightensPrivateDirs(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"originals", "uploads", "work", "encoded"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chmod(filepath.Join(dir, d), 0o750)
+	}
+	fixed, err := files.FixPermissions(dir, os.Getgid())
+	if err != nil || fixed < 3 {
+		t.Fatalf("FixPermissions = %d, %v", fixed, err)
+	}
+	for _, d := range []string{"originals", "uploads", "work"} {
+		if info, _ := os.Stat(filepath.Join(dir, d)); info.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v, want 0700", d, info.Mode().Perm())
+		}
+	}
+	if info, _ := os.Stat(filepath.Join(dir, "encoded")); info.Mode().Perm() != 0o750 {
+		t.Errorf("encoded: %v, want 0750", info.Mode().Perm())
+	}
+}

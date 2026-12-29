@@ -24,11 +24,26 @@ func streamChecks(ctx context.Context, cfg config.Config, ready func(context.Con
 	if cfg.StorageDir == "" {
 		return nil
 	}
-	out := []doctor.Check{secretCheck(cfg), filesCheck(ctx, cfg.StorageDir, ready)}
+	out := []doctor.Check{secretCheck(cfg), filesCheck(ctx, cfg.StorageDir, ready), privateCheck(cfg.StorageDir)}
 	if cfg.StreamSecret != "" {
 		out = append(out, nginxCheck(ctx, cfg, client))
 	}
 	return out
+}
+
+// privateCheck: nginx's group reaches encoded/ only; originals, uploads and
+// work in progress have no group or other bits.
+func privateCheck(storage string) doctor.Check {
+	var open []string
+	for _, d := range mediafiles.PrivateDirs {
+		if info, err := os.Stat(filepath.Join(storage, d)); err == nil && info.Mode().Perm()&0o077 != 0 {
+			open = append(open, fmt.Sprintf("%s (%v)", d, info.Mode().Perm()))
+		}
+	}
+	if len(open) > 0 {
+		return doctor.Check{Name: "storage_private", Detail: "readable beyond the owner: " + strings.Join(open, ", ") + "; run vod media:fix-permissions"}
+	}
+	return doctor.Check{Name: "storage_private", OK: true, Detail: "originals, uploads and work are the owner's only"}
 }
 
 func secretCheck(cfg config.Config) doctor.Check {

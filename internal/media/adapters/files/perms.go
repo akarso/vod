@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"strings"
 	"syscall"
 
 	"github.com/akarso/vod/internal/media/domain"
@@ -17,6 +18,12 @@ const (
 	streamDirMode  fs.FileMode = 0o750
 	streamFileMode fs.FileMode = 0o640
 )
+
+// PrivateDirs are the owner's alone (0700): nginx's group passes through
+// storage_dir to encoded/ only, never to the originals or uploads.
+var PrivateDirs = []string{UploadsDir, strings.TrimSuffix(originals, "/"), WorkDir}
+
+const privateDirMode fs.FileMode = 0o700
 
 // CheckDir holds the file vod doctor fetches through nginx; not an asset id,
 // so EncodedDirs and the sweep skip it.
@@ -100,16 +107,34 @@ func (s *Storage) WriteStreamCheck() error {
 }
 
 // FixPermissions gives everything in storageDir/encoded the modes nginx
-// needs (directories 0750, files 0640) and the group gid; for files written
-// before streams were served. It returns how many entries it changed.
+// needs (directories 0750, files 0640) and the group gid, and makes the
+// PrivateDirs 0700; for storage set up before streams were served. It
+// returns how many entries it changed.
 func FixPermissions(storageDir string, gid int) (int, error) {
 	root, err := os.OpenRoot(storageDir)
 	if err != nil {
 		return 0, fmt.Errorf("storage: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	if _, err := root.Lstat(EncodedDir); errors.Is(err, fs.ErrNotExist) {
-		return 0, nil // nothing encoded yet
+	fixed := 0
+	var errs []error
+	for _, d := range PrivateDirs { // from before S5: 0750
+		info, err := root.Lstat(d)
+		if err != nil || !info.IsDir() || info.Mode().Perm() == privateDirMode {
+			continue
+		}
+		if err := root.Chmod(d, privateDirMode); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", d, err))
+			continue
+		}
+		fixed++
 	}
-	return setModes(root, EncodedDir, gid)
+	if _, err := root.Lstat(EncodedDir); err == nil {
+		n, err := setModes(root, EncodedDir, gid)
+		fixed += n
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return fixed, errors.Join(errs...)
 }
