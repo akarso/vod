@@ -9,6 +9,11 @@ storage_dir: /srv/vod/storage      # nagrania wgrane w panelu (uploads/, origina
 upload_max_gb: 200       # największe przyjmowane nagranie (1–10000)
 upload_reserve_gb: 20    # tyle GB musi zostać wolne w storage_dir po wgraniu (0–10000)
 upload_chunk_mb: 32      # kawałek wysyłany przez przeglądarkę (1–32); nginx przyjmuje do 40m na żądanie
+# Odtwarzanie (ADR-004): sekret wspólny z nginx, wymagany przez serve przy storage_dir.
+# Podawaj przez VOD_STREAM_SECRET, nie w tym pliku; generowanie: openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+# stream_secret: ""
+stream_ttl: 10m          # jak długo działa podpisany link (5s–1h); odtwarzacz odnawia go po połowie
+# nginx_url: http://nginx  # adres nginx, pod którym vod doctor sprawdza link kontrolny; puste = base_url
 # Encoder (proces vod encoder, osobny od serve i worker):
 encode_preset: medium    # preset x264: veryfast, faster, fast, medium, slow (medium: ~8 rdzenio-s na sekundę filmu)
 encoder_concurrency: 1   # ile nagrań naraz na proces (1–16)

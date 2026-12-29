@@ -339,3 +339,41 @@ func TestLoad_EncoderPackager(t *testing.T) {
 		t.Fatalf("env = %q, %v", cfg.EncoderPackager, err)
 	}
 }
+
+func TestLoad_StreamSettings(t *testing.T) {
+	base := map[string]string{"VOD_DATABASE_URL": "postgres://x"}
+	with := func(k, v string) map[string]string {
+		m := map[string]string{k: v}
+		for a, b := range base {
+			m[a] = b
+		}
+		return m
+	}
+	cfg, err := config.Load("", env(base))
+	if err != nil || cfg.StreamTTL != 10*time.Minute || cfg.StreamSecret != "" || cfg.NginxURL != "" {
+		t.Fatalf("defaults: %+v, %v", cfg, err)
+	}
+	good := strings.Repeat("A", 40) + "_-9"
+	if cfg, err := config.Load("", env(with("VOD_STREAM_SECRET", good))); err != nil || cfg.StreamSecret != good {
+		t.Fatalf("good secret: %v", err)
+	}
+	for _, bad := range []string{strings.Repeat("A", 42), strings.Repeat("A", 42) + "\"", strings.Repeat("A", 42) + "$", strings.Repeat("A", 42) + " ", strings.Repeat("A", 42) + "+"} {
+		if _, err := config.Load("", env(with("VOD_STREAM_SECRET", bad))); err == nil || !strings.Contains(err.Error(), "stream_secret") {
+			t.Errorf("secret %q: err = %v", bad, err)
+		}
+	}
+	for _, bad := range []string{"4s", "2h", "x"} {
+		if _, err := config.Load("", env(with("VOD_STREAM_TTL", bad))); err == nil {
+			t.Errorf("ttl %q: no error", bad)
+		}
+	}
+	if cfg, err := config.Load("", env(with("VOD_STREAM_TTL", "6s"))); err != nil || cfg.StreamTTL != 6*time.Second {
+		t.Fatalf("ttl 6s: %v", err)
+	}
+	if cfg, err := config.Load("", env(with("VOD_NGINX_URL", "http://nginx"))); err != nil || cfg.NginxURL != "http://nginx" {
+		t.Fatalf("nginx url: %v", err)
+	}
+	if _, err := config.Load("", env(with("VOD_NGINX_URL", "ftp://x"))); err == nil || !strings.Contains(err.Error(), "nginx_url") {
+		t.Errorf("ftp nginx url: %v", err)
+	}
+}
