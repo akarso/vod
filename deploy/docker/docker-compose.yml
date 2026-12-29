@@ -59,11 +59,16 @@ services:
     <<: *app
     command: ["serve"]
     restart: unless-stopped
+    # Group = nginx's (101 in nginx:alpine), so nginx can read the encoded streams.
+    user: "65532:${VOD_NGINX_GID:-101}"
     environment:
       <<: *app-env
       VOD_STORAGE_DIR: /srv/vod/storage
+      # Signs stream links; nginx checks them with the same value (see deploy/README.md).
+      VOD_STREAM_SECRET: ${VOD_STREAM_SECRET:?set VOD_STREAM_SECRET, see deploy/README.md}
+      VOD_NGINX_URL: http://nginx
     # The only directories the app writes to (storage also by the encoder), both owned by the image's user (create them first:
-    # mkdir -p media/titles storage && sudo chown 65532:65532 media/titles storage):
+    # mkdir -p media/titles storage && sudo chown 65532:101 media/titles storage):
     # media/titles = images uploaded in the panel (served by nginx);
     # storage = recordings uploaded in the panel (never served; keep it outside media/).
     volumes:
@@ -101,6 +106,7 @@ services:
       target: encoder
     command: ["encoder"]
     restart: unless-stopped
+    user: "65532:${VOD_NGINX_GID:-101}"
     environment:
       <<: *app-env
       VOD_STORAGE_DIR: /srv/vod/storage
@@ -126,8 +132,13 @@ services:
     volumes:
       - ../nginx/vod.conf:/etc/nginx/conf.d/default.conf:ro
       - ../nginx/vod-proxy.inc:/etc/nginx/vod-proxy.inc:ro
+      - ../nginx/vod-stream.inc:/etc/nginx/vod-stream.inc:ro
+      - ../nginx/templates:/etc/nginx/templates:ro
       - ./themes:/srv/vod/theme:ro
       - ./media:/srv/vod/media:ro
+      - ./storage/encoded:/srv/vod/storage/encoded:ro
+    environment:
+      VOD_STREAM_SECRET: ${VOD_STREAM_SECRET:?set VOD_STREAM_SECRET, see deploy/README.md}
     depends_on:
       - vod
 

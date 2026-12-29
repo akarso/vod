@@ -13,6 +13,7 @@ import (
 const (
 	titlesMount  = "./media/titles:/srv/vod/media/titles"
 	storageMount = "./storage:/srv/vod/storage"
+	encodedMount = "./storage/encoded:/srv/vod/storage/encoded:ro"
 )
 
 // writableMounts are the only host paths a service may mount without :ro, all in vod (serve);
@@ -114,6 +115,9 @@ func TestDeploy_OnlyServeAndEncoderWriteStorage(t *testing.T) {
 	}
 	for name, vs := range vols {
 		for _, v := range vs {
+			if name == "nginx" && v == encodedMount {
+				continue // nginx serves the encoded streams, read-only
+			}
 			if name != "vod" && name != "encoder" && strings.HasPrefix(v, "./storage") {
 				t.Errorf("service %s mounts the recordings storage: %q", name, v)
 			}
@@ -211,5 +215,51 @@ func TestDeploy_EncoderService(t *testing.T) {
 	enc, ok := doc.Services["encoder"]
 	if !ok || !slices.Equal(enc.Command, []string{"encoder"}) || enc.Build.Target != "encoder" || enc.StopGrace != "30s" || enc.CPUShares != 2 {
 		t.Errorf("compose encoder = %+v, want command [encoder], build target encoder, stop_grace_period 30s, cpu_shares 2", enc)
+	}
+}
+
+// Streams: vod signs links and nginx checks them with the same secret, which must be set;
+// files the app and encoder write are readable by nginx's group; nginx reads encoded/ only.
+func TestDeploy_StreamSecretAndPermissions(t *testing.T) {
+	raw, err := os.ReadFile("../../deploy/docker/docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Services map[string]struct {
+			User        string            `yaml:"user"`
+			Environment map[string]string `yaml:"environment"`
+			Volumes     []string          `yaml:"volumes"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	secret := regexp.MustCompile(`^\$\{VOD_STREAM_SECRET:\?.+\}$`)
+	for _, svc := range []string{"vod", "nginx"} {
+		if !secret.MatchString(doc.Services[svc].Environment["VOD_STREAM_SECRET"]) {
+			t.Errorf("%s: VOD_STREAM_SECRET = %q, want ${VOD_STREAM_SECRET:?...}", svc, doc.Services[svc].Environment["VOD_STREAM_SECRET"])
+		}
+	}
+	if got := doc.Services["vod"].Environment["VOD_NGINX_URL"]; got != "http://nginx" {
+		t.Errorf("vod: VOD_NGINX_URL = %q", got)
+	}
+	for _, svc := range []string{"vod", "encoder"} {
+		if got := doc.Services[svc].User; got != "65532:${VOD_NGINX_GID:-101}" {
+			t.Errorf("%s: user = %q", svc, got)
+		}
+	}
+	ng := doc.Services["nginx"].Volumes
+	for _, v := range []string{encodedMount, "../nginx/vod-stream.inc:/etc/nginx/vod-stream.inc:ro", "../nginx/templates:/etc/nginx/templates:ro"} {
+		if !slices.Contains(ng, v) {
+			t.Errorf("nginx lacks volume %q: %v", v, ng)
+		}
+	}
+	tpl, err := os.ReadFile("../../deploy/nginx/templates/vod-stream-secret.inc.template")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(tpl)) != `set $vod_stream_secret "${VOD_STREAM_SECRET}";` {
+		t.Errorf("template = %q", tpl)
 	}
 }
