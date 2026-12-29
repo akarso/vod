@@ -71,6 +71,9 @@ func writePNG(t *testing.T, path string, c color.Color) {
 func start(t *testing.T) app { return startWith(t, nil) }
 
 // startWith starts the app with extra environment; the app always gets a test SMTP relay.
+// e2eStreamSecret signs stream links in every e2e run (nginx gets the same one).
+var e2eStreamSecret = strings.Repeat("e", 43)
+
 func startWith(t *testing.T, extra []string) app {
 	t.Helper()
 	smtpSrv := smtptest.Start(t)
@@ -88,7 +91,8 @@ func startWith(t *testing.T, extra []string) app {
 	}
 	addr := freeAddr(t)
 	env := append(os.Environ(), "VOD_DATABASE_URL="+dbURL, "VOD_MEDIA_DIR="+media, "VOD_HTTP_ADDR="+addr, "VOD_BASE_URL=http://"+addr,
-		"VOD_SMTP_ADDR="+smtpSrv.Addr(), "VOD_SMTP_TLS=none", "VOD_SMTP_FROM=VOD <no-reply@vod.test>")
+		"VOD_SMTP_ADDR="+smtpSrv.Addr(), "VOD_SMTP_TLS=none", "VOD_SMTP_FROM=VOD <no-reply@vod.test>",
+		"VOD_STREAM_SECRET="+e2eStreamSecret) // serve refuses storage_dir without one
 	env = append(env, extra...)
 	imp := exec.Command(bin, "media:import", "testdata/seed.yaml")
 	imp.Env = env

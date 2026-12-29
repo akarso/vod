@@ -215,6 +215,13 @@ func runServe(e env) error {
 	if err != nil {
 		return err
 	}
+	play, err := newPlayback(e.cfg, pool, idWeb.SameOrigin, log)
+	if err != nil {
+		return err
+	}
+	if play != nil {
+		idWeb.AdminJSONRoutes = play.Routes
+	}
 	catalogRoutes := catalogadmin.Routes(catalogadmin.Deps{Editor: editor, Admin: adminR, SameOrigin: idWeb.SameOrigin, Engine: get, SiteName: e.cfg.SiteName, Log: log,
 		Recording: med.recording(e.cfg, adminR.Locale())})
 	idWeb.AdminRoutes = func(r chi.Router) {

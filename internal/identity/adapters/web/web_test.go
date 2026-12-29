@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/akarso/vod/internal/identity/adapters/postgres"
 	"github.com/akarso/vod/internal/identity/adapters/web"
@@ -50,6 +51,7 @@ func (m *mailbox) last(t *testing.T) string {
 }
 
 type env struct {
+	pool *pgxpool.Pool
 	h    http.Handler
 	svc  *app.Service
 	mail *mailbox
@@ -84,7 +86,7 @@ func setup(t *testing.T, viewerAccounts bool, opts ...func(*web.Deps)) env {
 	if err := w.Mount(r); err != nil {
 		t.Fatal(err)
 	}
-	return env{h: r, svc: svc, mail: mb}
+	return env{pool: pool, h: r, svc: svc, mail: mb}
 }
 
 func (e env) do(method, path string, form url.Values, cookies ...*http.Cookie) *httptest.ResponseRecorder {
@@ -391,5 +393,44 @@ func TestSameOrigin_Exported(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("cross-site POST: %d", rec.Code)
+	}
+}
+
+// JSON routes (the player's fetches) get 401 JSON instead of a redirect to the
+// login page, and the role is checked on every request.
+func TestAdminJSONRoutes_401AndRoleRecheck(t *testing.T) {
+	reached := 0
+	e := setup(t, false, func(d *web.Deps) {
+		d.AdminJSONRoutes = func(r chi.Router) {
+			r.Post("/stream-sessions/{sid}/renew", func(rw http.ResponseWriter, r *http.Request) {
+				if p, ok := admin.PrincipalFrom(r.Context()); ok && p.Email == "admin@example.pl" {
+					reached++
+				}
+				rw.WriteHeader(204)
+			})
+		}
+	})
+	path := "/admin/stream-sessions/x/renew"
+	check401 := func(name string, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if rec.Code != 401 || rec.Header().Get("Content-Type") != "application/json" || strings.TrimSpace(rec.Body.String()) != `{"error":"auth"}` || rec.Header().Get("Location") != "" {
+			t.Errorf("%s: %d %q %q", name, rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+		}
+	}
+	check401("anonymous", e.do("POST", path, nil))
+	check401("bad cookie", e.do("POST", path, nil, &http.Cookie{Name: "vod_admin", Value: "nope"}))
+	c := e.adminSession(t)
+	if rec := e.do("POST", path, nil, c); rec.Code != 204 || reached != 1 {
+		t.Fatalf("signed in: %d reached=%d", rec.Code, reached)
+	}
+	if rec := e.do("POST", path, nil, c); rec.Header().Get("Cache-Control") == "" {
+		t.Error("JSON routes miss the panel's no-store headers")
+	}
+	if _, err := e.pool.Exec(context.Background(), `UPDATE users SET role = NULL WHERE email = 'admin@example.pl'`); err != nil {
+		t.Fatal(err)
+	}
+	check401("role revoked", e.do("POST", path, nil, c))
+	if reached != 2 {
+		t.Fatalf("reached = %d after the role was revoked", reached)
 	}
 }
