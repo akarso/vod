@@ -28,10 +28,12 @@ const Image = "nginx:1.29-alpine"
 type Options struct {
 	// Upstream answers what nginx proxies to the app.
 	Upstream http.Handler
-	// Secret goes into /etc/nginx/conf.d/vod-stream-secret.inc (empty too).
+	// Secret is VOD_STREAM_SECRET for deploy/nginx/templates (empty too).
 	Secret string
-	// Files are copied into the container (absolute paths), mode 0644.
+	// Files are copied into the container (absolute paths), mode 0644
+	// unless Modes names another one.
 	Files map[string][]byte
+	Modes map[string]int64
 }
 
 // Deploy is the repository's deploy/ directory.
@@ -69,10 +71,15 @@ func Start(t *testing.T, o Options) (base string, logs func() string) {
 		file("/etc/nginx/conf.d/default.conf", conf),
 		file("/etc/nginx/vod-proxy.inc", read("vod-proxy.inc")),
 		file("/etc/nginx/vod-stream.inc", read("vod-stream.inc")),
-		file("/etc/nginx/conf.d/vod-stream-secret.inc", []byte(fmt.Sprintf("set $vod_stream_secret %q;\n", o.Secret))),
+		// as in compose: the image's entrypoint renders the template with VOD_STREAM_SECRET
+		file("/etc/nginx/templates/vod-stream-secret.inc.template", read("templates/vod-stream-secret.inc.template")),
 	}
 	for p, b := range o.Files {
-		files = append(files, file(p, b))
+		f := file(p, b)
+		if m, ok := o.Modes[p]; ok {
+			f.FileMode = m
+		}
+		files = append(files, f)
 	}
 	ctx := context.Background()
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
@@ -81,6 +88,7 @@ func Start(t *testing.T, o Options) (base string, logs func() string) {
 			ExposedPorts:    []string{"80/tcp"},
 			Files:           files,
 			HostAccessPorts: []int{port},
+			Env:             map[string]string{"VOD_STREAM_SECRET": o.Secret},
 			WaitingFor:      wait.ForListeningPort("80/tcp"),
 		},
 		Started: true,

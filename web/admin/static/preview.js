@@ -69,13 +69,30 @@
     return new E(E.Severity.CRITICAL, E.Category.NETWORK, E.Code.HTTP_ERROR, { vodRenewal: cls });
   }
 
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // A network error or 5xx (serve restarting, a dropped connection) is tried
+  // again after 1, 2 and 4 s; refusals (auth, forbidden, gone, limit) are final.
+  async function renewWithRetry(sid) {
+    for (let delay = 1000; ; delay *= 2) {
+      try {
+        return await post(`/admin/stream-sessions/${encodeURIComponent(sid)}/renew`);
+      } catch (e) {
+        const cls = e instanceof RequestFailed ? e.cls : 'network';
+        if (cls !== 'network' || delay > 4000) throw renewalError(cls);
+        await sleep(delay);
+      }
+    }
+  }
+
   function renew() {
-    renewing ??= post(`/admin/stream-sessions/${encodeURIComponent(cur.sid)}/renew`)
+    renewing ??= renewWithRetry(cur.sid)
       .then(set)
-      .catch((e) => { throw renewalError(e instanceof RequestFailed ? e.cls : 'network'); })
       .finally(() => { renewing = null; });
     return renewing;
   }
+
+  const isNetworkRenewal = (e) => e && e.data && e.data[0] && e.data[0].vodRenewal === 'network';
 
   const httpStatus = (e) => (e && e.code === shaka.util.Error.Code.BAD_HTTP_STATUS ? e.data[1] : 0);
 
@@ -90,7 +107,11 @@
     };
     const op = async () => {
       if (!stream) return fetchOp(uri);
-      if (stale()) await renew();
+      if (stale()) {
+        // Early renewal: the current link still works, so a network failure is
+        // not the end; the 410 path renews again once it really expires.
+        try { await renew(); } catch (e) { if (!isNetworkRenewal(e)) throw e; }
+      }
       const sent = cur.base;
       try {
         return await fetchOp(rewrite(uri, cur.base, location.origin));

@@ -263,3 +263,19 @@ func TestDeploy_StreamSecretAndPermissions(t *testing.T) {
 		t.Errorf("template = %q", tpl)
 	}
 }
+
+// nginx mounts storage/encoded: if Docker created it (root's) before serve did,
+// serve could not write the check file and would restart in a loop. The install
+// step creates it with storage, owned by the app with nginx's group.
+func TestDeploy_ReadmeCreatesEncodedDir(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "mkdir -p storage/encoded && sudo chown -R 65532:101 storage") {
+		t.Error("deploy/README.md: install step must create storage/encoded before the first start")
+	}
+	if !strings.Contains(string(b), "403 = różne sekrety albo brak uprawnień") {
+		t.Error("deploy/README.md: a stream 403 also means permissions")
+	}
+}

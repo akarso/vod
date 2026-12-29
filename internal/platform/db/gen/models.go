@@ -122,6 +122,16 @@ type LoginLink struct {
 	CreatedAt    time.Time
 }
 
+type PlaybackSession struct {
+	ID        string
+	Kind      string
+	AccountID uuid.UUID
+	TitleID   uuid.UUID
+	AssetID   uuid.UUID
+	StreamDir string
+	CreatedAt time.Time
+}
+
 type ProcessedEvent struct {
 	EventID     uuid.UUID
 	Handler     string

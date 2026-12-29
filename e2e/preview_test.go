@@ -12,9 +12,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/fetch"
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 	"github.com/google/uuid"
@@ -188,6 +192,68 @@ func TestPreview(t *testing.T) {
 		}
 		if !recovered {
 			t.Fatalf("no 410 followed by a 200 for the same session:\n%s", p.logs())
+		}
+	})
+
+	t.Run("RenewalRetriesAfterNetworkError", func(t *testing.T) {
+		// Frozen clock again; the first renewal fails as if serve were restarting.
+		// The player retries it and keeps playing, and every 410 of one moment
+		// waits for the same renewal.
+		ctx := p.openTitle(t)
+		before := p.logs()
+		var mu sync.Mutex
+		failed, renewed := 0, 0
+		chromedp.ListenTarget(ctx, func(ev any) {
+			e, ok := ev.(*fetch.EventRequestPaused)
+			if !ok {
+				return
+			}
+			go func() {
+				mu.Lock()
+				fail := failed == 0
+				if fail {
+					failed++
+				} else {
+					renewed++
+				}
+				mu.Unlock()
+				c := cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Target)
+				if fail {
+					_ = fetch.FailRequest(e.RequestID, network.ErrorReasonConnectionFailed).Do(c)
+				} else {
+					_ = fetch.ContinueRequest(e.RequestID).Do(c)
+				}
+			}()
+		})
+		var ok, msgHidden bool
+		if err := chromedp.Run(ctx,
+			fetch.Enable().WithPatterns([]*fetch.RequestPattern{{URLPattern: "*/admin/stream-sessions/*/renew"}}),
+			chromedp.Evaluate(`window.vodStreamClock = {mono: () => 0, wall: () => 0}; true`, &ok),
+			chromedp.Click(`.preview-open`),
+			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
+			chromedp.Sleep(8*time.Second),
+			chromedp.Evaluate(`document.querySelector('.preview-video').currentTime = 20; true`, &ok),
+			chromedp.Poll(`document.querySelector('.preview-video').currentTime > 20.5`, nil, chromedp.WithPollingTimeout(25*time.Second)),
+			chromedp.Evaluate(`document.querySelector('.preview-msg').hidden`, &msgHidden),
+		); err != nil {
+			var msg string
+			_ = chromedp.Run(ctx, chromedp.Text(`.preview-msg`, &msg, chromedp.ByQuery))
+			t.Fatalf("playback after a failed renewal: %v (message %q)", err, msg)
+		}
+		if !msgHidden {
+			t.Fatal("error message shown")
+		}
+		gone := 0
+		for _, l := range strings.Split(strings.TrimPrefix(p.logs(), before), "\n") {
+			if strings.Contains(l, "] 410 sid=") {
+				gone++
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		t.Logf("410s %d, failed renewals %d, renewals %d", gone, failed, renewed)
+		if failed != 1 || renewed == 0 || renewed >= gone {
+			t.Fatalf("410s %d, failed %d, renewals %d: want one failure and fewer renewals than 410s", gone, failed, renewed)
 		}
 	})
 

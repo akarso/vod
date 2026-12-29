@@ -17,5 +17,9 @@ types {
 }
 default_type application/octet-stream;
 add_header X-Content-Type-Options nosniff always;
-# No signature in the log: a logged link could be replayed until it expires.
+# No signature in the logs: a logged link could be replayed until it expires.
+# The error log would print the request line (with the signature) for a missing
+# or unreadable file, so it gets only crit; vod doctor reports permission problems.
 access_log /var/log/nginx/access.log vod_stream;
+log_not_found off;
+error_log /var/log/nginx/error.log crit;

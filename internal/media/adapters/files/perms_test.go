@@ -46,7 +46,9 @@ func TestPublishStream_SetsModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "encoded", asset), 0o750); err != nil {
+	// as the encoder does it: the rungs' attempt becomes encoded/<id> (umask 077: 0700)
+	rungs, _ := st.NewWork(job, tok2)
+	if err := st.Publish(rungs, asset); err != nil {
 		t.Fatal(err)
 	}
 	w, _ := st.NewWork(job, tok)
@@ -60,6 +62,11 @@ func TestPublishStream_SetsModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	modes(t, filepath.Join(dir, "encoded", asset, "stream"), 0o750, 0o640)
+	for _, d := range []string{filepath.Join(dir, "encoded"), filepath.Join(dir, "encoded", asset)} {
+		if info, _ := os.Stat(d); info.Mode().Perm() != 0o750 {
+			t.Errorf("%s: %v, want 0750 (nginx passes through it)", d, info.Mode().Perm())
+		}
+	}
 }
 
 func TestWriteStreamCheck(t *testing.T) {

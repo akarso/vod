@@ -59,7 +59,10 @@ func signed(t *testing.T, secret, sid, asset, dir string, now time.Time) string 
 }
 
 func TestNginx_StreamLinks(t *testing.T) {
-	base, logs := testnginx.Start(t, testnginx.Options{Upstream: appStub(), Secret: testStreamSecret, Files: streamFiles()})
+	files := streamFiles()
+	locked := encodedRoot + streamAsset + "/stream/v360/2.m4s"
+	files[locked] = []byte("unreadable") // root's, 0600: nginx's worker cannot open it (EACCES)
+	base, logs := testnginx.Start(t, testnginx.Options{Upstream: appStub(), Secret: testStreamSecret, Files: files, Modes: map[string]int64{locked: 0o600}})
 	now := time.Now()
 	ok := signed(t, testStreamSecret, streamSID, streamAsset, "stream", now)
 
@@ -92,6 +95,9 @@ func TestNginx_StreamLinks(t *testing.T) {
 		"rung":                             {ok + "../v360.mp4", []int{403, 404}},
 		"encoded dots":                     {ok + "%2e%2e/v360.mp4", []int{403, 404}},
 		"original":                         {ok + "../../../originals/x.mov", []int{403, 404}},
+		// a valid link to a missing or unreadable file: refused, and the error log must not get the link
+		"missing file":    {ok + "v360/9.m4s", []int{404}},
+		"unreadable file": {ok + "v360/2.m4s", []int{403}},
 	} {
 		resp, _ := get(t, base+c.path)
 		found := false

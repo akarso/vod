@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	mediafiles "github.com/akarso/vod/internal/media/adapters/files"
 	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/doctor"
 )
@@ -54,6 +55,10 @@ func TestStreamChecks_Nginx(t *testing.T) {
 	}))
 	defer srv.Close()
 	cfg := config.Config{StorageDir: t.TempDir(), StreamSecret: strings.Repeat("s", 43), StreamTTL: 10 * time.Minute, NginxURL: srv.URL}
+	st, err := mediafiles.NewStorage(cfg.StorageDir)
+	if err != nil || st.WriteStreamCheck() != nil {
+		t.Fatal(err)
+	}
 	none := func(context.Context) ([]string, error) { return nil, nil }
 	for code, want := range map[int]string{
 		200: "",
@@ -70,8 +75,18 @@ func TestStreamChecks_Nginx(t *testing.T) {
 	if !strings.HasPrefix(lastPath, "/stream/") || !strings.HasSuffix(lastPath, "/_check/stream/check.m3u8") {
 		t.Errorf("fetched %q", lastPath)
 	}
+	// nginx answers 403 for unreadable files too: with the files locked away the
+	// operator is sent to the permissions, not to the secret
+	status = 403
+	enc := filepath.Join(cfg.StorageDir, "encoded")
+	_ = os.Chmod(enc, 0o700)
+	c := checkNamed(t, streamChecks(t.Context(), cfg, none, srv.Client()), "stream_nginx")
+	if c.OK || strings.Contains(c.Detail, "secrets") || !strings.Contains(c.Detail, "media:fix-permissions") {
+		t.Errorf("403 with encoded/ 0700: %+v", c)
+	}
+	_ = os.Chmod(enc, 0o750)
 	srv.Close()
-	c := checkNamed(t, streamChecks(t.Context(), cfg, none, http.DefaultClient), "stream_nginx")
+	c = checkNamed(t, streamChecks(t.Context(), cfg, none, http.DefaultClient), "stream_nginx")
 	if c.OK || !strings.Contains(c.Detail, "cannot reach nginx at "+srv.URL) {
 		t.Errorf("closed: %+v", c)
 	}
@@ -105,6 +120,14 @@ func TestStreamChecks_SecretAndFiles(t *testing.T) {
 	}
 	if c := checkNamed(t, cs, "stream_secret"); !c.OK {
 		t.Errorf("secret set: %+v", c)
+	}
+	// nginx must also pass through encoded/<id>/ and encoded/
+	for _, d := range []string{filepath.Join(storage, "encoded", readyA), filepath.Join(storage, "encoded")} {
+		_ = os.Chmod(d, 0o700)
+		if c := checkNamed(t, streamChecks(t.Context(), cfg, ready, http.DefaultClient), "stream_files"); c.OK {
+			t.Errorf("%s 0700: %+v", d, c)
+		}
+		_ = os.Chmod(d, 0o750)
 	}
 	if cs := streamChecks(t.Context(), config.Config{}, ready, http.DefaultClient); len(cs) != 0 {
 		t.Errorf("without storage_dir: %+v", cs)

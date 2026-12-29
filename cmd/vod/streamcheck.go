@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	mediafiles "github.com/akarso/vod/internal/media/adapters/files"
 	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/doctor"
 	"github.com/akarso/vod/internal/playback/adapters/securelink"
@@ -43,8 +44,7 @@ func filesCheck(ctx context.Context, storage string, ready func(context.Context)
 	}
 	var bad []string
 	for _, id := range ids {
-		dir := filepath.Join(storage, "encoded", id, "stream")
-		if !groupReadable(dir, 0o050) || !groupReadable(filepath.Join(dir, "master.m3u8"), 0o040) {
+		if !pathReadable(storage, id, "stream", "master.m3u8") {
 			bad = append(bad, id)
 		}
 	}
@@ -53,6 +53,26 @@ func filesCheck(ctx context.Context, storage string, ready func(context.Context)
 	}
 	shown := bad[:min(3, len(bad))]
 	return doctor.Check{Name: "stream_files", Detail: fmt.Sprintf("%d recordings not readable by nginx's group (%s); run vod media:fix-permissions", len(bad), strings.Join(shown, ", "))}
+}
+
+// pathReadable: nginx, as the group, can pass through encoded/ and each
+// directory below it to the file named by the last part.
+func pathReadable(storage string, parts ...string) bool {
+	p := filepath.Join(storage, "encoded")
+	if !groupReadable(p, 0o050) {
+		return false
+	}
+	for i, part := range parts {
+		p = filepath.Join(p, part)
+		want := os.FileMode(0o050)
+		if i == len(parts)-1 {
+			want = 0o040
+		}
+		if !groupReadable(p, want) {
+			return false
+		}
+	}
+	return true
 }
 
 // groupReadable: p has the mode bits want for the group, and the process's group.
@@ -90,6 +110,10 @@ func nginxCheck(ctx context.Context, cfg config.Config, client *http.Client) doc
 	case http.StatusOK:
 		return doctor.Check{Name: "stream_nginx", OK: true, Detail: base + " serves signed stream links"}
 	case http.StatusForbidden:
+		// nginx answers 403 for a bad signature and for a file it may not read
+		if !pathReadable(cfg.StorageDir, mediafiles.CheckDir, "stream", "check.m3u8") {
+			return doctor.Check{Name: "stream_nginx", Detail: "nginx cannot read the recording files (permissions); run vod media:fix-permissions"}
+		}
 		return doctor.Check{Name: "stream_nginx", Detail: "nginx and the app hold different stream secrets"}
 	case http.StatusNotFound:
 		return doctor.Check{Name: "stream_nginx", Detail: "nginx cannot see the recording files (mount, permissions)"}
