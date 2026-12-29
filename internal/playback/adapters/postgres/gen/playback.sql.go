@@ -113,6 +113,30 @@ func (q *Queries) PlayingRecording(ctx context.Context, titleID uuid.UUID) ([]uu
 	return items, nil
 }
 
+const readyAssets = `-- name: ReadyAssets :many
+SELECT id FROM assets WHERE state = 'ready' ORDER BY id
+`
+
+func (q *Queries) ReadyAssets(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, readyAssets)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordingState = `-- name: RecordingState :many
 SELECT state, title_id FROM assets WHERE id = $1
 `

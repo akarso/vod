@@ -101,3 +101,16 @@ func TestRecordings_PlayingAndState(t *testing.T) {
 		t.Fatalf("Playing(not-a-uuid) = %q, %v", id, err)
 	}
 }
+
+func TestRecordings_ReadyAssets(t *testing.T) {
+	pool := testdb.New(t)
+	_, t1 := fixture(t, pool)
+	_, t2 := fixture(t, pool)
+	a := addAsset(t, pool, t1, "ready")
+	b := addAsset(t, pool, t2, "ready")
+	addAsset(t, pool, t1, "superseded")
+	got, err := postgres.NewRecordings(pool).ReadyAssets(context.Background())
+	if err != nil || len(got) != 2 || !(got[0] == a && got[1] == b || got[0] == b && got[1] == a) {
+		t.Fatalf("ReadyAssets = %v, %v", got, err)
+	}
+}

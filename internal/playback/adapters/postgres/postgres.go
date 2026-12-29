@@ -111,3 +111,16 @@ func parseIDs(ss ...string) ([]uuid.UUID, error) {
 	}
 	return out, nil
 }
+
+// ReadyAssets lists every ready recording (vod doctor checks their files).
+func (r *Recordings) ReadyAssets(ctx context.Context) ([]string, error) {
+	ids, err := r.q.ReadyAssets(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("playback: ready assets: %w", err)
+	}
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = id.String()
+	}
+	return out, nil
+}

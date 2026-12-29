@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -32,6 +33,7 @@ import (
 	"github.com/akarso/vod/internal/platform/logx"
 	"github.com/akarso/vod/internal/platform/theme"
 	"github.com/akarso/vod/internal/platform/version"
+	playbackpg "github.com/akarso/vod/internal/playback/adapters/postgres"
 	"github.com/go-chi/chi/v5"
 
 	adminweb "github.com/akarso/vod/web/admin"
@@ -282,12 +284,15 @@ func runDoctor(e env) error {
 	pool, err := db.Open(e.ctx, e.cfg.DatabaseURL)
 	// A connection failure is reported as a failed check, not an abort.
 	var p doctor.Pinger = failPinger{err}
+	ready := func(context.Context) ([]string, error) { return nil, errors.New("no database") }
 	if err == nil {
+		ready = playbackpg.NewRecordings(pool).ReadyAssets
 		defer pool.Close()
 		p = pool
 	}
 	checks := doctor.Run(e.ctx, e.cfg, p)
 	checks = append(checks, themeCheck(e.cfg), smtpCheck(e.cfg), encoderCheck(e.ctx, e.cfg))
+	checks = append(checks, streamChecks(e.ctx, e.cfg, ready, http.DefaultClient)...)
 	// Informational: compare with docker stop_grace_period / systemd TimeoutStopSec.
 	if e.cfg.LiveAssets {
 		checks = append(checks, doctor.Check{Name: "live_assets", OK: true, Detail: "info: enabled (development only; costs a file read and hash per asset per page view)"})

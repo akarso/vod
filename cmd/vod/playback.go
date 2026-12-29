@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	mediafiles "github.com/akarso/vod/internal/media/adapters/files"
 	"github.com/akarso/vod/internal/platform/config"
 	playbackpg "github.com/akarso/vod/internal/playback/adapters/postgres"
 	"github.com/akarso/vod/internal/playback/adapters/securelink"
@@ -27,6 +28,13 @@ func newPlayback(cfg config.Config, pool *pgxpool.Pool, sameOrigin func(http.Han
 	}
 	signer, err := securelink.New(cfg.StreamSecret, cfg.StreamTTL)
 	if err != nil {
+		return nil, err
+	}
+	st, err := mediafiles.NewStorage(cfg.StorageDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := st.WriteStreamCheck(); err != nil { // what vod doctor fetches through nginx
 		return nil, err
 	}
 	svc := playbackapp.NewService(playbackpg.NewSessions(pool), playbackpg.NewRecordings(pool), signer, time.Now)

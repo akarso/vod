@@ -14,3 +14,6 @@ SELECT id FROM assets WHERE title_id = $1 AND state = 'ready';
 
 -- name: RecordingState :many
 SELECT state, title_id FROM assets WHERE id = $1;
+
+-- name: ReadyAssets :many
+SELECT id FROM assets WHERE state = 'ready' ORDER BY id;
