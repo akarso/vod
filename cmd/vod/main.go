@@ -53,18 +53,19 @@ type command struct {
 
 func commands() map[string]command {
 	return map[string]command{
-		"version":        {run: func(e env) error { _, err := fmt.Fprintln(e.stdout, version.String()); return err }},
-		"serve":          {needsDB: true, run: runServe},
-		"worker":         {needsDB: true, run: runWorker},
-		"encoder":        {needsDB: true, run: runEncoder},
-		"migrate":        {needsDB: true, run: runMigrate},
-		"doctor":         {needsDB: true, run: runDoctor},
-		"admin:create":   {needsDB: true, run: runAdminCreate},
-		"media:import":   {needsDB: true, run: runMediaImport},
-		"media:reencode": {needsDB: true, run: runMediaReencode},
-		"theme:check":    {run: runThemeCheck},
-		"theme:fixtures": {run: runThemeFixtures},
-		"theme:preview":  {run: runThemePreview},
+		"version":               {run: func(e env) error { _, err := fmt.Fprintln(e.stdout, version.String()); return err }},
+		"serve":                 {needsDB: true, run: runServe},
+		"worker":                {needsDB: true, run: runWorker},
+		"encoder":               {needsDB: true, run: runEncoder},
+		"migrate":               {needsDB: true, run: runMigrate},
+		"doctor":                {needsDB: true, run: runDoctor},
+		"admin:create":          {needsDB: true, run: runAdminCreate},
+		"media:import":          {needsDB: true, run: runMediaImport},
+		"media:reencode":        {needsDB: true, run: runMediaReencode},
+		"media:fix-permissions": {run: runMediaFixPermissions},
+		"theme:check":           {run: runThemeCheck},
+		"theme:fixtures":        {run: runThemeFixtures},
+		"theme:preview":         {run: runThemePreview},
 	}
 }
 

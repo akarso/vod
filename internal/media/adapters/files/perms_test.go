@@ -1,0 +1,122 @@
+package files_test
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+
+	"github.com/akarso/vod/internal/media/adapters/files"
+)
+
+// modes walks root and checks every directory has dirMode and every regular file fileMode.
+func modes(t *testing.T, root string, dirMode, fileMode fs.FileMode) {
+	t.Helper()
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		switch {
+		case info.IsDir() && info.Mode().Perm() != dirMode:
+			t.Errorf("%s: %v, want %v", p, info.Mode().Perm(), dirMode)
+		case info.Mode().IsRegular() && info.Mode().Perm() != fileMode:
+			t.Errorf("%s: %v, want %v", p, info.Mode().Perm(), fileMode)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func strictUmask(t *testing.T) {
+	old := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(old) })
+}
+
+func TestPublishStream_SetsModes(t *testing.T) {
+	strictUmask(t)
+	dir := t.TempDir()
+	st, err := files.NewStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "encoded", asset), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := st.NewWork(job, tok)
+	write(t, filepath.Join(w, "stream", "master.m3u8"), "m")
+	write(t, filepath.Join(w, "stream", "v360", "1.m4s"), "s")
+	for _, p := range []string{filepath.Join(w, "stream", "master.m3u8"), filepath.Join(w, "stream", "v360", "1.m4s")} {
+		_ = os.Chmod(p, 0o600)
+	}
+	_ = os.Chmod(filepath.Join(w, "stream", "v360"), 0o700)
+	if err := st.PublishStream(filepath.Join(w, "stream"), asset); err != nil {
+		t.Fatal(err)
+	}
+	modes(t, filepath.Join(dir, "encoded", asset, "stream"), 0o750, 0o640)
+}
+
+func TestWriteStreamCheck(t *testing.T) {
+	strictUmask(t)
+	dir := t.TempDir()
+	st, _ := files.NewStorage(dir)
+	for range 2 {
+		if err := st.WriteStreamCheck(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "encoded", "_check", "stream", "check.m3u8"))
+	if err != nil || string(b) != "#EXTM3U\n#EXT-X-VERSION:3\n" {
+		t.Fatalf("check file = %q, %v", b, err)
+	}
+	modes(t, filepath.Join(dir, "encoded", "_check"), 0o750, 0o640)
+	got, err := st.EncodedDirs(t.Context())
+	if err != nil || len(got) != 0 {
+		t.Fatalf("EncodedDirs = %+v, %v (the check dir is not an asset)", got, err)
+	}
+}
+
+func TestFixPermissions_S4Layout(t *testing.T) {
+	strictUmask(t)
+	dir := t.TempDir()
+	enc := filepath.Join(dir, "encoded", asset)
+	write(t, filepath.Join(enc, "stream", "master.m3u8"), "m")
+	write(t, filepath.Join(enc, "v360.mp4"), "rung")
+	for _, p := range []string{filepath.Join(enc, "stream", "master.m3u8"), filepath.Join(enc, "v360.mp4")} {
+		_ = os.Chmod(p, 0o600)
+	}
+	for _, p := range []string{enc, filepath.Join(enc, "stream")} {
+		_ = os.Chmod(p, 0o700)
+	}
+	target := filepath.Join(dir, "secret")
+	write(t, target, "x")
+	_ = os.Chmod(target, 0o600)
+	link := filepath.Join(enc, "stream", "link.m3u8")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	fixed, err := files.FixPermissions(dir, os.Getgid())
+	if err != nil || fixed == 0 {
+		t.Fatalf("FixPermissions = %d, %v", fixed, err)
+	}
+	modes(t, filepath.Join(dir, "encoded"), 0o750, 0o640)
+	for _, p := range []string{enc, filepath.Join(enc, "v360.mp4"), filepath.Join(enc, "stream", "master.m3u8")} {
+		info, _ := os.Lstat(p)
+		if gid := info.Sys().(*syscall.Stat_t).Gid; int(gid) != os.Getgid() {
+			t.Errorf("%s: gid %d", p, gid)
+		}
+	}
+	if info, _ := os.Stat(target); info.Mode().Perm() != 0o600 {
+		t.Errorf("symlink target changed: %v", info.Mode().Perm())
+	}
+	if again, err := files.FixPermissions(dir, os.Getgid()); err != nil || again != 0 {
+		t.Fatalf("second run = %d, %v", again, err)
+	}
+}

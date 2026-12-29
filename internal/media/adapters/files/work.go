@@ -99,7 +99,7 @@ func (s *Storage) EncodedPath(assetID string) (string, error) {
 }
 
 // PublishStream moves a packaged stream, work/<attempt>/stream, to
-// encoded/<assetID>/stream. An earlier stream is moved aside first and
+// encoded/<assetID>/stream, with directories 0750 and files 0640. An earlier stream is moved aside first and
 // removed after the new one is in place.
 func (s *Storage) PublishStream(streamDir, assetID string) error {
 	rel, err := filepath.Rel(s.dir, streamDir)
@@ -112,6 +112,10 @@ func (s *Storage) PublishStream(streamDir, assetID string) error {
 	}
 	enc, err := encodedName(assetID)
 	if err != nil {
+		return err
+	}
+	// nginx reads the stream as the group; the packager wrote it with the umask's modes.
+	if _, err := setModes(s.root, rel, -1); err != nil {
 		return err
 	}
 	dst := path.Join(enc, domain.StreamDir)
