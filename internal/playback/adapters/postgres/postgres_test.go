@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -110,7 +111,10 @@ func TestRecordings_ReadyAssets(t *testing.T) {
 	b := addAsset(t, pool, t2, "ready")
 	addAsset(t, pool, t1, "superseded")
 	got, err := postgres.NewRecordings(pool).ReadyAssets(context.Background())
-	if err != nil || len(got) != 2 || !(got[0] == a && got[1] == b || got[0] == b && got[1] == a) {
+	slices.Sort(got)
+	want := []string{a, b}
+	slices.Sort(want)
+	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("ReadyAssets = %v, %v", got, err)
 	}
 }
