@@ -8,11 +8,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/akarso/vod/internal/platform/config"
 	playbackpg "github.com/akarso/vod/internal/playback/adapters/postgres"
 	"github.com/akarso/vod/internal/playback/adapters/securelink"
 	playbackweb "github.com/akarso/vod/internal/playback/adapters/web"
 	playbackapp "github.com/akarso/vod/internal/playback/app"
-	"github.com/akarso/vod/internal/platform/config"
 )
 
 // newPlayback builds the panel's preview endpoints. Without storage_dir there
