@@ -2,11 +2,14 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
+	"github.com/akarso/vod/internal/media/app"
 	"github.com/akarso/vod/internal/platform/db/testdb"
 	"github.com/akarso/vod/migrations"
 )
@@ -104,5 +107,183 @@ func TestStreamDirs_Constraints(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, ins, id, "stream-999999999", "retired"); err != nil {
 		t.Errorf("nine digits refused: %v", err)
+	}
+}
+
+type dirRow struct {
+	Dir, State string
+	Retired    bool // retired_at is set
+}
+
+func dirsOf(t *testing.T, pool *pgxpool.Pool, assetID string) []dirRow {
+	t.Helper()
+	rows, err := pool.Query(context.Background(),
+		`SELECT dir, state, retired_at IS NOT NULL FROM asset_stream_dirs WHERE asset_id = $1 ORDER BY dir`, assetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []dirRow
+	for rows.Next() {
+		var d dirRow
+		if err := rows.Scan(&d.Dir, &d.State, &d.Retired); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func sameDirs(a, b []dirRow) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestReserveStreamDir_Numbers(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	c := claim(t, js)
+	for i, want := range []string{"stream-1", "stream-2"} {
+		dir, cur, err := js.ReserveStreamDir(ctx, c.Job.ID, c.Token)
+		if err != nil || dir != want || cur != "" {
+			t.Fatalf("reserve %d = %q, %q, %v; want %s and no current", i, dir, cur, err, want)
+		}
+	}
+	if got := dirsOf(t, pool, a.ID); !sameDirs(got, []dirRow{{"stream-1", "pending", false}, {"stream-2", "pending", false}}) {
+		t.Fatalf("dirs = %+v", got)
+	}
+}
+
+// A recording packaged before PR 2 (the migration's stream/current row)
+// names its current directory, which the new version is compared with.
+func TestReserveStreamDir_NamesLegacyCurrent(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	toReady(t, js) // the bridge: Ready("") records stream/current
+	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+		t.Fatal(err)
+	}
+	c := claim(t, js)
+	dir, cur, err := js.ReserveStreamDir(ctx, c.Job.ID, c.Token)
+	if err != nil || dir != "stream-1" || cur != "stream" {
+		t.Fatalf("reserve = %q, %q, %v", dir, cur, err)
+	}
+}
+
+func TestReserveStreamDir_LostLease(t *testing.T) {
+	r, js, pool := newJobs(t)
+	a := uploaded(t, r, pool, "wesele")
+	c := claim(t, js)
+	if _, _, err := js.ReserveStreamDir(context.Background(), c.Job.ID, "00000000-0000-0000-0000-00000000dead"); !errors.Is(err, app.ErrLeaseLost) {
+		t.Fatalf("err = %v, want ErrLeaseLost", err)
+	}
+	if got := dirsOf(t, pool, a.ID); len(got) != 0 {
+		t.Fatalf("dirs = %+v", got)
+	}
+}
+
+func TestReady_FirstPackaging(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	c := claim(t, js)
+	if sup, err := js.MarkEncoded(ctx, c.Job.ID, c.Token, encodeRes); err != nil || sup {
+		t.Fatal(sup, err)
+	}
+	dir, _, err := js.ReserveStreamDir(ctx, c.Job.ID, c.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := js.Ready(ctx, c.Job.ID, c.Token, 0, dir); err != nil || res.Superseded || res.DirGone {
+		t.Fatalf("Ready = %+v, %v", res, err)
+	}
+	if got := dirsOf(t, pool, a.ID); !sameDirs(got, []dirRow{{"stream-1", "current", false}}) {
+		t.Fatalf("dirs = %+v", got)
+	}
+}
+
+func TestReady_MarksCurrentRetiresPrevious(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	toReady(t, js)
+	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+		t.Fatal(err)
+	}
+	c := claim(t, js)
+	dir, _, err := js.ReserveStreamDir(ctx, c.Job.ID, c.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := js.Ready(ctx, c.Job.ID, c.Token, 1, dir); err != nil || res.DirGone {
+		t.Fatalf("Ready = %+v, %v", res, err)
+	}
+	want := []dirRow{{"stream", "retired", true}, {"stream-1", "current", false}}
+	if got := dirsOf(t, pool, a.ID); !sameDirs(got, want) {
+		t.Fatalf("dirs = %+v, want %+v", got, want)
+	}
+}
+
+// The sweep removed a hung encoder's reservation: Ready keeps the old
+// directory current and gives the job back, so it is packaged again.
+func TestReady_DirGone(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	toReady(t, js)
+	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+		t.Fatal(err)
+	}
+	c := claim(t, js)
+	dir, _, err := js.ReserveStreamDir(ctx, c.Job.ID, c.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM asset_stream_dirs WHERE asset_id = $1 AND dir = $2`, a.ID, dir); err != nil {
+		t.Fatal(err)
+	}
+	res, err := js.Ready(ctx, c.Job.ID, c.Token, 1, dir)
+	if err != nil || !res.DirGone {
+		t.Fatalf("Ready = %+v, %v; want DirGone", res, err)
+	}
+	if got := dirsOf(t, pool, a.ID); !sameDirs(got, []dirRow{{"stream", "current", false}}) {
+		t.Fatalf("dirs = %+v", got)
+	}
+	if got := kinds(t, pool, a.ID); !equal(got, []string{"succeeded/encode", "queued/repack"}) {
+		t.Fatalf("jobs = %v, want the repack back in the queue", got)
+	}
+}
+
+// Until the encoder publishes stream-<n> (task A5), Ready without a
+// directory records stream as current, so every ready recording has one.
+func TestReady_EmptyDirRecordsLegacyStream(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	toReady(t, js)
+	if got := dirsOf(t, pool, a.ID); !sameDirs(got, []dirRow{{"stream", "current", false}}) {
+		t.Fatalf("new recording: dirs = %+v", got)
+	}
+	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+		t.Fatal(err)
+	}
+	c := claim(t, js)
+	if _, err := js.Ready(ctx, c.Job.ID, c.Token, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := dirsOf(t, pool, a.ID); !sameDirs(got, []dirRow{{"stream", "current", false}}) {
+		t.Fatalf("repack: dirs = %+v", got)
 	}
 }

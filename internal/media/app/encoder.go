@@ -36,7 +36,10 @@ type Claimed struct {
 // whose files may go.
 type ReadyResult struct {
 	Superseded bool
-	Replaced   []domain.Asset
+	// DirGone: the reserved stream directory's row is gone; nothing changed
+	// and the job is back in the queue.
+	DirGone  bool
+	Replaced []domain.Asset
 }
 
 // EncodeResult is what a finished job stores on its asset.
@@ -68,7 +71,10 @@ type JobStore interface {
 	// the title's other assets, in one transaction with AssetReady; a ready
 	// one (a repack) stays as it is. When the subtitles changed since rev
 	// was read, a repack is queued in the same transaction.
-	Ready(ctx context.Context, jobID, token string, subtitlesRev int) (ReadyResult, error)
+	Ready(ctx context.Context, jobID, token string, subtitlesRev int, dir string) (ReadyResult, error)
+	// ReserveStreamDir records the held job's next stream directory
+	// (stream-<n>) as pending and names the asset's current one ("" if none).
+	ReserveStreamDir(ctx context.Context, jobID, token string) (dir, current string, err error)
 	Fail(ctx context.Context, jobID, token, code, detail string) error
 	Cancel(ctx context.Context, jobID, token string) error
 	// Release puts the job back in the queue (planned shutdown).
@@ -437,7 +443,7 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 			log.Error("encoder.publish_stream_failed", "error", err)
 			return false, e.js.Fail(final, c.Job.ID, c.Token, domain.CodePackaging, err.Error())
 		}
-		rr, err := e.js.Ready(final, c.Job.ID, c.Token, rev)
+		rr, err := e.js.Ready(final, c.Job.ID, c.Token, rev, "") // stream-<n>: task A5
 		if err != nil {
 			return false, err
 		}

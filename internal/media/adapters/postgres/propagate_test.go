@@ -41,7 +41,7 @@ func watchedWithCopy(t *testing.T) (*postgres.Repo, *postgres.Jobs, *pgxpool.Poo
 		t.Fatal(err)
 	}
 	c := claim(t, js)
-	if _, err := js.Ready(ctx, c.Job.ID, c.Token, 1); err != nil {
+	if _, err := js.Ready(ctx, c.Job.ID, c.Token, 1, ""); err != nil {
 		t.Fatal(err)
 	}
 	b := asset(a.TitleID, "up-re", t0.Add(time.Minute))
@@ -174,7 +174,7 @@ func TestRepo_ChangeOnWatchedDuringCopyPackaging(t *testing.T) {
 	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.Ready(ctx, c.Job.ID, c.Token, n); err != nil {
+	if _, err := js.Ready(ctx, c.Job.ID, c.Token, n, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := kinds(t, pool, b.ID); !equal(got, []string{"succeeded/encode", "queued/repack"}) {

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -235,7 +236,79 @@ func (j *Jobs) MarkEncoded(ctx context.Context, jobID, token string, r app.Encod
 	return superseded, nil
 }
 
-func (j *Jobs) Ready(ctx context.Context, jobID, token string, subtitlesRev int) (app.ReadyResult, error) {
+// errDirGone: the reserved directory's row is gone (the sweep removed a
+// stale reservation); Ready rolls back and gives the job back.
+var errDirGone = errors.New("media: reserved stream directory gone")
+
+// ReserveStreamDir numbers the held job's next stream directory and records
+// it as pending, in a transaction of its own: a crash after it leaves only
+// an unused number and a pending row the sweep removes with its directory.
+func (j *Jobs) ReserveStreamDir(ctx context.Context, jobID, token string) (dir, current string, err error) {
+	id, tok, err := ids(jobID, token)
+	if err != nil {
+		return "", "", err
+	}
+	err = db.WithTx(ctx, j.pool, func(tx pgx.Tx) error {
+		q := gen.New(tx)
+		held, err := q.JobAsset(ctx, gen.JobAssetParams{ID: id, LeaseToken: tok})
+		if err != nil {
+			return err
+		}
+		if len(held) == 0 {
+			return app.ErrLeaseLost
+		}
+		asset := held[0]
+		if _, err := q.LockAsset(ctx, asset); err != nil {
+			return err
+		}
+		n, err := q.NextStreamSeq(ctx, asset)
+		if err != nil {
+			return err
+		}
+		dir = domain.StreamDirName(int(n))
+		if err := q.InsertPendingStreamDir(ctx, gen.InsertPendingStreamDirParams{AssetID: asset, Dir: dir}); err != nil {
+			return err
+		}
+		cur, err := q.CurrentStreamDir(ctx, asset)
+		if err != nil {
+			return err
+		}
+		current = ""
+		if len(cur) > 0 {
+			current = cur[0]
+		}
+		return nil
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return dir, current, nil
+}
+
+// switchStreamDir makes dir the asset's current directory and retires the
+// previous one. An empty dir (until the encoder publishes versioned
+// directories) records the legacy stream directory as current.
+func switchStreamDir(ctx context.Context, q *gen.Queries, asset uuid.UUID, dir string) error {
+	if dir == "" {
+		return q.RecordLegacyStreamDir(ctx, asset)
+	}
+	if !domain.ValidStreamDir(dir) || dir == domain.LegacyStreamDir {
+		return fmt.Errorf("media: bad stream directory %q", dir)
+	}
+	if err := q.RetireCurrentStreamDir(ctx, gen.RetireCurrentStreamDirParams{AssetID: asset, Dir: dir}); err != nil {
+		return err
+	}
+	n, err := q.PromoteStreamDir(ctx, gen.PromoteStreamDirParams{AssetID: asset, Dir: dir})
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errDirGone
+	}
+	return nil
+}
+
+func (j *Jobs) Ready(ctx context.Context, jobID, token string, subtitlesRev int, dir string) (app.ReadyResult, error) {
 	id, tok, err := ids(jobID, token)
 	if err != nil {
 		return app.ReadyResult{}, err
@@ -275,6 +348,9 @@ func (j *Jobs) Ready(ctx context.Context, jobID, token string, subtitlesRev int)
 		case domain.StateEncoded, domain.StateReady:
 		default:
 			return fmt.Errorf("asset %s is %s, want encoded or ready", a.ID, a.State)
+		}
+		if err := switchStreamDir(ctx, q, a.ID, dir); err != nil {
+			return err
 		}
 		done, err := q.FinishJob(ctx, gen.FinishJobParams{State: string(domain.JobSucceeded), ID: id, Token: tok})
 		if err != nil {
@@ -327,6 +403,12 @@ func (j *Jobs) Ready(ctx context.Context, jobID, token string, subtitlesRev int)
 		}
 		return nil
 	})
+	if errors.Is(err, errDirGone) {
+		if err := j.Release(ctx, jobID, token); err != nil {
+			return app.ReadyResult{}, err
+		}
+		return app.ReadyResult{DirGone: true}, nil
+	}
 	if err != nil {
 		return app.ReadyResult{}, err
 	}

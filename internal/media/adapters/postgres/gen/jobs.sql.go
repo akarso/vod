@@ -136,6 +136,30 @@ func (q *Queries) ClaimJob(ctx context.Context, arg ClaimJobParams) ([]EncodingJ
 	return items, nil
 }
 
+const currentStreamDir = `-- name: CurrentStreamDir :many
+SELECT dir FROM asset_stream_dirs WHERE asset_id = $1 AND state = 'current'
+`
+
+func (q *Queries) CurrentStreamDir(ctx context.Context, assetID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, currentStreamDir, assetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var dir string
+		if err := rows.Scan(&dir); err != nil {
+			return nil, err
+		}
+		items = append(items, dir)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const encoderSeen = `-- name: EncoderSeen :one
 SELECT coalesce(max(seen_at), 'epoch'::timestamptz)::timestamptz FROM encoder_instances
 `
@@ -242,6 +266,20 @@ func (q *Queries) InsertJob(ctx context.Context, arg InsertJobParams) (int64, er
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const insertPendingStreamDir = `-- name: InsertPendingStreamDir :exec
+INSERT INTO asset_stream_dirs (asset_id, dir, state, created_at) VALUES ($1, $2, 'pending', clock_timestamp())
+`
+
+type InsertPendingStreamDirParams struct {
+	AssetID uuid.UUID
+	Dir     string
+}
+
+func (q *Queries) InsertPendingStreamDir(ctx context.Context, arg InsertPendingStreamDirParams) error {
+	_, err := q.db.Exec(ctx, insertPendingStreamDir, arg.AssetID, arg.Dir)
+	return err
 }
 
 const jobAsset = `-- name: JobAsset :many
@@ -380,6 +418,44 @@ func (q *Queries) LockLatestJob(ctx context.Context, assetID uuid.UUID) ([]Encod
 		return nil, err
 	}
 	return items, nil
+}
+
+const nextStreamSeq = `-- name: NextStreamSeq :one
+UPDATE assets SET stream_seq = stream_seq + 1 WHERE id = $1 RETURNING stream_seq
+`
+
+func (q *Queries) NextStreamSeq(ctx context.Context, id uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, nextStreamSeq, id)
+	var stream_seq int32
+	err := row.Scan(&stream_seq)
+	return stream_seq, err
+}
+
+const promoteStreamDir = `-- name: PromoteStreamDir :execrows
+UPDATE asset_stream_dirs SET state = 'current' WHERE asset_id = $1 AND dir = $2 AND state = 'pending'
+`
+
+type PromoteStreamDirParams struct {
+	AssetID uuid.UUID
+	Dir     string
+}
+
+func (q *Queries) PromoteStreamDir(ctx context.Context, arg PromoteStreamDirParams) (int64, error) {
+	result, err := q.db.Exec(ctx, promoteStreamDir, arg.AssetID, arg.Dir)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const recordLegacyStreamDir = `-- name: RecordLegacyStreamDir :exec
+INSERT INTO asset_stream_dirs (asset_id, dir, state) VALUES ($1, 'stream', 'current')
+ON CONFLICT (asset_id, dir) DO UPDATE SET state = 'current', retired_at = NULL
+`
+
+func (q *Queries) RecordLegacyStreamDir(ctx context.Context, assetID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, recordLegacyStreamDir, assetID)
+	return err
 }
 
 const releaseJob = `-- name: ReleaseJob :many
@@ -526,4 +602,19 @@ func (q *Queries) RequeueExpired(ctx context.Context) ([]RequeueExpiredRow, erro
 		return nil, err
 	}
 	return items, nil
+}
+
+const retireCurrentStreamDir = `-- name: RetireCurrentStreamDir :exec
+UPDATE asset_stream_dirs SET state = 'retired', retired_at = clock_timestamp()
+WHERE asset_id = $1 AND state = 'current' AND dir <> $2
+`
+
+type RetireCurrentStreamDirParams struct {
+	AssetID uuid.UUID
+	Dir     string
+}
+
+func (q *Queries) RetireCurrentStreamDir(ctx context.Context, arg RetireCurrentStreamDirParams) error {
+	_, err := q.db.Exec(ctx, retireCurrentStreamDir, arg.AssetID, arg.Dir)
+	return err
 }

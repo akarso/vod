@@ -122,7 +122,11 @@ func (s *fakeStore) Subtitles(ctx context.Context, _, _ string) ([]domain.Subtit
 	return s.subs, s.subsRev, nil
 }
 
-func (s *fakeStore) Ready(ctx context.Context, _, _ string, rev int) (app.ReadyResult, error) {
+func (s *fakeStore) ReserveStreamDir(context.Context, string, string) (string, string, error) {
+	return "stream-1", "", nil
+}
+
+func (s *fakeStore) Ready(ctx context.Context, _, _ string, rev int, _ string) (app.ReadyResult, error) {
 	if err := ctx.Err(); err != nil {
 		return app.ReadyResult{}, err
 	}
