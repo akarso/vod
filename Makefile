@@ -13,8 +13,9 @@ stress:
 lint:
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.5.0 run
 vendor-check:
-	scripts/verify-vendor.test.sh && scripts/verify-vendor.sh && scripts/verify-vendor.sh e2e/vendor
+	scripts/verify-vendor.test.sh && scripts/verify-vendor.sh && scripts/verify-vendor.sh e2e/vendor && scripts/verify-vendor.sh themes/polonia/static/fonts
 check: vet lint test e2e build vendor-check
 	./bin/vod theme:check
+	VOD_THEME_DIR=themes/polonia ./bin/vod theme:check
 sqlc:
 	go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0 generate

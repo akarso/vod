@@ -40,7 +40,7 @@ func PreviewHandler(get func() (*Engine, error), static fs.FS, siteName string, 
 		}
 	}
 	fixture := func(page, loc string) http.HandlerFunc {
-		return serve(page, loc, func(eng *Engine) (any, error) { return eng.Fixture(page, loc) })
+		return serve(page, loc, func(eng *Engine) (any, error) { return eng.fixture(page, loc, siteName) })
 	}
 	for _, loc := range e.Locales() {
 		mux.HandleFunc("GET "+e.HomePath(loc)+"{$}", fixture("home", loc))
@@ -48,11 +48,11 @@ func PreviewHandler(get func() (*Engine, error), static fs.FS, siteName string, 
 		mux.HandleFunc("GET "+catalog+"{$}", fixture("catalog", loc))
 		for _, ft := range fixtureTitles {
 			p, _ := e.Path(loc, "title", ft.slug)
-			mux.HandleFunc("GET "+p, serve("title", loc, func(eng *Engine) (any, error) { return eng.fixtureTitle(loc, previewSite, ft) }))
+			mux.HandleFunc("GET "+p, serve("title", loc, func(eng *Engine) (any, error) { return eng.fixtureTitle(loc, siteName, ft) }))
 		}
 		for _, c := range fixtureCollections {
 			p, _ := e.Path(loc, "collection", c.slug)
-			mux.HandleFunc("GET "+p, serve("catalog", loc, func(eng *Engine) (any, error) { return eng.fixtureCollection(loc, previewSite, c.slug) }))
+			mux.HandleFunc("GET "+p, serve("catalog", loc, func(eng *Engine) (any, error) { return eng.fixtureCollection(loc, siteName, c.slug) }))
 		}
 		login, _ := e.Path(loc, "login")
 		acct, _ := e.Path(loc, "account")

@@ -1,0 +1,11 @@
+{{ define "content" }}
+<div class="wrap page">
+<div class="panel">
+<h1>{{ t "account.title" }}</h1>
+<p>{{ t "account.signed_in_as" }} <strong>{{ .Email }}</strong></p>
+<form method="post" action="{{ .LogoutURL }}">
+  <button class="button" type="submit">{{ t "account.logout" }}</button>
+</form>
+</div>
+</div>
+{{ end }}
