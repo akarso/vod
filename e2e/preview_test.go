@@ -29,9 +29,9 @@ import (
 type previewEnv struct {
 	a       app
 	browser context.Context // signed in once: the app limits sign-ins per address
-	nginx string // base URL of nginx in front of serve
-	logs  func() string
-	title string
+	nginx   string          // base URL of nginx in front of serve
+	logs    func() string
+	title   string
 }
 
 // setupPreview encodes a 30 s clip with the real encoder (ffmpeg + packager,
