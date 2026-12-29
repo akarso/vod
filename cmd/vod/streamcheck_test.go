@@ -15,6 +15,7 @@ import (
 	mediafiles "github.com/akarso/vod/internal/media/adapters/files"
 	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/doctor"
+	playbackapp "github.com/akarso/vod/internal/playback/app"
 )
 
 const (
@@ -35,7 +36,12 @@ func checkNamed(t *testing.T, cs []doctor.Check, name string) doctor.Check {
 
 func streamDirFor(t *testing.T, storage, id string, dirMode, fileMode os.FileMode) {
 	t.Helper()
-	d := filepath.Join(storage, "encoded", id, "stream")
+	streamDirAt(t, storage, id, "stream", dirMode, fileMode)
+}
+
+func streamDirAt(t *testing.T, storage, id, dir string, dirMode, fileMode os.FileMode) {
+	t.Helper()
+	d := filepath.Join(storage, "encoded", id, dir)
 	if err := os.MkdirAll(d, 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +65,7 @@ func TestStreamChecks_Nginx(t *testing.T) {
 	if err != nil || st.WriteStreamCheck() != nil {
 		t.Fatal(err)
 	}
-	none := func(context.Context) ([]string, error) { return nil, nil }
+	none := func(context.Context) ([]playbackapp.ReadyAsset, error) { return nil, nil }
 	for code, want := range map[int]string{
 		200: "",
 		403: "nginx and the app hold different stream secrets",
@@ -100,7 +106,9 @@ func TestStreamChecks_Nginx(t *testing.T) {
 func TestStreamChecks_SecretAndFiles(t *testing.T) {
 	storage := t.TempDir()
 	cfg := config.Config{StorageDir: storage, StreamTTL: 10 * time.Minute, NginxURL: "http://127.0.0.1:1"}
-	ready := func(context.Context) ([]string, error) { return []string{readyA, readyB}, nil }
+	ready := func(context.Context) ([]playbackapp.ReadyAsset, error) {
+		return []playbackapp.ReadyAsset{{ID: readyA, Dir: "stream"}, {ID: readyB, Dir: "stream"}}, nil
+	}
 	streamDirFor(t, storage, readyA, 0o750, 0o640)
 	streamDirFor(t, storage, readyB, 0o750, 0o600)
 
@@ -191,7 +199,7 @@ func TestStreamChecks_PrivateDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Config{StorageDir: storage, StreamTTL: 10 * time.Minute}
-	none := func(context.Context) ([]string, error) { return nil, nil }
+	none := func(context.Context) ([]playbackapp.ReadyAsset, error) { return nil, nil }
 	if c := checkNamed(t, streamChecks(t.Context(), cfg, none, http.DefaultClient), "storage_private"); !c.OK {
 		t.Errorf("fresh storage: %+v", c)
 	}
@@ -199,5 +207,36 @@ func TestStreamChecks_PrivateDirs(t *testing.T) {
 	c := checkNamed(t, streamChecks(t.Context(), cfg, none, http.DefaultClient), "storage_private")
 	if c.OK || !strings.Contains(c.Detail, "originals") || !strings.Contains(c.Detail, "run vod media:fix-permissions") {
 		t.Errorf("originals 0750: %+v", c)
+	}
+}
+
+func TestStreamChecks_UsesCurrentDir(t *testing.T) {
+	storage := t.TempDir()
+	cfg := config.Config{StorageDir: storage, StreamTTL: 10 * time.Minute, NginxURL: "http://127.0.0.1:1"}
+	streamDirAt(t, storage, readyA, "stream-1", 0o750, 0o640)
+	ready := func(context.Context) ([]playbackapp.ReadyAsset, error) {
+		return []playbackapp.ReadyAsset{{ID: readyA, Dir: "stream-1"}}, nil
+	}
+	if c := checkNamed(t, streamChecks(t.Context(), cfg, ready, http.DefaultClient), "stream_files"); !c.OK {
+		t.Fatalf("readable stream-1, no stream: %+v", c)
+	}
+	_ = os.Chmod(filepath.Join(storage, "encoded", readyA, "stream-1", "master.m3u8"), 0o600)
+	if c := checkNamed(t, streamChecks(t.Context(), cfg, ready, http.DefaultClient), "stream_files"); c.OK {
+		t.Fatalf("0600 in stream-1: %+v", c)
+	}
+}
+
+func TestStreamChecks_ReadyWithoutCurrentRow(t *testing.T) {
+	storage := t.TempDir()
+	cfg := config.Config{StorageDir: storage, StreamTTL: 10 * time.Minute, NginxURL: "http://127.0.0.1:1"}
+	streamDirFor(t, storage, readyA, 0o750, 0o640)
+	ready := func(context.Context) ([]playbackapp.ReadyAsset, error) {
+		return []playbackapp.ReadyAsset{{ID: readyA}}, nil
+	}
+	c := checkNamed(t, streamChecks(t.Context(), cfg, ready, http.DefaultClient), "stream_files")
+	want := "recording " + readyA + " has no current stream directory; if encoded/" + readyA +
+		"/stream is complete: INSERT INTO asset_stream_dirs (asset_id, dir, state) VALUES ('" + readyA + "', 'stream', 'current')"
+	if c.OK || !strings.Contains(c.Detail, want) {
+		t.Fatalf("no current row: %+v", c)
 	}
 }
