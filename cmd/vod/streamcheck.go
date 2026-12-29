@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -64,6 +65,10 @@ func filesCheck(ctx context.Context, storage string, ready func(context.Context)
 		if a.Dir == "" {
 			problems = append(problems, fmt.Sprintf("recording %[1]s has no current stream directory; if encoded/%[1]s/stream is complete: "+
 				"INSERT INTO asset_stream_dirs (asset_id, dir, state) VALUES ('%[1]s', 'stream', 'current')", a.ID))
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(storage, "encoded", a.ID, a.Dir)); errors.Is(err, fs.ErrNotExist) {
+			problems = append(problems, fmt.Sprintf("recording %s: current stream directory encoded/%s/%s is missing", a.ID, a.ID, a.Dir))
 			continue
 		}
 		if !pathReadable(storage, a.ID, a.Dir, "master.m3u8") || !treeReadable(filepath.Join(storage, "encoded", a.ID, a.Dir)) {

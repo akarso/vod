@@ -240,3 +240,19 @@ func TestStreamChecks_ReadyWithoutCurrentRow(t *testing.T) {
 		t.Fatalf("no current row: %+v", c)
 	}
 }
+
+// A current directory gone from disk (a restore that skipped it) is
+// reported as missing, not as a permissions problem.
+func TestStreamChecks_CurrentDirMissing(t *testing.T) {
+	storage := t.TempDir()
+	cfg := config.Config{StorageDir: storage, StreamTTL: 10 * time.Minute, NginxURL: "http://127.0.0.1:1"}
+	streamDirFor(t, storage, readyA, 0o750, 0o640)
+	ready := func(context.Context) ([]playbackapp.ReadyAsset, error) {
+		return []playbackapp.ReadyAsset{{ID: readyA, Dir: "stream-2"}}, nil
+	}
+	c := checkNamed(t, streamChecks(t.Context(), cfg, ready, http.DefaultClient), "stream_files")
+	if c.OK || !strings.Contains(c.Detail, "recording "+readyA+": current stream directory encoded/"+readyA+"/stream-2 is missing") ||
+		strings.Contains(c.Detail, "fix-permissions") {
+		t.Fatalf("missing current dir: %+v", c)
+	}
+}
