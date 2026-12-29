@@ -285,13 +285,9 @@ func (j *Jobs) ReserveStreamDir(ctx context.Context, jobID, token string) (dir, 
 	return dir, current, nil
 }
 
-// switchStreamDir makes dir the asset's current directory and retires the
-// previous one. An empty dir (until the encoder publishes versioned
-// directories) records the legacy stream directory as current.
+// switchStreamDir makes dir, a reserved stream-<n>, the asset's current
+// directory and retires the previous one.
 func switchStreamDir(ctx context.Context, q *gen.Queries, asset uuid.UUID, dir string) error {
-	if dir == "" {
-		return q.RecordLegacyStreamDir(ctx, asset)
-	}
 	if !domain.ValidStreamDir(dir) || dir == domain.LegacyStreamDir {
 		return fmt.Errorf("media: bad stream directory %q", dir)
 	}

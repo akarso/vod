@@ -118,9 +118,16 @@ type WorkFiles interface {
 	Publish(workDir, assetID string) error
 	// EncodedPath is the directory encoded/<assetID>.
 	EncodedPath(assetID string) (string, error)
-	// PublishStream moves streamDir (inside work/) to
-	// encoded/<assetID>/stream, replacing an earlier stream.
+	// PublishStream moves streamDir, work/<attempt>/stream-<n>, to
+	// encoded/<assetID>/stream-<n>; it never replaces a published one.
 	PublishStream(streamDir, assetID string) error
+	// LinkUnchanged hard-links each file of streamDir that is the same as
+	// in encoded/<assetID>/<current> to it and returns the bytes saved.
+	// progress is called as the comparison goes on.
+	LinkUnchanged(ctx context.Context, streamDir, assetID, current string, progress func()) (int64, error)
+	// DeleteStreamDir removes encoded/<assetID>/<dir>; a missing one is
+	// not an error.
+	DeleteStreamDir(assetID, dir string) error
 	// RemoveWork deletes the attempt's directory; a missing one is not an error.
 	RemoveWork(jobID, token string) error
 	// WorkTokens are the lease tokens of the directories in work/.
@@ -435,7 +442,9 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 		c.Asset.DurationMS, c.Asset.Width, c.Asset.Height, c.Asset.HasAudio = p.DurationMS, p.Width, p.Height, p.HasAudio
 	}
 
-	streamDir, rev, err := e.pack(jobCtx, c, prog)
+	// A repack of a ready recording: viewers watch its current directory.
+	wasReady := c.Asset.State == domain.StateReady
+	streamDir, dir, rev, err := e.pack(jobCtx, c, prog, log)
 	cause := context.Cause(jobCtx)
 	stopRenew()
 	e.conclude(ctx, c, prog, cause, err, domain.CodePackaging, log, func(final context.Context) (bool, error) {
@@ -443,11 +452,26 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 			log.Error("encoder.publish_stream_failed", "error", err)
 			return false, e.js.Fail(final, c.Job.ID, c.Token, domain.CodePackaging, err.Error())
 		}
-		rr, err := e.js.Ready(final, c.Job.ID, c.Token, rev, "") // stream-<n>: task A5
-		if err != nil {
-			return false, err
-		}
-		if rr.Superseded {
+		log = log.With("stream_dir", dir)
+		rr, err := e.js.Ready(final, c.Job.ID, c.Token, rev, dir)
+		switch {
+		case errors.Is(err, ErrLeaseLost):
+			log.Warn("encoder.lease_lost")
+			e.deleteStreamDir(c, dir, log)
+			return false, nil
+		case err != nil:
+			// Ready may have committed: the directory may be the current one.
+			// A reservation that stays pending is the sweep's.
+			log.Error("encoder.ready_unconfirmed", "error", err)
+			return false, nil
+		case rr.DirGone:
+			log.Warn("encoder.stream_dir_gone") // Ready gave the job back
+			e.deleteStreamDir(c, dir, log)
+			return false, nil
+		case rr.Superseded && wasReady:
+			e.deleteStreamDir(c, dir, log)
+			return false, nil
+		case rr.Superseded:
 			e.discard(c, log)
 			return false, nil
 		}
@@ -462,6 +486,15 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 		}
 		return false, nil
 	})
+}
+
+// deleteStreamDir removes a published stream directory that Ready did not
+// make current.
+func (e *Encoder) deleteStreamDir(c *Claimed, dir string, log *slog.Logger) {
+	log.Info("encoder.stream_dir_deleted")
+	if err := e.f.DeleteStreamDir(c.Asset.ID, dir); err != nil {
+		log.Error("encoder.delete_stream_dir_failed", "error", err)
+	}
 }
 
 // discard deletes the output of an asset a newer upload superseded.
@@ -560,26 +593,23 @@ func (e *Encoder) haveEncoding(c *Claimed, log *slog.Logger) bool {
 	return true
 }
 
-// pack packages the encoding with the asset's subtitles into a stream in
-// the work directory, checks it, and returns it with the subtitles'
-// revision it holds.
-func (e *Encoder) pack(ctx context.Context, c *Claimed, prog *progress) (string, int, error) {
+// pack packages the encoding with the asset's subtitles into a new stream
+// version, work/<attempt>/stream-<n>, and checks it. Files unchanged since
+// the current version become hard links to it. It returns the stream, its
+// directory name and the subtitles' revision it holds.
+func (e *Encoder) pack(ctx context.Context, c *Claimed, prog *progress, log *slog.Logger) (string, string, int, error) {
 	prog.packaging()
 	subs, rev, err := e.js.Subtitles(ctx, c.Job.ID, c.Token)
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	in, err := e.f.EncodedPath(c.Asset.ID)
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	dir, err := e.f.NewWork(c.Job.ID, c.Token)
 	if err != nil {
-		return "", 0, err
-	}
-	out := filepath.Join(dir, domain.LegacyStreamDir)
-	if err := os.Mkdir(out, 0o750); err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	rends := c.Renditions
 	top := rends[0]
@@ -592,31 +622,40 @@ func (e *Encoder) pack(ctx context.Context, c *Claimed, prog *progress) (string,
 	info, err := e.t.Output(ctx, filepath.Join(in, "v"+top.Name+".mp4"))
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", 0, ctx.Err()
+			return "", "", 0, ctx.Err()
 		}
-		return "", 0, bad(domain.CodePackaging, "v"+top.Name+".mp4: "+err.Error())
+		return "", "", 0, bad(domain.CodePackaging, "v"+top.Name+".mp4: "+err.Error())
 	}
 	want := domain.StreamWant{Renditions: rends, HasAudio: c.Asset.HasAudio, VideoMS: info.DurationMS}
 	if want.HasAudio {
 		if want.AudioMS, err = e.t.Duration(ctx, filepath.Join(in, domain.AudioFile)); err != nil {
 			if ctx.Err() != nil {
-				return "", 0, ctx.Err()
+				return "", "", 0, ctx.Err()
 			}
-			return "", 0, bad(domain.CodePackaging, domain.AudioFile+": "+err.Error())
+			return "", "", 0, bad(domain.CodePackaging, domain.AudioFile+": "+err.Error())
 		}
 	}
 	if err := e.spaceForStream(in, rends, want.HasAudio); err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
-	// next to stream/, so the source files are not published with it
+	// next to the stream, so the source files are not published with it
 	var tracks []domain.TextTrack
 	for _, sub := range subs {
 		f := filepath.Join(dir, "sub-"+sub.Lang+".vtt")
 		if err := os.WriteFile(f, []byte(sub.Body), 0o600); err != nil {
-			return "", 0, err
+			return "", "", 0, err
 		}
 		tracks = append(tracks, domain.TextTrack{Lang: sub.Lang, File: f})
 		want.Subtitles = append(want.Subtitles, domain.TextWant{Lang: sub.Lang, LastEndMS: sub.LastEndMS})
+	}
+	// reserved once the cheap checks pass: a reservation left pending is the sweep's
+	name, current, err := e.js.ReserveStreamDir(ctx, c.Job.ID, c.Token)
+	if err != nil {
+		return "", "", 0, err
+	}
+	out := filepath.Join(dir, name)
+	if err := os.Mkdir(out, 0o750); err != nil {
+		return "", "", 0, err
 	}
 	args := domain.PackageArgs(domain.PackageInput{InDir: in, OutDir: out, Lang: e.c.AudioLang, Rungs: rends, HasAudio: want.HasAudio, Subtitles: tracks})
 	stopWatch := e.watchGrowth(out, prog)
@@ -624,23 +663,34 @@ func (e *Encoder) pack(ctx context.Context, c *Claimed, prog *progress) (string,
 	stopWatch()
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", 0, ctx.Err()
+			return "", "", 0, ctx.Err()
 		}
-		return "", 0, bad(domain.CodePackaging, tail)
+		return "", "", 0, bad(domain.CodePackaging, tail)
 	}
 	prog.touch()
 	streams, err := domain.CheckStream(os.DirFS(out), want)
 	var rej *domain.Rejection
 	if errors.As(err, &rej) {
-		return "", 0, bad(rej.Code, rej.Detail)
+		return "", "", 0, bad(rej.Code, rej.Detail)
 	}
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	if err := e.probeSegments(ctx, dir, out, streams, rends); err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
-	return out, rev, nil
+	if current != "" {
+		saved, err := e.f.LinkUnchanged(ctx, out, c.Asset.ID, current, prog.touch)
+		switch {
+		case ctx.Err() != nil:
+			return "", "", 0, ctx.Err()
+		case err != nil: // the stream stays a full copy
+			log.Warn("encoder.stream_link_failed", "current", current, "error", err)
+		default:
+			log.Info("encoder.stream_linked", "stream_dir", name, "current", current, "saved_bytes", saved)
+		}
+	}
+	return out, name, rev, nil
 }
 
 // watchGrowth marks progress while the packager writes into dir: a long

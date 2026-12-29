@@ -448,16 +448,6 @@ func (q *Queries) PromoteStreamDir(ctx context.Context, arg PromoteStreamDirPara
 	return result.RowsAffected(), nil
 }
 
-const recordLegacyStreamDir = `-- name: RecordLegacyStreamDir :exec
-INSERT INTO asset_stream_dirs (asset_id, dir, state) VALUES ($1, 'stream', 'current')
-ON CONFLICT (asset_id, dir) DO UPDATE SET state = 'current', retired_at = NULL
-`
-
-func (q *Queries) RecordLegacyStreamDir(ctx context.Context, assetID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, recordLegacyStreamDir, assetID)
-	return err
-}
-
 const releaseJob = `-- name: ReleaseJob :many
 UPDATE encoding_jobs SET
     state = CASE WHEN cancel_requested THEN 'cancelled' ELSE 'queued' END,

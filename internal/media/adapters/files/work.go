@@ -110,17 +110,17 @@ func (s *Storage) workStream(streamDir string) (string, error) {
 		return "", fmt.Errorf("storage: %w", err)
 	}
 	rel = filepath.ToSlash(rel)
-	if !fs.ValidPath(rel) || !domain.ValidStreamDir(path.Base(rel)) || path.Dir(path.Dir(rel)) != WorkDir {
+	base := path.Base(rel)
+	if !fs.ValidPath(rel) || !domain.ValidStreamDir(base) || base == domain.LegacyStreamDir || path.Dir(path.Dir(rel)) != WorkDir {
 		return "", fmt.Errorf("storage: refused stream dir %q", streamDir)
 	}
 	return rel, nil
 }
 
-// PublishStream moves a packaged stream, work/<attempt>/<dir>, to
-// encoded/<assetID>/<dir>, with directories 0750 and files 0640. A
-// version (stream-<n>) is never published over an existing one. The
-// legacy name (until the encoder publishes versions) replaces the earlier
-// stream in place: moved aside, then removed.
+// PublishStream moves a packaged stream version, work/<attempt>/stream-<n>,
+// to encoded/<assetID>/stream-<n>, with directories 0750 and files 0640.
+// A version is never published over an existing one, and the legacy
+// stream directory is never published: viewers may be watching it.
 func (s *Storage) PublishStream(streamDir, assetID string) error {
 	rel, err := s.workStream(streamDir)
 	if err != nil {
@@ -139,34 +139,11 @@ func (s *Storage) PublishStream(streamDir, assetID string) error {
 		return err
 	}
 	dst := path.Join(enc, dir)
-	if dir != domain.LegacyStreamDir {
-		if _, err := s.root.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("storage: %s already published", dst)
-		}
-		if err := s.root.Rename(rel, dst); err != nil {
-			return fmt.Errorf("storage: %w", err)
-		}
-		return nil
-	}
-	var aside string
-	if _, err := s.root.Stat(dst); err == nil {
-		for n := 1; ; n++ {
-			aside = fmt.Sprintf("%s.old-%d", dst, n)
-			if _, err := s.root.Stat(aside); errors.Is(err, fs.ErrNotExist) {
-				break
-			}
-		}
-		if err := s.root.Rename(dst, aside); err != nil {
-			return fmt.Errorf("storage: %w", err)
-		}
+	if _, err := s.root.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("storage: %s already published", dst)
 	}
 	if err := s.root.Rename(rel, dst); err != nil {
 		return fmt.Errorf("storage: %w", err)
-	}
-	if aside != "" {
-		if err := s.root.RemoveAll(aside); err != nil {
-			return fmt.Errorf("storage: %w", err)
-		}
 	}
 	return nil
 }

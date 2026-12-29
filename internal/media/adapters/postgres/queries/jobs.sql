@@ -102,6 +102,3 @@ WHERE asset_id = $1 AND state = 'current' AND dir <> $2;
 -- name: PromoteStreamDir :execrows
 UPDATE asset_stream_dirs SET state = 'current' WHERE asset_id = $1 AND dir = $2 AND state = 'pending';
 
--- name: RecordLegacyStreamDir :exec
-INSERT INTO asset_stream_dirs (asset_id, dir, state) VALUES ($1, 'stream', 'current')
-ON CONFLICT (asset_id, dir) DO UPDATE SET state = 'current', retired_at = NULL;

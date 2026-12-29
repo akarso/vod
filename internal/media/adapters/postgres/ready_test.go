@@ -62,6 +62,24 @@ func readyEvents(t *testing.T, pool *pgxpool.Pool) []map[string]any {
 }
 
 // toReady claims the oldest queued job and takes it to ready.
+// readyIn reserves the job's stream directory and marks it ready there.
+func readyIn(ctx context.Context, js *postgres.Jobs, jobID, token string, rev int) (app.ReadyResult, error) {
+	dir, _, err := js.ReserveStreamDir(ctx, jobID, token)
+	if err != nil {
+		return app.ReadyResult{}, err
+	}
+	return js.Ready(ctx, jobID, token, rev, dir)
+}
+
+func reserve(t *testing.T, js *postgres.Jobs, c *app.Claimed) string {
+	t.Helper()
+	dir, _, err := js.ReserveStreamDir(context.Background(), c.Job.ID, c.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func toReady(t *testing.T, js *postgres.Jobs) *app.Claimed {
 	t.Helper()
 	ctx := context.Background()
@@ -69,7 +87,7 @@ func toReady(t *testing.T, js *postgres.Jobs) *app.Claimed {
 	if sup, err := js.MarkEncoded(ctx, c.Job.ID, c.Token, encodeRes); err != nil || sup {
 		t.Fatalf("MarkEncoded = %v, %v", sup, err)
 	}
-	if res, err := js.Ready(ctx, c.Job.ID, c.Token, 0, ""); err != nil || res.Superseded {
+	if res, err := readyIn(ctx, js, c.Job.ID, c.Token, 0); err != nil || res.Superseded {
 		t.Fatalf("Ready = %+v, %v", res, err)
 	}
 	return c
@@ -144,7 +162,7 @@ func TestJobs_ReadyMarksReadyAndEmits(t *testing.T) {
 	if _, err := js.MarkEncoded(ctx, c.Job.ID, c.Token, encodeRes); err != nil {
 		t.Fatal(err)
 	}
-	res, err := js.Ready(ctx, c.Job.ID, c.Token, 0, "")
+	res, err := readyIn(ctx, js, c.Job.ID, c.Token, 0)
 	if err != nil || res.Superseded || len(res.Replaced) != 0 {
 		t.Fatalf("Ready = %+v, %v", res, err)
 	}
@@ -178,7 +196,7 @@ func TestJobs_ReadyAfterLossReturnsLeaseLost(t *testing.T) {
 	if _, _, err := js.RequeueExpired(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.Ready(ctx, c.Job.ID, c.Token, 0, ""); !errors.Is(err, app.ErrLeaseLost) {
+	if _, err := js.Ready(ctx, c.Job.ID, c.Token, 0, "stream-1"); !errors.Is(err, app.ErrLeaseLost) {
 		t.Fatalf("Ready after the lease expired = %v", err)
 	}
 }
@@ -206,7 +224,7 @@ func TestJobs_ReadyReplacesPreviousReady(t *testing.T) {
 	if st := stateOf(t, pool, first.ID); st != domain.StateReady {
 		t.Fatalf("old asset while the new one packages = %s, want ready", st)
 	}
-	res, err := js.Ready(ctx, c.Job.ID, c.Token, 0, "")
+	res, err := readyIn(ctx, js, c.Job.ID, c.Token, 0)
 	if err != nil || res.Superseded {
 		t.Fatalf("Ready = %+v, %v", res, err)
 	}
@@ -241,7 +259,7 @@ func TestJobs_ReadyOnSupersededCancels(t *testing.T) {
 	if _, _, err := r.Insert(ctx, asset(title, "up2", t0.Add(time.Minute))); err != nil {
 		t.Fatal(err)
 	}
-	res, err := js.Ready(ctx, c.Job.ID, c.Token, 0, "")
+	res, err := readyIn(ctx, js, c.Job.ID, c.Token, 0)
 	if err != nil || !res.Superseded {
 		t.Fatalf("Ready = %+v, %v; want superseded", res, err)
 	}
@@ -311,7 +329,8 @@ func TestJobs_ReadyRacesInsert(t *testing.T) {
 		var wg sync.WaitGroup
 		var readyErr, insErr error
 		wg.Add(2)
-		go func() { defer wg.Done(); _, readyErr = js.Ready(ctx, c.Job.ID, c.Token, 0, "") }()
+		dir := reserve(t, js, c)
+		go func() { defer wg.Done(); _, readyErr = js.Ready(ctx, c.Job.ID, c.Token, 0, dir) }()
 		go func() { defer wg.Done(); _, _, insErr = r.Insert(ctx, second) }()
 		wg.Wait()
 		if readyErr != nil || insErr != nil {
@@ -576,7 +595,8 @@ func TestJobs_ReadyRacesInsertOverOldReady(t *testing.T) {
 		var wg sync.WaitGroup
 		var res app.ReadyResult
 		var readyErr, insErr error
-		ready := func() { defer wg.Done(); res, readyErr = js.Ready(ctx, c.Job.ID, c.Token, 0, "") }
+		dir := reserve(t, js, c)
+		ready := func() { defer wg.Done(); res, readyErr = js.Ready(ctx, c.Job.ID, c.Token, 0, dir) }
 		insert := func() { defer wg.Done(); _, _, insErr = r.Insert(ctx, newest) }
 		first, second := ready, insert
 		if i%2 == 1 {

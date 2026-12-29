@@ -99,7 +99,11 @@ func setupPreview(t *testing.T) previewEnv {
 	}
 
 	files := map[string][]byte{}
-	streamDir := filepath.Join(storage, "encoded", asset, "stream")
+	var dir string
+	if err := a.db.QueryRow(ctx, `SELECT dir FROM asset_stream_dirs WHERE asset_id = $1 AND state = 'current'`, asset).Scan(&dir); err != nil {
+		t.Fatal(err)
+	}
+	streamDir := filepath.Join(storage, "encoded", asset, dir)
 	if err := filepath.WalkDir(streamDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err

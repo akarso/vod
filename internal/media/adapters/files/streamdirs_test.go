@@ -63,6 +63,32 @@ func TestPublishStream_Versioned(t *testing.T) {
 	}
 }
 
+// Every packaging publishes a reserved stream-<n>: the legacy name, which
+// would replace the stream viewers watch, is refused and nothing moves.
+func TestPublishStream_RefusesLegacySource(t *testing.T) {
+	dir := t.TempDir()
+	st, err := files.NewStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := st.EncodedPath(asset)
+	if err != nil || enc != filepath.Join(dir, "encoded", asset) {
+		t.Fatalf("EncodedPath = %q, %v", enc, err)
+	}
+	write(t, filepath.Join(enc, "v360.mp4"), "rung")
+	write(t, filepath.Join(enc, "stream", "master.m3u8"), "watched")
+	src := newVersion(t, st, tok, "stream", map[string]string{"master.m3u8": "new"})
+	if err := st.PublishStream(src, asset); err == nil {
+		t.Fatal("PublishStream(stream) = nil")
+	}
+	if b, _ := os.ReadFile(filepath.Join(enc, "stream", "master.m3u8")); string(b) != "watched" {
+		t.Fatalf("watched stream = %q", b)
+	}
+	if !exists(filepath.Join(src, "master.m3u8")) {
+		t.Fatal("source moved")
+	}
+}
+
 // layout: encoded/<asset>/stream (current) and work/<job>-<tok>/stream-1 (new)
 func linkSetup(t *testing.T, cur, next map[string]string) (dir string, st *files.Storage, src string) {
 	t.Helper()

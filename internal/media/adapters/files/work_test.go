@@ -1,7 +1,6 @@
 package files_test
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -134,50 +133,6 @@ func TestStorage_ThumbPath(t *testing.T) {
 	}
 }
 
-func TestStorage_PublishStreamReplaces(t *testing.T) {
-	dir := t.TempDir()
-	st, err := files.NewStorage(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	enc, err := st.EncodedPath(asset)
-	if err != nil || enc != filepath.Join(dir, "encoded", asset) {
-		t.Fatalf("EncodedPath = %q, %v", enc, err)
-	}
-	write(t, filepath.Join(enc, "v360.mp4"), "rung")
-	for i, body := range []string{"first", "second"} {
-		w, err := st.NewWork(job, []string{tok, tok2}[i])
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(t, filepath.Join(w, "stream", "master.m3u8"), body)
-		if body == "first" {
-			write(t, filepath.Join(w, "stream", "v360", "1.m4s"), "old segment")
-		}
-		if err := st.PublishStream(filepath.Join(w, "stream"), asset); err != nil {
-			t.Fatal(err)
-		}
-		if exists(filepath.Join(w, "stream")) {
-			t.Fatal("stream left in work/")
-		}
-	}
-	b, err := os.ReadFile(filepath.Join(enc, "stream", "master.m3u8"))
-	if err != nil || string(b) != "second" {
-		t.Fatalf("master = %q, %v", b, err)
-	}
-	if exists(filepath.Join(enc, "stream", "v360", "1.m4s")) {
-		t.Fatal("the earlier stream's files kept")
-	}
-	entries, _ := os.ReadDir(enc)
-	var names []string
-	for _, e := range entries {
-		names = append(names, e.Name())
-	}
-	if !slices.Equal(names, []string{"stream", "v360.mp4"}) {
-		t.Fatalf("encoded/<id> = %v, want the rung and one stream", names)
-	}
-}
-
 func TestStorage_PublishStreamRefusesOutsideWork(t *testing.T) {
 	dir := t.TempDir()
 	st, err := files.NewStorage(dir)
@@ -188,19 +143,19 @@ func TestStorage_PublishStreamRefusesOutsideWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(w, "stream", "master.m3u8"), "x")
+	write(t, filepath.Join(w, "stream-1", "master.m3u8"), "x")
 	for name, src := range map[string]string{
 		"not stream":    w,
-		"outside":       filepath.Join(t.TempDir(), "stream"),
-		"encoded":       filepath.Join(dir, "encoded", asset, "stream"),
-		"work/ itself":  filepath.Join(dir, "work", "stream"),
-		"dotdot escape": filepath.Join(w, "..", "..", "stream"),
+		"outside":       filepath.Join(t.TempDir(), "stream-1"),
+		"encoded":       filepath.Join(dir, "encoded", asset, "stream-1"),
+		"work/ itself":  filepath.Join(dir, "work", "stream-1"),
+		"dotdot escape": filepath.Join(w, "..", "..", "stream-1"),
 	} {
 		if err := st.PublishStream(src, asset); err == nil {
 			t.Errorf("%s: PublishStream(%s) = nil", name, src)
 		}
 	}
-	if err := st.PublishStream(filepath.Join(w, "stream"), "../x"); err == nil {
+	if err := st.PublishStream(filepath.Join(w, "stream-1"), "../x"); err == nil {
 		t.Error("PublishStream to a bad asset id = nil")
 	}
 }

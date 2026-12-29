@@ -10,6 +10,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/akarso/vod/internal/media/app"
+	"github.com/akarso/vod/internal/media/domain"
 	"github.com/akarso/vod/internal/platform/db/testdb"
 	"github.com/akarso/vod/migrations"
 )
@@ -171,13 +172,17 @@ func TestReserveStreamDir_NamesLegacyCurrent(t *testing.T) {
 	r, js, pool := newJobs(t)
 	ctx := context.Background()
 	a := uploaded(t, r, pool, "wesele")
-	toReady(t, js) // the bridge: Ready("") records stream/current
+	toReady(t, js)
+	// as the migration recorded a recording packaged before PR 2
+	if _, err := pool.Exec(ctx, `UPDATE asset_stream_dirs SET dir = 'stream' WHERE asset_id = $1`, a.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	c := claim(t, js)
 	dir, cur, err := js.ReserveStreamDir(ctx, c.Job.ID, c.Token)
-	if err != nil || dir != "stream-1" || cur != "stream" {
+	if err != nil || dir != "stream-2" || cur != "stream" {
 		t.Fatalf("reserve = %q, %q, %v", dir, cur, err)
 	}
 }
@@ -230,7 +235,7 @@ func TestReady_MarksCurrentRetiresPrevious(t *testing.T) {
 	if res, err := js.Ready(ctx, c.Job.ID, c.Token, 1, dir); err != nil || res.DirGone {
 		t.Fatalf("Ready = %+v, %v", res, err)
 	}
-	want := []dirRow{{"stream", "retired", true}, {"stream-1", "current", false}}
+	want := []dirRow{{"stream-1", "retired", true}, {"stream-2", "current", false}}
 	if got := dirsOf(t, pool, a.ID); !sameDirs(got, want) {
 		t.Fatalf("dirs = %+v, want %+v", got, want)
 	}
@@ -258,7 +263,7 @@ func TestReady_DirGone(t *testing.T) {
 	if err != nil || !res.DirGone {
 		t.Fatalf("Ready = %+v, %v; want DirGone", res, err)
 	}
-	if got := dirsOf(t, pool, a.ID); !sameDirs(got, []dirRow{{"stream", "current", false}}) {
+	if got := dirsOf(t, pool, a.ID); !sameDirs(got, []dirRow{{"stream-1", "current", false}}) {
 		t.Fatalf("dirs = %+v", got)
 	}
 	if got := kinds(t, pool, a.ID); !equal(got, []string{"succeeded/encode", "queued/repack"}) {
@@ -266,24 +271,23 @@ func TestReady_DirGone(t *testing.T) {
 	}
 }
 
-// Until the encoder publishes stream-<n> (task A5), Ready without a
-// directory records stream as current, so every ready recording has one.
-func TestReady_EmptyDirRecordsLegacyStream(t *testing.T) {
+// Every packaging reserves its directory: Ready without one is refused
+// and changes nothing.
+func TestReady_EmptyDirRefused(t *testing.T) {
 	r, js, pool := newJobs(t)
 	ctx := context.Background()
 	a := uploaded(t, r, pool, "wesele")
-	toReady(t, js)
-	if got := dirsOf(t, pool, a.ID); !sameDirs(got, []dirRow{{"stream", "current", false}}) {
-		t.Fatalf("new recording: dirs = %+v", got)
-	}
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
-		t.Fatal(err)
-	}
 	c := claim(t, js)
-	if _, err := js.Ready(ctx, c.Job.ID, c.Token, 1, ""); err != nil {
+	if _, err := js.MarkEncoded(ctx, c.Job.ID, c.Token, encodeRes); err != nil {
 		t.Fatal(err)
 	}
-	if got := dirsOf(t, pool, a.ID); !sameDirs(got, []dirRow{{"stream", "current", false}}) {
-		t.Fatalf("repack: dirs = %+v", got)
+	if _, err := js.Ready(ctx, c.Job.ID, c.Token, 0, ""); err == nil {
+		t.Fatal("Ready without a directory accepted")
+	}
+	if st := stateOf(t, pool, a.ID); st != domain.StateEncoded {
+		t.Fatalf("asset %s, want encoded", st)
+	}
+	if got := dirsOf(t, pool, a.ID); len(got) != 0 {
+		t.Fatalf("dirs = %+v", got)
 	}
 }

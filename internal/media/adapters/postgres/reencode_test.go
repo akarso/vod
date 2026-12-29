@@ -18,7 +18,7 @@ func TestRepo_InsertCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := claim(t, js) // the repack: done, so the next job is the new asset's
-	if _, err := js.Ready(ctx, c.Job.ID, c.Token, 1, ""); err != nil {
+	if _, err := readyIn(ctx, js, c.Job.ID, c.Token, 1); err != nil {
 		t.Fatal(err)
 	}
 	b := asset(a.TitleID, "up-re", t0.Add(time.Minute))

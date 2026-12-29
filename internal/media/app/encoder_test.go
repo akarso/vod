@@ -40,7 +40,11 @@ type fakeStore struct {
 	ready    app.ReadyResult      // what Ready returns
 	subs     []domain.Subtitle    // what Subtitles returns
 	subsRev  int
-	readyRev int // the revision Ready got
+	readyRev int    // the revision Ready got
+	readyDir string // the directory Ready got
+	readyErr error  // what Ready returns after recording the call
+	reserve  string // ReserveStreamDir's directory; "": stream-1
+	current  string // ReserveStreamDir's current directory
 	calls    []call
 	progress []prog // what each Renew stored
 	result   *app.EncodeResult
@@ -122,18 +126,27 @@ func (s *fakeStore) Subtitles(ctx context.Context, _, _ string) ([]domain.Subtit
 	return s.subs, s.subsRev, nil
 }
 
-func (s *fakeStore) ReserveStreamDir(context.Context, string, string) (string, string, error) {
-	return "stream-1", "", nil
+func (s *fakeStore) ReserveStreamDir(ctx context.Context, _, _ string) (string, string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+	if s.reserve == "" {
+		return "stream-1", s.current, nil
+	}
+	return s.reserve, s.current, nil
 }
 
-func (s *fakeStore) Ready(ctx context.Context, _, _ string, rev int, _ string) (app.ReadyResult, error) {
+func (s *fakeStore) Ready(ctx context.Context, _, _ string, rev int, dir string) (app.ReadyResult, error) {
 	if err := ctx.Err(); err != nil {
 		return app.ReadyResult{}, err
 	}
 	s.mu.Lock()
-	s.readyRev = rev
+	s.readyRev, s.readyDir = rev, dir
 	s.mu.Unlock()
 	s.add(call{Op: "ready"})
+	if s.readyErr != nil {
+		return app.ReadyResult{}, s.readyErr
+	}
 	return s.ready, nil
 }
 
@@ -307,6 +320,42 @@ type rig struct {
 	tools *fakeTools
 	dir   string
 	st    *files.Storage
+	files *spyFiles
+}
+
+// spyFiles is the real storage, recording the deletions and links the
+// encoder asks for; link, when set, replaces LinkUnchanged.
+type spyFiles struct {
+	*files.Storage
+	mu    sync.Mutex
+	calls []string
+	link  func(ctx context.Context, streamDir, assetID, current string, progress func()) (int64, error)
+}
+
+func (f *spyFiles) add(c string) { f.mu.Lock(); f.calls = append(f.calls, c); f.mu.Unlock() }
+
+func (f *spyFiles) ops() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+func (f *spyFiles) LinkUnchanged(ctx context.Context, streamDir, assetID, current string, progress func()) (int64, error) {
+	f.add("link:" + current)
+	if f.link != nil {
+		return f.link(ctx, streamDir, assetID, current, progress)
+	}
+	return f.Storage.LinkUnchanged(ctx, streamDir, assetID, current, progress)
+}
+
+func (f *spyFiles) DeleteStreamDir(assetID, dir string) error {
+	f.add("delete_dir:" + dir)
+	return f.Storage.DeleteStreamDir(assetID, dir)
+}
+
+func (f *spyFiles) DeleteEncoded(assetID string) error {
+	f.add("delete_encoded:" + assetID)
+	return f.Storage.DeleteEncoded(assetID)
 }
 
 func newRig(t *testing.T, p domain.Probe, opts ...func(*app.EncoderConfig)) *rig {
@@ -329,8 +378,9 @@ func newRig(t *testing.T, p domain.Probe, opts ...func(*app.EncoderConfig)) *rig
 	for _, o := range opts {
 		o(&cfg)
 	}
-	enc := app.NewEncoder(store, tools, st, cfg, nil)
-	return &rig{enc: enc, store: store, tools: tools, dir: dir, st: st}
+	spy := &spyFiles{Storage: st}
+	enc := app.NewEncoder(store, tools, spy, cfg, nil)
+	return &rig{enc: enc, store: store, tools: tools, dir: dir, st: st, files: spy}
 }
 
 func (r *rig) step(t *testing.T, ctx context.Context) {

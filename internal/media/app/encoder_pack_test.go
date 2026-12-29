@@ -15,8 +15,11 @@ import (
 	"github.com/akarso/vod/internal/media/domain"
 )
 
+// reserved is the directory the fake store reserves by default.
+const reserved = "stream-1"
+
 func (r *rig) streamPublished() bool {
-	_, err := os.Stat(filepath.Join(r.dir, "encoded", assetID, domain.LegacyStreamDir, "master.m3u8"))
+	_, err := os.Stat(filepath.Join(r.dir, "encoded", assetID, reserved, "master.m3u8"))
 	return err == nil
 }
 
@@ -306,7 +309,7 @@ func TestEncoder_NoAudioPackagesVideoOnly(t *testing.T) {
 	if c := r.store.last(); c.Op != "ready" {
 		t.Fatalf("last call = %+v", c)
 	}
-	if _, err := os.Stat(filepath.Join(r.dir, "encoded", assetID, domain.LegacyStreamDir, "audio")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(r.dir, "encoded", assetID, reserved, "audio")); !os.IsNotExist(err) {
 		t.Fatalf("audio stream for a silent source: %v", err)
 	}
 }
@@ -416,7 +419,7 @@ func TestEncoder_PacksSubtitles(t *testing.T) {
 	if r.store.readyRev != 3 {
 		t.Fatalf("Ready got rev %d, want 3", r.store.readyRev)
 	}
-	if !r.hasEncodedFile(filepath.Join(domain.LegacyStreamDir, "text-pl", "index.m3u8")) || r.hasEncodedFile(filepath.Join(domain.LegacyStreamDir, "sub-pl.vtt")) {
+	if !r.hasEncodedFile(filepath.Join(reserved, "text-pl", "index.m3u8")) || r.hasEncodedFile(filepath.Join(reserved, "sub-pl.vtt")) {
 		t.Fatal("stream lacks text-pl, or holds the source file")
 	}
 	r.workEmpty(t)
