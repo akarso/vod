@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -39,10 +40,15 @@ type Config struct {
 	SMTPTLS        string `yaml:"smtp_tls"`  // none | starttls | tls
 
 	// Recordings uploaded in the admin panel. StorageDir empty = uploads off.
-	StorageDir      string `yaml:"storage_dir"`       // uploads/ and originals/; never under media_dir
-	UploadMaxGB     int    `yaml:"upload_max_gb"`     // largest accepted recording
-	UploadReserveGB int    `yaml:"upload_reserve_gb"` // free space an upload must leave in storage_dir
-	UploadChunkMB   int    `yaml:"upload_chunk_mb"`   // browser chunk size; nginx allows 40m per request
+	StorageDir string `yaml:"storage_dir"` // uploads/ and originals/; never under media_dir
+	// Stream links (ADR-004). StreamSecret is shared with nginx; serve
+	// needs it when storage_dir is set. Prefer VOD_STREAM_SECRET.
+	StreamSecret    string        `yaml:"stream_secret"`
+	StreamTTL       time.Duration `yaml:"stream_ttl"`        // how long a signed link works (5s to 1h)
+	NginxURL        string        `yaml:"nginx_url"`         // nginx as vod doctor reaches it; empty = base_url
+	UploadMaxGB     int           `yaml:"upload_max_gb"`     // largest accepted recording
+	UploadReserveGB int           `yaml:"upload_reserve_gb"` // free space an upload must leave in storage_dir
+	UploadChunkMB   int           `yaml:"upload_chunk_mb"`   // browser chunk size; nginx allows 40m per request
 
 	// The encoder process (vod encoder).
 	EncodePreset       string `yaml:"encode_preset"`       // x264 preset: veryfast, faster, fast, medium, slow
@@ -68,6 +74,16 @@ func (c Config) IsHTTPS() bool {
 	return err == nil && strings.EqualFold(u.Scheme, "https")
 }
 
+// streamSecretRe: base64url only (other characters break nginx quoting),
+// 32 random bytes at least. Same rule as securelink.ValidSecret.
+var streamSecretRe = regexp.MustCompile(`^[A-Za-z0-9_-]{43,}$`)
+
+// originOK: http(s)://host[:port], no path, user or query.
+func originOK(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.Path == "" && u.User == nil && u.RawQuery == ""
+}
+
 // LoadBase loads configuration without requiring a database (theme tools, version).
 func LoadBase(path string, getenv func(string) string) (Config, error) {
 	cfg := Config{
@@ -82,6 +98,7 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		UploadMaxGB:     200,
 		UploadReserveGB: 20,
 		UploadChunkMB:   32,
+		StreamTTL:       10 * time.Minute,
 
 		EncodePreset:       "medium",
 		EncoderConcurrency: 1,
@@ -119,6 +136,8 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	set(&cfg.SMTPFrom, "VOD_SMTP_FROM")
 	set(&cfg.SMTPTLS, "VOD_SMTP_TLS")
 	set(&cfg.StorageDir, "VOD_STORAGE_DIR")
+	set(&cfg.StreamSecret, "VOD_STREAM_SECRET")
+	set(&cfg.NginxURL, "VOD_NGINX_URL")
 	set(&cfg.EncodePreset, "VOD_ENCODE_PRESET")
 	set(&cfg.EncoderFFmpeg, "VOD_ENCODER_FFMPEG")
 	set(&cfg.EncoderFFprobe, "VOD_ENCODER_FFPROBE")
@@ -184,6 +203,22 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		}
 		cfg.ShutdownTimeout = d
 	}
+	if v := getenv("VOD_STREAM_TTL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: VOD_STREAM_TTL: %w", err)
+		}
+		cfg.StreamTTL = d
+	}
+	if cfg.StreamTTL < 5*time.Second || cfg.StreamTTL > time.Hour {
+		return Config{}, fmt.Errorf("config: stream_ttl %v is out of range (5s to 1h)", cfg.StreamTTL)
+	}
+	if cfg.StreamSecret != "" && !streamSecretRe.MatchString(cfg.StreamSecret) {
+		return Config{}, errors.New("config: stream_secret must be at least 43 characters of A-Z, a-z, 0-9, _ and - (e.g. openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')")
+	}
+	if cfg.NginxURL != "" && !originOK(cfg.NginxURL) {
+		return Config{}, fmt.Errorf("config: invalid nginx_url %q (want http(s)://host[:port] without a path or trailing slash)", cfg.NginxURL)
+	}
 	if v := getenv("VOD_LIVE_ASSETS"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -191,7 +226,7 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		}
 		cfg.LiveAssets = b
 	}
-	if u, err := url.Parse(cfg.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.User != nil || u.RawQuery != "" {
+	if !originOK(cfg.BaseURL) {
 		return Config{}, fmt.Errorf("config: invalid base_url %q (want http(s)://host[:port] without a path or trailing slash)", cfg.BaseURL)
 	}
 	if cfg.ShutdownTimeout > 10*time.Minute {

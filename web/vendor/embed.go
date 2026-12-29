@@ -1,7 +1,7 @@
-// Package vendor embeds the vendored JavaScript libraries.
+// Package vendor embeds the vendored JavaScript libraries (and their CSS).
 package vendor
 
 import "embed"
 
-//go:embed *.js
+//go:embed *.js *.css
 var FS embed.FS

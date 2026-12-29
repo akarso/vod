@@ -88,6 +88,17 @@ titles:
   recording_encoder_down: Encoder nie odpowiada; sprawdź usługę vod-encoder.
   recording_cancel_job: Anuluj przetwarzanie
   recording_retry: Ponów
+  preview: Podgląd
+  preview_close: Zamknij podgląd
+  preview_unsupported: Ta przeglądarka nie odtworzy podglądu. Zaktualizuj ją albo użyj innej.
+  preview_unavailable: Strumień nie odpowiada. Na serwerze bez nginx podgląd nie działa (zob. README).
+  preview_error:
+    auth: Sesja panelu wygasła. Zaloguj się ponownie.
+    forbidden: Brak dostępu do podglądu.
+    gone: Nagranie nie jest już dostępne. Odśwież stronę.
+    limit: Zbyt wiele otwarć podglądu. Spróbuj za chwilę.
+    network: Problem z połączeniem. Spróbuj ponownie.
+    refresh: Odśwież stronę, aby kontynuować.
   recording_refresh: Odśwież
   recording_error:
     unreadable: Nie udało się odczytać pliku. Czy to na pewno nagranie wideo?

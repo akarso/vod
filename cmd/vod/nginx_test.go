@@ -2,25 +2,17 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"errors"
-	"fmt"
 	"io"
 	"mime/multipart"
-	"net"
 	"net/http"
-	"net/http/httptest"
-	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/wait"
-
 	"github.com/akarso/vod/internal/catalog/app"
 	mediadomain "github.com/akarso/vod/internal/media/domain"
+	"github.com/akarso/vod/internal/platform/testnginx"
 )
 
 // appStub answers like the app for the routes nginx treats specially: the upload
@@ -62,53 +54,16 @@ func appStub() http.Handler {
 	})
 }
 
+// testStreamSecret is the stream secret nginx gets in these tests.
+var testStreamSecret = strings.Repeat("t", 43)
+
 // startNginx runs deploy/nginx/vod.conf in the real nginx image, proxying to stub.
 func startNginx(t *testing.T, stub http.Handler) string {
 	t.Helper()
-	srv := httptest.NewServer(stub)
-	t.Cleanup(srv.Close)
-	_, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	port, _ := strconv.Atoi(portStr)
-	conf, err := os.ReadFile("../../deploy/nginx/vod.conf")
-	if err != nil {
-		t.Fatal(err)
-	}
-	upstream := regexp.MustCompile(`server vod:8080;`)
-	if !upstream.Match(conf) {
-		t.Fatal("vod.conf: upstream line not found")
-	}
-	conf = upstream.ReplaceAll(conf, []byte(fmt.Sprintf("server %s:%d;", testcontainers.HostInternal, port)))
-	inc, err := os.ReadFile("../../deploy/nginx/vod-proxy.inc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := func(path string, data []byte) testcontainers.ContainerFile {
-		return testcontainers.ContainerFile{Reader: bytes.NewReader(data), ContainerFilePath: path, FileMode: 0o644}
-	}
-	ctx := context.Background()
-	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "nginx:1.29-alpine",
-			ExposedPorts: []string{"80/tcp"},
-			Files: []testcontainers.ContainerFile{
-				file("/etc/nginx/conf.d/default.conf", conf),
-				file("/etc/nginx/vod-proxy.inc", inc),
-				file("/srv/vod/media/titles/x/a.png", []byte("png")),
-				file("/srv/vod/media/titles/x/a.html", []byte("<script>")),
-			},
-			HostAccessPorts: []int{port},
-			WaitingFor:      wait.ForListeningPort("80/tcp"),
-		},
-		Started: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Terminate(context.Background()) })
-	base, err := c.PortEndpoint(ctx, "80/tcp", "http")
-	if err != nil {
-		t.Fatal(err)
-	}
+	base, _ := testnginx.Start(t, testnginx.Options{Upstream: stub, Secret: testStreamSecret, Files: map[string][]byte{
+		"/srv/vod/media/titles/x/a.png":  []byte("png"),
+		"/srv/vod/media/titles/x/a.html": []byte("<script>"),
+	}})
 	return base
 }
 

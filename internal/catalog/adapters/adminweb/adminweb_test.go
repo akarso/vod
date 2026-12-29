@@ -775,3 +775,31 @@ func TestTitles_SubtitleCopiesMarked(t *testing.T) {
 		}
 	}
 }
+
+// A title with a playing recording gets the preview button and the player's
+// scripts; others get neither.
+func TestTitles_PreviewButton(t *testing.T) {
+	var rec adminweb.RecordingVM
+	e := setupFull(t, true, func(context.Context, string) (adminweb.RecordingVM, error) { return rec, nil })
+	id := e.create(t, "wesele", "Wesele")
+	button := `data-title="` + id + `"`
+	for name, c := range map[string]struct {
+		vm   adminweb.RecordingVM
+		want bool
+	}{
+		"ready":                     {adminweb.RecordingVM{Enabled: true, Has: true, Status: "ready"}, true},
+		"repacking":                 {adminweb.RecordingVM{Enabled: true, Has: true, Status: "repacking"}, true},
+		"running, previous playing": {adminweb.RecordingVM{Enabled: true, Has: true, Status: "running", PlayingSince: "20.12.2026"}, true},
+		"encoded":                   {adminweb.RecordingVM{Enabled: true, Has: true, Status: "encoded"}, false},
+		"queued":                    {adminweb.RecordingVM{Enabled: true, Has: true, Status: "queued"}, false},
+		"none":                      {adminweb.RecordingVM{Enabled: true}, false},
+	} {
+		rec = c.vm
+		body := e.get(t, "/admin/titles/"+id).Body.String()
+		for _, w := range []string{button, ">Podgląd<", "vendor/shaka-player.ui.js", "vendor/shaka-controls.css", "preview.js"} {
+			if strings.Contains(body, w) != c.want {
+				t.Errorf("%s: has %q = %v, want %v", name, w, !c.want, c.want)
+			}
+		}
+	}
+}

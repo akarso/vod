@@ -57,3 +57,12 @@ button:not(.primary) { padding: .5rem 1rem; background: #fff; color: var(--c-pri
 .rec-status progress { width: 100%; height: 1rem; }
 .rec-status pre { white-space: pre-wrap; max-height: 12rem; overflow: auto; font-size: .85rem; }
 .rec-thumb { max-width: 100%; height: auto; border-radius: 4px; }
+.preview-box { max-width: 960px; aspect-ratio: 16 / 9; background: #000; margin: .5rem 0; }
+.preview-box video { width: 100%; height: 100%; }
+/* Shaka's CSS asks for Roboto from fonts.gstatic.com: use the panel's font, so it is never fetched.
+   Shaka puts shaka-video-container on .preview-box itself; its tooltips are ::after. */
+.preview-box.shaka-video-container, .preview-box.shaka-video-container *,
+.preview-box.shaka-video-container::before, .preview-box.shaka-video-container::after,
+.preview-box.shaka-video-container *::before, .preview-box.shaka-video-container *::after { font-family: system-ui, sans-serif !important; }
+/* No ads here: Shaka's empty ad button would be an unnamed button for screen readers. */
+.preview-box .shaka-ad-controls, .preview-box .shaka-ad-info { display: none !important; }

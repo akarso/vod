@@ -86,7 +86,7 @@ func (s *Storage) Publish(workDir, assetID string) error {
 	if err := s.root.Rename(rel, dst); err != nil {
 		return fmt.Errorf("storage: %w", err)
 	}
-	return nil
+	return s.passable(dst)
 }
 
 // EncodedPath is the absolute path of encoded/<assetID>.
@@ -99,7 +99,7 @@ func (s *Storage) EncodedPath(assetID string) (string, error) {
 }
 
 // PublishStream moves a packaged stream, work/<attempt>/stream, to
-// encoded/<assetID>/stream. An earlier stream is moved aside first and
+// encoded/<assetID>/stream, with directories 0750 and files 0640. An earlier stream is moved aside first and
 // removed after the new one is in place.
 func (s *Storage) PublishStream(streamDir, assetID string) error {
 	rel, err := filepath.Rel(s.dir, streamDir)
@@ -112,6 +112,13 @@ func (s *Storage) PublishStream(streamDir, assetID string) error {
 	}
 	enc, err := encodedName(assetID)
 	if err != nil {
+		return err
+	}
+	// nginx reads the stream as the group; the packager wrote it with the umask's modes.
+	if _, err := setModes(s.root, rel, -1); err != nil {
+		return err
+	}
+	if err := s.passable(enc); err != nil {
 		return err
 	}
 	dst := path.Join(enc, domain.StreamDir)
@@ -246,4 +253,27 @@ func (s *Storage) ThumbPath(assetID string) (string, error) {
 		return "", err
 	}
 	return s.abs(path.Join(name, "thumb.jpg")), nil
+}
+
+// passable gives encoded/ and the asset's directory 0750, whatever the umask
+// or a mkdir made them: nginx (the group) passes through them to the stream,
+// others may not list recording ids. An operator's setgid or sticky bit stays.
+// The encoder calls it (Publish, PublishStream); serve sets modes only on its
+// check file.
+func (s *Storage) passable(assetDir string) error {
+	const special = fs.ModeSetgid | fs.ModeSticky
+	for _, d := range []string{EncodedDir, assetDir} {
+		info, err := s.root.Stat(d)
+		if err != nil {
+			return fmt.Errorf("storage: %w", err)
+		}
+		want := info.Mode()&special | streamDirMode
+		if info.Mode()&(fs.ModePerm|special) == want {
+			continue
+		}
+		if err := s.root.Chmod(d, want); err != nil {
+			return fmt.Errorf("storage: %w", err)
+		}
+	}
+	return nil
 }

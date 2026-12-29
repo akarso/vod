@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -45,6 +46,9 @@ type Deps struct {
 	// AdminRoutes registers other modules' panel pages under /admin, behind
 	// RequireAdmin and the panel's cache headers. POST routes add SameOrigin.
 	AdminRoutes func(r chi.Router)
+	// AdminJSONRoutes registers other modules' JSON endpoints under /admin, behind
+	// RequireAdminJSON (401 instead of a redirect) and the panel's cache headers.
+	AdminJSONRoutes func(r chi.Router)
 }
 
 // Web registers the routes.
@@ -75,6 +79,12 @@ func (w *Web) Mount(r chi.Router) error {
 			r.Group(func(r chi.Router) {
 				r.Use(w.RequireAdmin)
 				w.AdminRoutes(r)
+			})
+		}
+		if w.AdminJSONRoutes != nil {
+			r.Group(func(r chi.Router) {
+				r.Use(w.RequireAdminJSON)
+				w.AdminJSONRoutes(r)
 			})
 		}
 	})
@@ -182,6 +192,34 @@ func (w *Web) RequireAdmin(next http.Handler) http.Handler {
 			}
 			w.clearCookie(rw, adminCookie, "/admin")
 			http.Redirect(rw, r, "/admin/login", http.StatusSeeOther)
+			return
+		}
+		next.ServeHTTP(rw, r.WithContext(admin.WithPrincipal(r.Context(), admin.Principal{ID: u.ID, Email: u.Email, Role: string(u.Role)})))
+	})
+}
+
+// RequireAdminJSON is RequireAdmin for fetch() callers: no session (or no
+// admin role any more) is a 401 {"error":"auth"}, not a redirect.
+func (w *Web) RequireAdminJSON(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		unauth := func() {
+			rw.Header().Set("Content-Type", "application/json")
+			rw.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(rw, `{"error":"auth"}`+"\n")
+		}
+		c, err := r.Cookie(adminCookie)
+		if err != nil {
+			unauth()
+			return
+		}
+		u, err := w.Svc.Authenticate(r.Context(), c.Value, domain.ScopeAdmin)
+		if err != nil {
+			if !errors.Is(err, domain.ErrNoSession) {
+				w.fail(rw, r, "authenticate", err)
+				return
+			}
+			w.clearCookie(rw, adminCookie, "/admin")
+			unauth()
 			return
 		}
 		next.ServeHTTP(rw, r.WithContext(admin.WithPrincipal(r.Context(), admin.Principal{ID: u.ID, Email: u.Email, Role: string(u.Role)})))

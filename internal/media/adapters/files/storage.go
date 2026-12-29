@@ -43,10 +43,13 @@ func NewStorage(dir string) (*Storage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("storage: %w", err)
 	}
-	for _, d := range []string{UploadsDir, strings.TrimSuffix(originals, "/"), WorkDir, EncodedDir} {
-		if err := root.MkdirAll(d, 0o750); err != nil {
+	for _, d := range PrivateDirs {
+		if err := root.MkdirAll(d, privateDirMode); err != nil {
 			return nil, fmt.Errorf("storage: %w", err)
 		}
+	}
+	if err := root.MkdirAll(EncodedDir, streamDirMode); err != nil {
+		return nil, fmt.Errorf("storage: %w", err)
 	}
 	return &Storage{dir: abs, root: root}, nil
 }

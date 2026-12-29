@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -32,6 +33,7 @@ import (
 	"github.com/akarso/vod/internal/platform/logx"
 	"github.com/akarso/vod/internal/platform/theme"
 	"github.com/akarso/vod/internal/platform/version"
+	playbackpg "github.com/akarso/vod/internal/playback/adapters/postgres"
 	"github.com/go-chi/chi/v5"
 
 	adminweb "github.com/akarso/vod/web/admin"
@@ -53,18 +55,19 @@ type command struct {
 
 func commands() map[string]command {
 	return map[string]command{
-		"version":        {run: func(e env) error { _, err := fmt.Fprintln(e.stdout, version.String()); return err }},
-		"serve":          {needsDB: true, run: runServe},
-		"worker":         {needsDB: true, run: runWorker},
-		"encoder":        {needsDB: true, run: runEncoder},
-		"migrate":        {needsDB: true, run: runMigrate},
-		"doctor":         {needsDB: true, run: runDoctor},
-		"admin:create":   {needsDB: true, run: runAdminCreate},
-		"media:import":   {needsDB: true, run: runMediaImport},
-		"media:reencode": {needsDB: true, run: runMediaReencode},
-		"theme:check":    {run: runThemeCheck},
-		"theme:fixtures": {run: runThemeFixtures},
-		"theme:preview":  {run: runThemePreview},
+		"version":               {run: func(e env) error { _, err := fmt.Fprintln(e.stdout, version.String()); return err }},
+		"serve":                 {needsDB: true, run: runServe},
+		"worker":                {needsDB: true, run: runWorker},
+		"encoder":               {needsDB: true, run: runEncoder},
+		"migrate":               {needsDB: true, run: runMigrate},
+		"doctor":                {needsDB: true, run: runDoctor},
+		"admin:create":          {needsDB: true, run: runAdminCreate},
+		"media:import":          {needsDB: true, run: runMediaImport},
+		"media:reencode":        {needsDB: true, run: runMediaReencode},
+		"media:fix-permissions": {run: runMediaFixPermissions},
+		"theme:check":           {run: runThemeCheck},
+		"theme:fixtures":        {run: runThemeFixtures},
+		"theme:preview":         {run: runThemePreview},
 	}
 }
 
@@ -214,6 +217,13 @@ func runServe(e env) error {
 	if err != nil {
 		return err
 	}
+	play, err := newPlayback(e.cfg, pool, idWeb.SameOrigin, log)
+	if err != nil {
+		return err
+	}
+	if play != nil {
+		idWeb.AdminJSONRoutes = play.Routes
+	}
 	catalogRoutes := catalogadmin.Routes(catalogadmin.Deps{Editor: editor, Admin: adminR, SameOrigin: idWeb.SameOrigin, Engine: get, SiteName: e.cfg.SiteName, Log: log,
 		Recording: med.recording(e.cfg, adminR.Locale())})
 	idWeb.AdminRoutes = func(r chi.Router) {
@@ -274,12 +284,15 @@ func runDoctor(e env) error {
 	pool, err := db.Open(e.ctx, e.cfg.DatabaseURL)
 	// A connection failure is reported as a failed check, not an abort.
 	var p doctor.Pinger = failPinger{err}
+	ready := func(context.Context) ([]string, error) { return nil, errors.New("no database") }
 	if err == nil {
+		ready = playbackpg.NewRecordings(pool).ReadyAssets
 		defer pool.Close()
 		p = pool
 	}
 	checks := doctor.Run(e.ctx, e.cfg, p)
 	checks = append(checks, themeCheck(e.cfg), smtpCheck(e.cfg), encoderCheck(e.ctx, e.cfg))
+	checks = append(checks, streamChecks(e.ctx, e.cfg, ready, http.DefaultClient)...)
 	// Informational: compare with docker stop_grace_period / systemd TimeoutStopSec.
 	if e.cfg.LiveAssets {
 		checks = append(checks, doctor.Check{Name: "live_assets", OK: true, Detail: "info: enabled (development only; costs a file read and hash per asset per page view)"})
