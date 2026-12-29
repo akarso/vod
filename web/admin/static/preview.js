@@ -198,8 +198,9 @@
       open.hidden = false;
       open.disabled = false;
       // Shaka's teardown clears the <video>'s source: a new player on the same
-      // element must not start before it is done
-      teardown = (u ? u.destroy() : p ? p.destroy() : Promise.resolve()).catch(() => {});
+      // element must not start before it is done. A second stop (two critical
+      // errors in a row) has nothing to destroy and keeps the pending teardown.
+      if (u || p) teardown = (u ? u.destroy() : p.destroy()).catch(() => {});
       await teardown;
     }
 

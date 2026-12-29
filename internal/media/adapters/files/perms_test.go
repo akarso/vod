@@ -207,7 +207,8 @@ func TestFixPermissions_CapsListedFailures(t *testing.T) {
 	}
 }
 
-// An operator's setgid on encoded/ (new files get nginx's group) survives a publish.
+// An operator's setgid on encoded/ (new files get nginx's group) survives a
+// publish; a world-listable encoded/ (the README's mkdir, umask 022) does not.
 func TestPublish_KeepsSetgid(t *testing.T) {
 	strictUmask(t)
 	dir := t.TempDir()
@@ -215,7 +216,7 @@ func TestPublish_KeepsSetgid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(filepath.Join(dir, "encoded"), 0o750|os.ModeSetgid); err != nil {
+	if err := os.Chmod(filepath.Join(dir, "encoded"), 0o755|os.ModeSetgid); err != nil {
 		t.Fatal(err)
 	}
 	w, _ := st.NewWork(job, tok)

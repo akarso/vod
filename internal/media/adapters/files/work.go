@@ -255,20 +255,23 @@ func (s *Storage) ThumbPath(assetID string) (string, error) {
 	return s.abs(path.Join(name, "thumb.jpg")), nil
 }
 
-// passable makes sure encoded/ and the asset's directory have at least 0750,
-// whatever the umask: nginx (the group) passes through them to the stream.
-// Bits an operator added (setgid) stay. The encoder calls it (Publish,
-// PublishStream); serve sets modes only on its check file.
+// passable gives encoded/ and the asset's directory 0750, whatever the umask
+// or a mkdir made them: nginx (the group) passes through them to the stream,
+// others may not list recording ids. An operator's setgid or sticky bit stays.
+// The encoder calls it (Publish, PublishStream); serve sets modes only on its
+// check file.
 func (s *Storage) passable(assetDir string) error {
+	const special = fs.ModeSetgid | fs.ModeSticky
 	for _, d := range []string{EncodedDir, assetDir} {
 		info, err := s.root.Stat(d)
 		if err != nil {
 			return fmt.Errorf("storage: %w", err)
 		}
-		if info.Mode().Perm()&streamDirMode == streamDirMode {
+		want := info.Mode()&special | streamDirMode
+		if info.Mode()&(fs.ModePerm|special) == want {
 			continue
 		}
-		if err := s.root.Chmod(d, info.Mode()&(fs.ModePerm|fs.ModeSetgid|fs.ModeSticky)|streamDirMode); err != nil {
+		if err := s.root.Chmod(d, want); err != nil {
 			return fmt.Errorf("storage: %w", err)
 		}
 	}

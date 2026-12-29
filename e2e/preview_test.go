@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io/fs"
 	"net/http/httputil"
 	"net/url"
@@ -224,12 +225,22 @@ func TestPreview(t *testing.T) {
 			chromedp.MouseClickXY(0, 0, chromedp.ButtonNone), // move the mouse away first
 			chromedp.ActionFunc(func(c context.Context) error {
 				var box []float64
-				if err := chromedp.Evaluate(`(() => { const b = document.querySelector('.shaka-tooltips-on .shaka-tooltip-status, .shaka-tooltips-on button, .shaka-controls-button-panel button').getBoundingClientRect(); return [b.x + b.width/2, b.y + b.height/2]; })()`, &box).Do(c); err != nil {
+				if err := chromedp.Evaluate(`(() => { const b = document.querySelector('.shaka-tooltips-on button').getBoundingClientRect(); return [b.x + b.width/2, b.y + b.height/2]; })()`, &box).Do(c); err != nil {
 					return err
 				}
 				return input.DispatchMouseEvent(input.MouseMoved, box[0], box[1]).Do(c)
 			}),
 			chromedp.Sleep(300*time.Millisecond),
+			chromedp.ActionFunc(func(c context.Context) error {
+				var hovered bool
+				if err := chromedp.Evaluate(`(() => { const b = document.querySelector('.shaka-tooltips-on button'); return b.matches(':hover') && getComputedStyle(b, '::after').content !== 'none'; })()`, &hovered).Do(c); err != nil {
+					return err
+				}
+				if !hovered {
+					return errors.New("the mouse is not on a tooltip button: the sweep would miss the :hover rules")
+				}
+				return nil
+			}),
 			chromedp.Evaluate(`(() => {
 		  const box = document.querySelector('.preview-box'), out = [];
 		  for (const el of [box, ...box.querySelectorAll('*')])
@@ -266,10 +277,11 @@ func TestPreview(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i := range 4 {
-			// close and reopen in one task, so the new start races the teardown
+			// close (twice, as two critical errors in a row do) and reopen in one
+			// task, so the new start races the teardown
 			if err := chromedp.Run(ctx,
 				// the old player plays on until stopped: mark it, then wait for the new one
-				chromedp.Evaluate(`window.vodOld = document.querySelector('.preview-video').currentTime; document.querySelector('.preview-close').click(); document.querySelector('.preview-open').click(); true`, &ok),
+				chromedp.Evaluate(`window.vodOld = document.querySelector('.preview-video').currentTime; { const c = document.querySelector('.preview-close'); c.click(); c.click(); document.querySelector('.preview-open').click(); } true`, &ok),
 				// the new opening starts from the beginning and keeps playing
 				chromedp.Poll(`(() => { const v = document.querySelector('.preview-video'); return !!v.currentSrc && v.currentTime > 0.3 && v.currentTime < window.vodOld && !v.paused; })()`, nil, chromedp.WithPollingTimeout(10*time.Second)),
 				chromedp.Sleep(time.Second),
