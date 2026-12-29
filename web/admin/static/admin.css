@@ -61,3 +61,5 @@ button:not(.primary) { padding: .5rem 1rem; background: #fff; color: var(--c-pri
 .preview-box video { width: 100%; height: 100%; }
 /* Shaka's CSS asks for Roboto from fonts.gstatic.com: use the panel's font, so it is never fetched. */
 .preview-box .shaka-video-container, .preview-box .shaka-video-container * { font-family: system-ui, sans-serif !important; }
+/* No ads here: Shaka's empty ad button would be an unnamed button for screen readers. */
+.preview-box .shaka-ad-controls, .preview-box .shaka-ad-info { display: none !important; }
