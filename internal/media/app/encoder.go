@@ -571,7 +571,7 @@ func (e *Encoder) pack(ctx context.Context, c *Claimed, prog *progress) (string,
 	if err != nil {
 		return "", 0, err
 	}
-	out := filepath.Join(dir, domain.StreamDir)
+	out := filepath.Join(dir, domain.LegacyStreamDir)
 	if err := os.Mkdir(out, 0o750); err != nil {
 		return "", 0, err
 	}

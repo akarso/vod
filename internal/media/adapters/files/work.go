@@ -107,7 +107,7 @@ func (s *Storage) PublishStream(streamDir, assetID string) error {
 		return fmt.Errorf("storage: %w", err)
 	}
 	rel = filepath.ToSlash(rel)
-	if !fs.ValidPath(rel) || path.Base(rel) != domain.StreamDir || path.Dir(path.Dir(rel)) != WorkDir {
+	if !fs.ValidPath(rel) || path.Base(rel) != domain.LegacyStreamDir || path.Dir(path.Dir(rel)) != WorkDir {
 		return fmt.Errorf("storage: refused stream dir %q", streamDir)
 	}
 	enc, err := encodedName(assetID)
@@ -121,7 +121,7 @@ func (s *Storage) PublishStream(streamDir, assetID string) error {
 	if err := s.passable(enc); err != nil {
 		return err
 	}
-	dst := path.Join(enc, domain.StreamDir)
+	dst := path.Join(enc, domain.LegacyStreamDir)
 	var aside string
 	if _, err := s.root.Stat(dst); err == nil {
 		for n := 1; ; n++ {

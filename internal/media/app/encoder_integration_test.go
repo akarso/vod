@@ -208,7 +208,7 @@ func TestEncoderIntegration_Subtitles(t *testing.T) {
 	if j, _ := it.repo.LatestJob(ctx, a.ID); j.State != domain.JobSucceeded {
 		t.Fatalf("repack job = %+v", j)
 	}
-	stream := filepath.Join(it.dir, "encoded", a.ID, domain.StreamDir)
+	stream := filepath.Join(it.dir, "encoded", a.ID, domain.LegacyStreamDir)
 	master, err := os.ReadFile(filepath.Join(stream, "master.m3u8"))
 	if err != nil || !strings.Contains(string(master), `TYPE=SUBTITLES,URI="text-pl/index.m3u8"`) || !strings.Contains(string(master), "DEFAULT=NO") {
 		t.Fatalf("master = %s, %v", master, err)
@@ -263,7 +263,7 @@ func TestEncoderIntegration_Reencode(t *testing.T) {
 	if subs, _ := it.repo.Subtitles(ctx, b.ID); len(subs) != 1 {
 		t.Fatalf("subtitles = %+v", subs)
 	}
-	if _, err := os.Stat(filepath.Join(it.dir, "encoded", b.ID, domain.StreamDir, "text-pl", "index.m3u8")); err != nil {
+	if _, err := os.Stat(filepath.Join(it.dir, "encoded", b.ID, domain.LegacyStreamDir, "text-pl", "index.m3u8")); err != nil {
 		t.Fatalf("re-encoded stream lacks subtitles: %v", err)
 	}
 }
