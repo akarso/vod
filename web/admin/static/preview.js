@@ -62,12 +62,20 @@
     constructor(cls) { super(cls); this.cls = cls; }
   }
 
+  // timeout: an abort signal after ms (AbortSignal.timeout is missing before Safari 16).
+  function timeout(ms) {
+    if (AbortSignal.timeout) return AbortSignal.timeout(ms);
+    const c = new AbortController();
+    setTimeout(() => c.abort(), ms);
+    return c.signal;
+  }
+
   async function post(url) {
     let r;
     try {
       r = await fetch(url, {
         method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(10000), // a hung connection counts as a network error
+        signal: timeout(10000), // a hung connection counts as a network error
       });
     } catch (e) {
       throw new RequestFailed('network');
@@ -136,8 +144,9 @@
     const op = async () => {
       if (!stream) return fetchOp(uri);
       if (aged(o, 0.9)) {
-        // (nearly) expired: nginx would answer 410, so wait for the renewal
-        try { await renew(o); } catch (e) { if (!isNetworkRenewal(e)) throw e; }
+        // (nearly) expired: nginx would answer 410, so wait for the renewal; if
+        // its whole retry round fails, the link is gone too: stop, not a second round
+        await renew(o);
       } else if (aged(o, 0.5)) {
         renewSoon(o); // the current link still works: do not wait
       }
@@ -172,6 +181,7 @@
     let player = null;
     let ui = null;
     let o = null;
+    let teardown = Promise.resolve(); // the previous player's; the next one waits for it
 
     const say = (key) => {
       msg.textContent = root.dataset['msg' + key.charAt(0).toUpperCase() + key.slice(1)] || '';
@@ -187,7 +197,10 @@
       box.hidden = true;
       open.hidden = false;
       open.disabled = false;
-      if (u) await u.destroy(); else if (p) await p.destroy();
+      // Shaka's teardown clears the <video>'s source: a new player on the same
+      // element must not start before it is done
+      teardown = (u ? u.destroy() : p ? p.destroy() : Promise.resolve()).catch(() => {});
+      await teardown;
     }
 
     function fail(cls) {
@@ -220,6 +233,7 @@
         say(e instanceof RequestFailed ? e.cls : 'network');
         return;
       }
+      await teardown;
       if (mine.closed) return; // closed while starting
       apply(mine, g);
       current = mine;

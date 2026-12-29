@@ -19,6 +19,7 @@ import (
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/fetch"
+	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
@@ -215,9 +216,21 @@ func TestPreview(t *testing.T) {
 			t.Fatal("no requests seen: the listener is not working")
 		}
 		// headless may not paint the hidden controls (and so not fetch the font):
-		// no element of the player, pseudo-elements included, may ask for Roboto
+		// no element of the player, pseudo-elements included, may ask for Roboto;
+		// with the mouse on a control, so the tooltip rules (:hover) apply too
 		var roboto []string
-		if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => {
+		if err := chromedp.Run(ctx,
+			chromedp.ScrollIntoView(`.preview-box`),
+			chromedp.MouseClickXY(0, 0, chromedp.ButtonNone), // move the mouse away first
+			chromedp.ActionFunc(func(c context.Context) error {
+				var box []float64
+				if err := chromedp.Evaluate(`(() => { const b = document.querySelector('.shaka-tooltips-on .shaka-tooltip-status, .shaka-tooltips-on button, .shaka-controls-button-panel button').getBoundingClientRect(); return [b.x + b.width/2, b.y + b.height/2]; })()`, &box).Do(c); err != nil {
+					return err
+				}
+				return input.DispatchMouseEvent(input.MouseMoved, box[0], box[1]).Do(c)
+			}),
+			chromedp.Sleep(300*time.Millisecond),
+			chromedp.Evaluate(`(() => {
 		  const box = document.querySelector('.preview-box'), out = [];
 		  for (const el of [box, ...box.querySelectorAll('*')])
 		    for (const pseudo of [null, '::before', '::after'])
@@ -234,19 +247,39 @@ func TestPreview(t *testing.T) {
 		}
 	})
 
-	// The editor closes the preview and opens it again: a new session plays.
+	// The editor closes the preview and opens it again at once, several times:
+	// the old player's teardown must not strip the new one's source.
 	t.Run("CloseAndReopen", func(t *testing.T) {
 		ctx := p.openTitle(t)
 		var ok bool
 		if err := chromedp.Run(ctx,
 			chromedp.Click(`.preview-open`),
 			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
-			chromedp.Click(`.preview-close`),
-			chromedp.WaitVisible(`.preview-open`),
-			chromedp.Click(`.preview-open`),
-			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
-		); err != nil || !ok {
-			t.Fatalf("reopened preview did not play: %v", err)
+		); err != nil {
+			t.Fatal(err)
+		}
+		// a slow teardown (a busy page): the old player lets go of the <video> late
+		slow := `(() => { const d = shaka.ui.Overlay.prototype.destroy;
+			shaka.ui.Overlay.prototype.destroy = async function (...a) { await new Promise((r) => setTimeout(r, 700)); return d.apply(this, a); };
+			return true; })()`
+		if err := chromedp.Run(ctx, chromedp.Evaluate(slow, &ok), chromedp.Sleep(1500*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 4 {
+			// close and reopen in one task, so the new start races the teardown
+			if err := chromedp.Run(ctx,
+				// the old player plays on until stopped: mark it, then wait for the new one
+				chromedp.Evaluate(`window.vodOld = document.querySelector('.preview-video').currentTime; document.querySelector('.preview-close').click(); document.querySelector('.preview-open').click(); true`, &ok),
+				// the new opening starts from the beginning and keeps playing
+				chromedp.Poll(`(() => { const v = document.querySelector('.preview-video'); return !!v.currentSrc && v.currentTime > 0.3 && v.currentTime < window.vodOld && !v.paused; })()`, nil, chromedp.WithPollingTimeout(10*time.Second)),
+				chromedp.Sleep(time.Second),
+				chromedp.Poll(`(() => { const v = document.querySelector('.preview-video'); return !!v.currentSrc && !v.paused && v.readyState >= 3 && document.querySelector('.preview-msg').hidden; })()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+			); err != nil {
+				var msg, state string
+				_ = chromedp.Run(ctx, chromedp.Text(`.preview-msg`, &msg, chromedp.ByQuery),
+					chromedp.Evaluate(`(() => { const v = document.querySelector('.preview-video'); return JSON.stringify({src: v.src, t: v.currentTime, paused: v.paused, rs: v.readyState, err: v.error && v.error.code, box: document.querySelector('.preview-player').hidden, open: document.querySelector('.preview-open').hidden}); })()`, &state))
+				t.Fatalf("reopen %d: %v (message %q, state %s)", i+1, err, msg, state)
+			}
 		}
 	})
 
@@ -285,11 +318,12 @@ func TestPreview(t *testing.T) {
 		var ok bool
 		if err := chromedp.Run(ctx,
 			fetch.Enable().WithPatterns(renewPattern),
-			chromedp.Evaluate(`window.vodSkew = 0; window.vodStreamClock = {mono: () => performance.now() + window.vodSkew, wall: () => Date.now() + window.vodSkew}; true`, &ok),
+			// a settable clock: the link's age is what the test says, however slow the machine
+			chromedp.Evaluate(`window.vodAge = 0; window.vodStreamClock = {mono: () => window.vodAge, wall: () => window.vodAge}; true`, &ok),
 			chromedp.Click(`.preview-open`),
 			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
-			// past half the lifetime, but the link (6 s) is still valid for a few seconds
-			chromedp.Evaluate(`window.vodSkew = 3500; document.querySelector('.preview-video').currentTime = 20; true`, &ok),
+			// past half the lifetime (6 s link), below "nearly expired": renewal in the background
+			chromedp.Evaluate(`window.vodAge = 3500; document.querySelector('.preview-video').currentTime = 20; true`, &ok),
 			chromedp.Poll(`document.querySelector('.preview-video').currentTime > 20.5`, nil, chromedp.WithPollingTimeout(3*time.Second)),
 		); err != nil {
 			t.Fatalf("stream requests waited for a hanging renewal: %v", err)
@@ -304,10 +338,11 @@ func TestPreview(t *testing.T) {
 		var text string
 		if err := chromedp.Run(ctx,
 			fetch.Enable().WithPatterns(renewPattern),
-			chromedp.Evaluate(`window.vodSkew = 0; window.vodStreamClock = {mono: () => performance.now() + window.vodSkew, wall: () => Date.now() + window.vodSkew}; true`, &ok),
+			// a settable clock: the link's age is what the test says, however slow the machine
+			chromedp.Evaluate(`window.vodAge = 0; window.vodStreamClock = {mono: () => window.vodAge, wall: () => window.vodAge}; true`, &ok),
 			chromedp.Click(`.preview-open`),
 			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
-			chromedp.Evaluate(`window.vodSkew = 3500; document.querySelector('.preview-video').currentTime = 20; true`, &ok),
+			chromedp.Evaluate(`window.vodAge = 3500; document.querySelector('.preview-video').currentTime = 20; true`, &ok),
 			chromedp.WaitVisible(`.preview-msg`),
 			chromedp.Text(`.preview-msg`, &text, chromedp.ByQuery),
 		); err != nil {
@@ -315,6 +350,50 @@ func TestPreview(t *testing.T) {
 		}
 		if !strings.Contains(text, "Sesja panelu wygasła") {
 			t.Fatalf("message = %q", text)
+		}
+	})
+
+	// A link past 90% of its lifetime waits for its renewal; when the whole
+	// retry round fails, the preview stops with one message, not a second round.
+	t.Run("ExpiringRenewalFailsOnce", func(t *testing.T) {
+		ctx := p.openTitle(t)
+		var mu sync.Mutex
+		failed := 0
+		countRenewals(ctx, func(*fetch.EventRequestPaused) string { mu.Lock(); failed++; mu.Unlock(); return "fail" })
+		var ok bool
+		var text string
+		if err := chromedp.Run(ctx,
+			fetch.Enable().WithPatterns(renewPattern),
+			chromedp.Evaluate(`window.vodAge = 0; window.vodStreamClock = {mono: () => window.vodAge, wall: () => window.vodAge}; true`, &ok),
+			chromedp.Click(`.preview-open`),
+			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
+			chromedp.Evaluate(`window.vodAge = 5500; document.querySelector('.preview-video').currentTime = 20; true`, &ok),
+			chromedp.WaitVisible(`.preview-msg`),
+			chromedp.Text(`.preview-msg`, &text, chromedp.ByQuery),
+			chromedp.Sleep(3*time.Second), // a second round would show here
+		); err != nil {
+			t.Fatalf("failing renewal: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if failed != 4 {
+			t.Errorf("renewal attempts = %d, want 4 (one try and three retries)", failed)
+		}
+		if !strings.Contains(text, "połączeni") {
+			t.Errorf("message = %q", text)
+		}
+	})
+
+	// Safari before 16 has no AbortSignal.timeout: the preview still starts.
+	t.Run("WithoutAbortSignalTimeout", func(t *testing.T) {
+		ctx := p.openTitle(t)
+		var ok bool
+		if err := chromedp.Run(ctx,
+			chromedp.Evaluate(`delete AbortSignal.timeout; !AbortSignal.timeout`, &ok),
+			chromedp.Click(`.preview-open`),
+			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
+		); err != nil || !ok {
+			t.Fatalf("preview did not play: %v", err)
 		}
 	})
 

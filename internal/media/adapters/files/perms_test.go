@@ -1,6 +1,7 @@
 package files_test
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -181,5 +182,48 @@ func TestFixPermissions_TightensPrivateDirs(t *testing.T) {
 	}
 	if info, _ := os.Stat(filepath.Join(dir, "encoded")); info.Mode().Perm() != 0o750 {
 		t.Errorf("encoded: %v, want 0750", info.Mode().Perm())
+	}
+}
+
+// A recording owned by another user fails on every file: the error names the
+// first ones and the count, not thousands of paths.
+func TestFixPermissions_CapsListedFailures(t *testing.T) {
+	if os.Getgid() == 0 || os.Geteuid() == 0 {
+		t.Skip("needs a user outside group 0")
+	}
+	dir := t.TempDir()
+	for i := range 30 {
+		write(t, filepath.Join(dir, "encoded", asset, "stream", "v360", fmt.Sprintf("%d.m4s", i)), "s")
+	}
+	_, err := files.FixPermissions(dir, 0)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if n := len(strings.Split(err.Error(), "\n")); n > 20 {
+		t.Errorf("%d failures listed, want at most 20", n)
+	}
+	if !strings.Contains(err.Error(), "first 20 listed") {
+		t.Errorf("err = %v, want the count of the rest", err)
+	}
+}
+
+// An operator's setgid on encoded/ (new files get nginx's group) survives a publish.
+func TestPublish_KeepsSetgid(t *testing.T) {
+	strictUmask(t)
+	dir := t.TempDir()
+	st, err := files.NewStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(dir, "encoded"), 0o750|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := st.NewWork(job, tok)
+	if err := st.Publish(w, asset); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(filepath.Join(dir, "encoded"))
+	if info.Mode()&os.ModeSetgid == 0 || info.Mode().Perm() != 0o750 {
+		t.Errorf("encoded/: %v, want setgid kept and 0750", info.Mode())
 	}
 }

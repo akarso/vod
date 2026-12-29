@@ -159,6 +159,9 @@ func TestNewPlayback_WritesStreamCheck(t *testing.T) {
 // The check file is diagnostics only: if it cannot be written (full disk,
 // encoded/ not ours), serve starts anyway and says so; doctor reports the rest.
 func TestNewPlayback_CheckFileFailureIsNotFatal(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the read-only directory")
+	}
 	storage := t.TempDir()
 	enc := filepath.Join(storage, "encoded")
 	if err := os.MkdirAll(enc, 0o750); err != nil {

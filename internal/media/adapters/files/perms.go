@@ -25,6 +25,10 @@ var PrivateDirs = []string{UploadsDir, strings.TrimSuffix(originals, "/"), WorkD
 
 const privateDirMode fs.FileMode = 0o700
 
+// maxListed caps the failures an error names (a recording owned by another
+// user would otherwise list thousands of files).
+const maxListed = 20
+
 // CheckDir holds the file vod doctor fetches through nginx; not an asset id,
 // so EncodedDirs and the sweep skip it.
 const CheckDir = "_check"
@@ -87,7 +91,12 @@ func setModes(root *os.Root, name string, gid int) (int, error) {
 		errs = append(errs, walkErr)
 	}
 	if len(errs) > 0 {
-		return fixed, fmt.Errorf("storage: %d entries not fixed: %w", len(errs), errors.Join(errs...))
+		shown := errs[:min(len(errs), maxListed)]
+		more := ""
+		if len(errs) > maxListed {
+			more = fmt.Sprintf(" (first %d listed)", maxListed)
+		}
+		return fixed, fmt.Errorf("storage: %d entries not fixed%s: %w", len(errs), more, errors.Join(shown...))
 	}
 	return fixed, nil
 }
