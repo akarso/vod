@@ -151,6 +151,9 @@ func (s *Storage) PublishStream(streamDir, assetID string) error {
 // linkFile makes a hard link inside the storage root (a test replaces it).
 var linkFile = func(r *os.Root, oldname, newname string) error { return r.Link(oldname, newname) }
 
+// compareBlock is how much of each file is compared at a time.
+const compareBlock = 1 << 20
+
 // linkProgressBytes: progress is reported at least this often while comparing.
 const linkProgressBytes = 256 << 20
 
@@ -174,6 +177,7 @@ func (s *Storage) LinkUnchanged(ctx context.Context, streamDir, assetID, current
 	}
 	cur := path.Join(enc, current)
 	var saved int64
+	ba, bo := make([]byte, compareBlock), make([]byte, compareBlock)
 	err = fs.WalkDir(s.root.FS(), rel, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -185,7 +189,7 @@ func (s *Storage) LinkUnchanged(ctx context.Context, streamDir, assetID, current
 			return nil
 		}
 		sub := strings.TrimPrefix(p, rel+"/")
-		ok, n, err := s.sameFile(ctx, p, path.Join(cur, sub), progress)
+		ok, n, err := s.sameFile(ctx, p, path.Join(cur, sub), ba, bo, progress)
 		if err != nil {
 			return err
 		}
@@ -219,7 +223,9 @@ func (s *Storage) LinkUnchanged(ctx context.Context, streamDir, assetID, current
 }
 
 // sameFile: other is a regular file with exactly a's bytes.
-func (s *Storage) sameFile(ctx context.Context, a, other string, progress func()) (bool, int64, error) {
+// sameFile compares in blocks of len(ba) (bo is as long), the buffers
+// LinkUnchanged allocates once.
+func (s *Storage) sameFile(ctx context.Context, a, other string, ba, bo []byte, progress func()) (bool, int64, error) {
 	ai, err := s.root.Lstat(a)
 	if err != nil {
 		return false, 0, fmt.Errorf("storage: %w", err)
@@ -238,7 +244,6 @@ func (s *Storage) sameFile(ctx context.Context, a, other string, progress func()
 		return false, 0, nil
 	}
 	defer func() { _ = fo.Close() }()
-	ba, bo := make([]byte, 1<<20), make([]byte, 1<<20)
 	var read int64
 	for {
 		if err := ctx.Err(); err != nil {

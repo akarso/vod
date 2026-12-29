@@ -48,7 +48,6 @@ func (r *Repo) changeSubtitles(ctx context.Context, assetID, by string, change f
 	}
 	live := false
 	err = db.WithTx(ctx, r.pool, func(tx pgx.Tx) error {
-		live = false // a retried transaction starts over
 		q := gen.New(tx)
 		seen, err := q.GetAsset(ctx, id)
 		if err != nil {

@@ -222,9 +222,8 @@ func (w *Web) thumb(rw http.ResponseWriter, r *http.Request) {
 const subtitleForm = domain.MaxSubtitleBytes + 64<<10
 
 // subtitlesDone goes back to the title page's subtitles: with ok on
-// success, with the file's error and line when it was refused.
-// subtitlesDone redirects to the title page; ok is the flash of a change,
-// with "_live" when it reaches viewers.
+// success ("_live" added when the change reaches viewers), with the file's
+// error and line when it was refused.
 func (w *Web) subtitlesDone(rw http.ResponseWriter, r *http.Request, ok string, live bool, err error) {
 	id := chi.URLParam(r, "id")
 	to := "/admin/titles/" + id

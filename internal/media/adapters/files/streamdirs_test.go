@@ -132,6 +132,37 @@ func TestLinkUnchanged(t *testing.T) {
 	}
 }
 
+// Files past the 1 MiB comparison block: a difference in a later block, a
+// size that is an exact multiple of the block, a current file that is
+// longer. Only identical files are linked.
+func TestLinkUnchanged_LargeFiles(t *testing.T) {
+	const mib = 1 << 20
+	big := strings.Repeat("a", 3*mib+17)
+	later := big[:2*mib+5] + "b" + big[2*mib+6:] // differs only in the third block
+	exact := strings.Repeat("e", 2*mib)
+	exactOther := exact[:2*mib-1] + "f" // differs in the last byte of the last block
+	dir, st, src := linkSetup(t,
+		map[string]string{"same.m4s": big, "later.m4s": big, "exact.m4s": exact, "exact2.m4s": exact, "longer.m4s": big + "x"},
+		map[string]string{"same.m4s": big, "later.m4s": later, "exact.m4s": exact, "exact2.m4s": exactOther, "longer.m4s": big})
+	saved, err := st.LinkUnchanged(context.Background(), src, asset, "stream", func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int64(len(big) + len(exact)); saved != want {
+		t.Errorf("saved = %d, want %d (same.m4s and exact.m4s)", saved, want)
+	}
+	for f, linked := range map[string]bool{"same.m4s": true, "exact.m4s": true, "later.m4s": false, "exact2.m4s": false, "longer.m4s": false} {
+		curIno, _ := inode(t, filepath.Join(dir, "encoded", asset, "stream", f))
+		ino, _ := inode(t, filepath.Join(src, f))
+		if (ino == curIno) != linked {
+			t.Errorf("%s: linked %v, want %v", f, ino == curIno, linked)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(src, "later.m4s")); string(b) != later {
+		t.Error("later.m4s lost its own bytes")
+	}
+}
+
 func TestLinkUnchanged_NoCurrent(t *testing.T) {
 	_, st, src := linkSetup(t, nil, map[string]string{"a.m4s": "A"})
 	for _, cur := range []string{"", "..", "stream-01"} {
