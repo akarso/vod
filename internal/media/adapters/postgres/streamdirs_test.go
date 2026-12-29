@@ -177,7 +177,7 @@ func TestReserveStreamDir_NamesLegacyCurrent(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE asset_stream_dirs SET dir = 'stream' WHERE asset_id = $1`, a.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	c := claim(t, js)
@@ -224,7 +224,7 @@ func TestReady_MarksCurrentRetiresPrevious(t *testing.T) {
 	ctx := context.Background()
 	a := uploaded(t, r, pool, "wesele")
 	toReady(t, js)
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	c := claim(t, js)
@@ -248,7 +248,7 @@ func TestReady_DirGone(t *testing.T) {
 	ctx := context.Background()
 	a := uploaded(t, r, pool, "wesele")
 	toReady(t, js)
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	c := claim(t, js)

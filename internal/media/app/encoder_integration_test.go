@@ -221,7 +221,7 @@ func TestEncoderIntegration_Subtitles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := it.repo.SetSubtitle(ctx, a.ID, "pl", p, ""); err != nil {
+	if _, err := it.repo.SetSubtitle(ctx, a.ID, "pl", p, ""); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := it.enc.Step(ctx); !ok || err != nil {
@@ -259,7 +259,7 @@ func TestEncoderIntegration_Reencode(t *testing.T) {
 		t.Fatalf("Step = %v, %v", ok, err)
 	}
 	p, _ := domain.ParseSubtitles([]byte("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nRaz\n"))
-	if err := it.repo.SetSubtitle(ctx, a.ID, "pl", p, ""); err != nil {
+	if _, err := it.repo.SetSubtitle(ctx, a.ID, "pl", p, ""); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := it.enc.Step(ctx); !ok || err != nil { // the repack
@@ -321,7 +321,7 @@ func TestEncoderIntegration_RepackAddsOnlySubtitleBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := it.repo.SetSubtitle(ctx, a.ID, "pl", p, ""); err != nil {
+	if _, err := it.repo.SetSubtitle(ctx, a.ID, "pl", p, ""); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := it.enc.Step(ctx); !ok || err != nil {

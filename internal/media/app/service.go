@@ -59,11 +59,13 @@ type Repository interface {
 	// SetSubtitle stores (or replaces) an asset's subtitles in lang, and
 	// queues a repack of a ready asset; a superseded or unknown asset is
 	// domain.ErrJobState. DeleteSubtitle and CopySubtitles likewise.
-	SetSubtitle(ctx context.Context, assetID, lang string, p domain.ParsedSubtitles, by string) error
-	DeleteSubtitle(ctx context.Context, assetID, lang string) error
+	// live: the change was made to the ready recording, and the repack
+	// that carries it to viewers is queued or running.
+	SetSubtitle(ctx context.Context, assetID, lang string, p domain.ParsedSubtitles, by string) (live bool, err error)
+	DeleteSubtitle(ctx context.Context, assetID, lang string) (live bool, err error)
 	// CopySubtitles copies every language from the newest older asset of
 	// the title that has subtitles, and reports how many (0: none).
-	CopySubtitles(ctx context.Context, toAssetID, by string) (int, error)
+	CopySubtitles(ctx context.Context, toAssetID, by string) (n int, live bool, err error)
 	// Subtitles lists an asset's subtitles by language.
 	Subtitles(ctx context.Context, assetID string) ([]domain.SubtitleInfo, error)
 	// HasOlderSubtitles: an older asset of the title has subtitles to copy.
@@ -492,43 +494,43 @@ func (s *Service) editable(ctx context.Context, titleID, assetID string) (*domai
 
 // UploadSubtitles stores a subtitle file for one of the title's editable
 // recordings. A refused file is a *domain.SubtitleError.
-func (s *Service) UploadSubtitles(ctx context.Context, titleID, assetID, lang string, data []byte, by string) error {
+func (s *Service) UploadSubtitles(ctx context.Context, titleID, assetID, lang string, data []byte, by string) (live bool, err error) {
 	if !slices.Contains(s.langs, lang) {
-		return ErrSubtitleLang
+		return false, ErrSubtitleLang
 	}
 	a, err := s.editable(ctx, titleID, assetID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	p, err := domain.ParseSubtitles(data)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := p.Fits(a.DurationMS); err != nil {
-		return err
+		return false, err
 	}
 	return s.repo.SetSubtitle(ctx, a.ID, lang, p, by)
 }
 
 // DeleteSubtitles removes a recording's subtitles in lang.
-func (s *Service) DeleteSubtitles(ctx context.Context, titleID, assetID, lang string) error {
+func (s *Service) DeleteSubtitles(ctx context.Context, titleID, assetID, lang string) (live bool, err error) {
 	a, err := s.editable(ctx, titleID, assetID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	return s.repo.DeleteSubtitle(ctx, a.ID, lang)
 }
 
 // CopySubtitles copies the subtitles of the title's newest older recording
 // that has some; with none, domain.ErrJobState.
-func (s *Service) CopySubtitles(ctx context.Context, titleID, assetID, by string) error {
+func (s *Service) CopySubtitles(ctx context.Context, titleID, assetID, by string) (live bool, err error) {
 	a, err := s.editable(ctx, titleID, assetID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	n, err := s.repo.CopySubtitles(ctx, a.ID, by)
+	n, live, err := s.repo.CopySubtitles(ctx, a.ID, by)
 	if err == nil && n == 0 {
-		return domain.ErrJobState
+		return false, domain.ErrJobState
 	}
-	return err
+	return live, err
 }

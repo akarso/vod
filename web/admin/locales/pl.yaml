@@ -185,6 +185,9 @@ titles:
     subtitles_saved: Zapisano napisy.
     subtitles_deleted: Usunięto napisy.
     subtitles_copied: Skopiowano napisy z poprzedniego nagrania.
+    subtitles_saved_live: Zapisano napisy. Strumień zaktualizuje się za chwilę; widzowie, którzy już oglądają, zobaczą nowe napisy przy następnym otwarciu odtwarzacza.
+    subtitles_deleted_live: Usunięto napisy. Strumień zaktualizuje się za chwilę; widzowie, którzy już oglądają, przestaną je widzieć przy następnym otwarciu odtwarzacza.
+    subtitles_copied_live: Skopiowano napisy z poprzedniego nagrania. Strumień zaktualizuje się za chwilę; widzowie, którzy już oglądają, zobaczą je przy następnym otwarciu odtwarzacza.
 err:
   required: To pole jest wymagane.
   too_long: Tekst jest za długi.

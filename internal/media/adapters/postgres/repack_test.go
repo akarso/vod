@@ -16,7 +16,7 @@ func TestJobs_RepackOfReadyKeepsItReady(t *testing.T) {
 	ctx := context.Background()
 	a := uploaded(t, r, pool, "wesele")
 	toReady(t, js)
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	before := eventTypes(t, pool)
@@ -56,7 +56,7 @@ func TestJobs_ReadyRequeuesOnSubtitlesChange(t *testing.T) {
 		t.Fatalf("Subtitles = %v, %d, %v", subs, n, err)
 	}
 	// the editor changes them while the encoder packages
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := readyIn(ctx, js, c.Job.ID, c.Token, n); err != nil {
@@ -91,7 +91,7 @@ func TestJobs_ReadyCancelsRepackOfReplaced(t *testing.T) {
 	if _, err := js.MarkEncoded(ctx, c.Job.ID, c.Token, encodeRes); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetSubtitle(ctx, old.ID, "pl", parsed(t, vtt2), ""); err != nil { // repack queued for the old one
+	if _, err := r.SetSubtitle(ctx, old.ID, "pl", parsed(t, vtt2), ""); err != nil { // repack queued for the old one
 		t.Fatal(err)
 	}
 	failedBefore := eventTypes(t, pool)[postgres.EventEncodingFailed]
@@ -111,7 +111,7 @@ func TestJobs_SubtitlesReturnsBodiesAndRev(t *testing.T) {
 	ctx := context.Background()
 	a := uploaded(t, r, pool, "wesele")
 	for _, l := range []string{"pl", "en"} {
-		if err := r.SetSubtitle(ctx, a.ID, l, parsed(t, vtt2), ""); err != nil {
+		if _, err := r.SetSubtitle(ctx, a.ID, l, parsed(t, vtt2), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -133,7 +133,7 @@ func TestRepo_RetryRepackOfReady(t *testing.T) {
 	if err := r.Retry(ctx, a.ID, ""); !errors.Is(err, domain.ErrJobState) {
 		t.Fatalf("Retry after a succeeded job = %v", err)
 	}
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	c := claim(t, js)

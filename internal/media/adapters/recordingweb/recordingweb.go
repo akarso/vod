@@ -27,9 +27,11 @@ type Service interface {
 	Status(ctx context.Context, titleID string) (app.RecordingStatus, error)
 	CancelJob(ctx context.Context, titleID string) error
 	RetryJob(ctx context.Context, titleID, by string) error
-	UploadSubtitles(ctx context.Context, titleID, assetID, lang string, data []byte, by string) error
-	DeleteSubtitles(ctx context.Context, titleID, assetID, lang string) error
-	CopySubtitles(ctx context.Context, titleID, assetID, by string) error
+	// The subtitle changes report whether they reach viewers (a repack of
+	// the watched recording is queued).
+	UploadSubtitles(ctx context.Context, titleID, assetID, lang string, data []byte, by string) (live bool, err error)
+	DeleteSubtitles(ctx context.Context, titleID, assetID, lang string) (live bool, err error)
+	CopySubtitles(ctx context.Context, titleID, assetID, by string) (live bool, err error)
 }
 
 // Deps are what the routes need from the composition root.
@@ -221,11 +223,15 @@ const subtitleForm = domain.MaxSubtitleBytes + 64<<10
 
 // subtitlesDone goes back to the title page's subtitles: with ok on
 // success, with the file's error and line when it was refused.
-func (w *Web) subtitlesDone(rw http.ResponseWriter, r *http.Request, ok string, err error) {
+// subtitlesDone redirects to the title page; ok is the flash of a change,
+// with "_live" when it reaches viewers.
+func (w *Web) subtitlesDone(rw http.ResponseWriter, r *http.Request, ok string, live bool, err error) {
 	id := chi.URLParam(r, "id")
 	to := "/admin/titles/" + id
 	var se *domain.SubtitleError
 	switch {
+	case err == nil && live:
+		to += "?ok=" + ok + "_live"
 	case err == nil:
 		to += "?ok=" + ok
 	case errors.As(err, &se):
@@ -248,34 +254,34 @@ func (w *Web) uploadSubtitles(rw http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &mbe) {
 			code = domain.SubTooLarge
 		}
-		w.subtitlesDone(rw, r, "", &domain.SubtitleError{Code: code})
+		w.subtitlesDone(rw, r, "", false, &domain.SubtitleError{Code: code})
 		return
 	}
 	f, _, err := r.FormFile("file")
 	if err != nil {
-		w.subtitlesDone(rw, r, "", &domain.SubtitleError{Code: "no_file"})
+		w.subtitlesDone(rw, r, "", false, &domain.SubtitleError{Code: "no_file"})
 		return
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, domain.MaxSubtitleBytes+1))
 	if err != nil {
-		w.subtitlesDone(rw, r, "", err)
+		w.subtitlesDone(rw, r, "", false, err)
 		return
 	}
 	p, _ := admin.PrincipalFrom(r.Context())
-	err = w.d.Service.UploadSubtitles(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "asset"), r.FormValue("lang"), data, p.ID)
-	w.subtitlesDone(rw, r, "subtitles_saved", err)
+	live, err := w.d.Service.UploadSubtitles(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "asset"), r.FormValue("lang"), data, p.ID)
+	w.subtitlesDone(rw, r, "subtitles_saved", live, err)
 }
 
 func (w *Web) deleteSubtitles(rw http.ResponseWriter, r *http.Request) {
-	err := w.d.Service.DeleteSubtitles(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "asset"), chi.URLParam(r, "lang"))
-	w.subtitlesDone(rw, r, "subtitles_deleted", err)
+	live, err := w.d.Service.DeleteSubtitles(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "asset"), chi.URLParam(r, "lang"))
+	w.subtitlesDone(rw, r, "subtitles_deleted", live, err)
 }
 
 func (w *Web) copySubtitles(rw http.ResponseWriter, r *http.Request) {
 	p, _ := admin.PrincipalFrom(r.Context())
-	err := w.d.Service.CopySubtitles(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "asset"), p.ID)
-	w.subtitlesDone(rw, r, "subtitles_copied", err)
+	live, err := w.d.Service.CopySubtitles(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "asset"), p.ID)
+	w.subtitlesDone(rw, r, "subtitles_copied", live, err)
 }
 
 // SubtitleWarning: "live" when the recording viewers watch has no

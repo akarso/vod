@@ -716,6 +716,15 @@ func TestTitles_SubtitleErrorFlash(t *testing.T) {
 	if body := e.get(t, "/admin/titles/"+id+"?ok=subtitles_saved").Body.String(); !strings.Contains(body, "Zapisano napisy.") {
 		t.Error("no flash for saved subtitles")
 	}
+	for k, want := range map[string]string{
+		"subtitles_saved_live":   "Zapisano napisy. Strumień zaktualizuje się za chwilę; widzowie, którzy już oglądają, zobaczą nowe napisy przy następnym otwarciu odtwarzacza.",
+		"subtitles_deleted_live": "Usunięto napisy. Strumień zaktualizuje się za chwilę; widzowie, którzy już oglądają, przestaną je widzieć przy następnym otwarciu odtwarzacza.",
+		"subtitles_copied_live":  "Skopiowano napisy z poprzedniego nagrania. Strumień zaktualizuje się za chwilę; widzowie, którzy już oglądają, zobaczą je przy następnym otwarciu odtwarzacza.",
+	} {
+		if body := e.get(t, "/admin/titles/"+id+"?ok="+k).Body.String(); !strings.Contains(body, want) {
+			t.Errorf("no flash for %s", k)
+		}
+	}
 }
 
 func TestTitles_Repacking(t *testing.T) {

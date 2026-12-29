@@ -25,6 +25,7 @@ import (
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/akarso/vod/internal/platform/testnginx"
 )
@@ -35,6 +36,61 @@ type previewEnv struct {
 	nginx   string          // base URL of nginx in front of serve
 	logs    func() string
 	title   string
+	asset   string
+	storage string
+	srv     *testnginx.Server
+}
+
+// runEncoder runs the encoder until done reports true.
+func runEncoder(t *testing.T, a app, what string, done func() bool) {
+	t.Helper()
+	enc := exec.Command(a.bin, "encoder")
+	enc.Env = a.env
+	var encLog strings.Builder
+	enc.Stdout, enc.Stderr = &encLog, &encLog
+	if err := enc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = enc.Process.Signal(os.Interrupt); _ = enc.Wait() }()
+	deadline := time.Now().Add(3 * time.Minute)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not done:\n%s", what, encLog.String())
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// streamFiles reads encoded/<asset>/<dir> as nginx's files.
+func streamFiles(t *testing.T, storage, asset, dir string) map[string][]byte {
+	t.Helper()
+	files := map[string][]byte{}
+	if err := filepath.WalkDir(filepath.Join(storage, "encoded", asset, dir), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(storage, p)
+		files["/srv/vod/storage/"+filepath.ToSlash(rel)] = b
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// currentDir is the recording's current stream directory.
+func currentDir(t *testing.T, a app, asset string) string {
+	t.Helper()
+	var dir string
+	err := a.db.QueryRow(context.Background(), `SELECT dir FROM asset_stream_dirs WHERE asset_id = $1 AND state = 'current'`, asset).Scan(&dir)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 // setupPreview encodes a 30 s clip with the real encoder (ffmpeg + packager,
@@ -75,56 +131,21 @@ func setupPreview(t *testing.T) previewEnv {
 	if _, err := a.db.Exec(ctx, `INSERT INTO encoding_jobs (id, asset_id, state, created_at) VALUES ($1, $2, 'queued', now())`, uuid.NewString(), asset); err != nil {
 		t.Fatal(err)
 	}
-	enc := exec.Command(a.bin, "encoder")
-	enc.Env = a.env
-	var encLog strings.Builder
-	enc.Stdout, enc.Stderr = &encLog, &encLog
-	if err := enc.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = enc.Process.Signal(os.Interrupt); _ = enc.Wait() }()
-	deadline := time.Now().Add(3 * time.Minute)
-	for {
+	runEncoder(t, a, "first encoding", func() bool {
 		var state string
 		if err := a.db.QueryRow(ctx, `SELECT state FROM assets WHERE id = $1`, asset).Scan(&state); err != nil {
 			t.Fatal(err)
 		}
-		if state == "ready" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("recording not ready (state %s):\n%s", state, encLog.String())
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-
-	files := map[string][]byte{}
-	var dir string
-	if err := a.db.QueryRow(ctx, `SELECT dir FROM asset_stream_dirs WHERE asset_id = $1 AND state = 'current'`, asset).Scan(&dir); err != nil {
-		t.Fatal(err)
-	}
-	streamDir := filepath.Join(storage, "encoded", asset, dir)
-	if err := filepath.WalkDir(streamDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(storage, p)
-		files["/srv/vod/storage/"+filepath.ToSlash(rel)] = b
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+		return state == "ready"
+	})
+	files := streamFiles(t, storage, asset, currentDir(t, a, asset))
 	target, _ := url.Parse(a.base)
-	base, logs := testnginx.Start(t, testnginx.Options{Upstream: httputil.NewSingleHostReverseProxy(target), Secret: e2eStreamSecret, Files: files})
+	srv := testnginx.Run(t, testnginx.Options{Upstream: httputil.NewSingleHostReverseProxy(target), Secret: e2eStreamSecret, Files: files})
 	// Same host as serve (cookies are per host, not per port): signing in on serve signs in through nginx too.
-	base = strings.Replace(base, "localhost", "127.0.0.1", 1)
+	base := strings.Replace(srv.Base, "localhost", "127.0.0.1", 1)
 	bctx := browser(t)
 	signInAdmin(t, a, bctx, "editor@example.pl", 1)
-	return previewEnv{a: a, browser: bctx, nginx: base, logs: logs, title: title}
+	return previewEnv{a: a, browser: bctx, nginx: base, logs: srv.Logs, title: title, asset: asset, storage: storage, srv: srv}
 }
 
 // openTitle opens the title page through nginx in a new tab of the signed-in browser.
@@ -554,4 +575,99 @@ func TestPreview(t *testing.T) {
 			t.Fatalf("message = %q", text)
 		}
 	})
+
+	// Subtitles added while the preview plays: the repack publishes
+	// stream-2 next to stream-1. The open preview plays on from stream-1
+	// through renewals; nginx never answers it 403, 404 or 5xx. A new
+	// opening plays stream-2.
+	t.Run("KeepsPlayingThroughRepack", func(t *testing.T) {
+		if d := currentDir(t, p.a, p.asset); d != "stream-1" {
+			t.Fatalf("current dir before = %q", d)
+		}
+		ctx := p.openTitle(t)
+		renewals := countRenewals(ctx, nil)
+		before := len(p.logs())
+		var ok bool
+		if err := chromedp.Run(ctx,
+			fetch.Enable().WithPatterns(renewPattern),
+			chromedp.Click(`.preview-open`),
+			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
+		); err != nil {
+			t.Fatal(err)
+		}
+		sid := newestSession(t, p.a)
+
+		vtt := filepath.Join(t.TempDir(), "pl.vtt")
+		if err := os.WriteFile(vtt, []byte("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nZażółć gęślą jaźń\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		editor := p.openTitle(t)
+		if err := chromedp.Run(editor,
+			chromedp.SetUploadFiles(`#sub-file-`+p.asset, []string{vtt}, chromedp.ByQuery),
+			chromedp.Submit(`#sub-file-`+p.asset, chromedp.ByQuery),
+			// the flash of a change viewers get (the page is a new document)
+			chromedp.WaitVisible(`//*[contains(text(), 'Strumień zaktualizuje się za chwilę')]`, chromedp.BySearch),
+		); err != nil {
+			t.Fatalf("subtitle upload: %v", err)
+		}
+		runEncoder(t, p.a, "repack", func() bool { return currentDir(t, p.a, p.asset) == "stream-2" })
+		p.srv.Copy(streamFiles(t, p.storage, p.asset, "stream-2"))
+
+		// back to the start: every segment is fetched again, with links renewed for stream-1
+		n0 := renewals()
+		if err := chromedp.Run(ctx,
+			chromedp.Evaluate(`document.querySelector('.preview-video').currentTime = 1; true`, &ok),
+			chromedp.Sleep(9*time.Second),
+			chromedp.Poll(`(() => { const v = document.querySelector('.preview-video'); return v.currentTime > 5 && !v.paused; })()`, nil, chromedp.WithPollingTimeout(10*time.Second)),
+		); err != nil {
+			t.Fatalf("the open preview stopped after the repack: %v", err)
+		}
+		if renewals() <= n0 {
+			t.Fatal("no renewal after the repack")
+		}
+		lines := sessionLines(p.logs()[before:], sid)
+		if len(lines) == 0 {
+			t.Fatal("no stream requests of the open preview in nginx's log")
+		}
+		for _, l := range lines {
+			if l.dir != "stream-1" || (l.status != "200" && l.status != "410") {
+				t.Errorf("open preview: %s %s", l.status, l.dir)
+			}
+		}
+
+		again := p.openTitle(t)
+		if err := chromedp.Run(again, chromedp.Click(`.preview-open`), chromedp.Evaluate(awaitPlaying, &ok, awaitPromise)); err != nil {
+			t.Fatalf("new preview: %v", err)
+		}
+		sid2 := newestSession(t, p.a)
+		lines = sessionLines(p.logs()[before:], sid2)
+		if len(lines) == 0 || lines[0].dir != "stream-2" || lines[0].status != "200" {
+			t.Fatalf("new preview's requests: %+v", lines)
+		}
+	})
+}
+
+// newestSession is the id of the playback session opened last.
+func newestSession(t *testing.T, a app) string {
+	t.Helper()
+	var sid string
+	if err := a.db.QueryRow(context.Background(), `SELECT id FROM playback_sessions ORDER BY created_at DESC LIMIT 1`).Scan(&sid); err != nil {
+		t.Fatal(err)
+	}
+	return sid
+}
+
+type streamLine struct{ status, dir string }
+
+var streamLogLine = regexp.MustCompile(`\] (\d{3}) sid=(\S+) asset=\S+ ([^/\s]+)/`)
+
+// sessionLines are the stream requests of session sid in nginx's log.
+func sessionLines(log, sid string) []streamLine {
+	var out []streamLine
+	for _, m := range streamLogLine.FindAllStringSubmatch(log, -1) {
+		if m[2] == sid {
+			out = append(out, streamLine{status: m[1], dir: m[3]})
+		}
+	}
+	return out
 }
