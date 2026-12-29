@@ -1,0 +1,113 @@
+// Package postgres stores playback sessions and reads recordings.
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/akarso/vod/internal/playback/adapters/postgres/gen"
+	"github.com/akarso/vod/internal/playback/app"
+	"github.com/akarso/vod/internal/playback/domain"
+)
+
+var (
+	_ app.Sessions   = (*Sessions)(nil)
+	_ app.Recordings = (*Recordings)(nil)
+)
+
+// Sessions implements app.Sessions.
+type Sessions struct{ q *gen.Queries }
+
+func NewSessions(pool *pgxpool.Pool) *Sessions { return &Sessions{q: gen.New(pool)} }
+
+func (s *Sessions) Create(ctx context.Context, x domain.Session) error {
+	ids, err := parseIDs(x.AccountID, x.TitleID, x.AssetID)
+	if err != nil {
+		return err
+	}
+	if err := s.q.CreateSession(ctx, gen.CreateSessionParams{
+		ID: x.ID, Kind: string(x.Kind), AccountID: ids[0], TitleID: ids[1], AssetID: ids[2],
+		StreamDir: x.StreamDir, CreatedAt: x.CreatedAt,
+	}); err != nil {
+		return fmt.Errorf("playback: create session: %w", err)
+	}
+	return nil
+}
+
+func (s *Sessions) Get(ctx context.Context, id string) (*domain.Session, error) {
+	rows, err := s.q.GetSession(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("playback: get session: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	r := rows[0]
+	return &domain.Session{
+		ID: r.ID, Kind: domain.Kind(r.Kind), AccountID: r.AccountID.String(), TitleID: r.TitleID.String(),
+		AssetID: r.AssetID.String(), StreamDir: r.StreamDir, CreatedAt: r.CreatedAt,
+	}, nil
+}
+
+func (s *Sessions) CountSince(ctx context.Context, accountID string, since time.Time) (int, error) {
+	ids, err := parseIDs(accountID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := s.q.CountSessionsSince(ctx, gen.CountSessionsSinceParams{AccountID: ids[0], CreatedAt: since})
+	if err != nil {
+		return 0, fmt.Errorf("playback: count sessions: %w", err)
+	}
+	return int(n), nil
+}
+
+// Recordings implements app.Recordings, reading the media module's assets table.
+type Recordings struct{ q *gen.Queries }
+
+func NewRecordings(pool *pgxpool.Pool) *Recordings { return &Recordings{q: gen.New(pool)} }
+
+func (r *Recordings) Playing(ctx context.Context, titleID string) (string, error) {
+	id, err := uuid.Parse(titleID)
+	if err != nil {
+		return "", nil
+	}
+	rows, err := r.q.PlayingRecording(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("playback: playing recording: %w", err)
+	}
+	if len(rows) == 0 {
+		return "", nil
+	}
+	return rows[0].String(), nil
+}
+
+func (r *Recordings) State(ctx context.Context, assetID string) (string, string, error) {
+	id, err := uuid.Parse(assetID)
+	if err != nil {
+		return "", "", nil
+	}
+	rows, err := r.q.RecordingState(ctx, id)
+	if err != nil {
+		return "", "", fmt.Errorf("playback: recording state: %w", err)
+	}
+	if len(rows) == 0 {
+		return "", "", nil
+	}
+	return rows[0].State, rows[0].TitleID.String(), nil
+}
+
+func parseIDs(ss ...string) ([]uuid.UUID, error) {
+	out := make([]uuid.UUID, len(ss))
+	for i, s := range ss {
+		u, err := uuid.Parse(s)
+		if err != nil {
+			return nil, fmt.Errorf("playback: bad id %q", s)
+		}
+		out[i] = u
+	}
+	return out, nil
+}
