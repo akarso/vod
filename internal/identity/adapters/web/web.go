@@ -71,7 +71,7 @@ func (w *Web) Mount(r chi.Router) error {
 		r.Handle("/static/*", http.StripPrefix("/admin/static/", noListing(http.FileServerFS(w.AdminStatic))))
 		r.Get("/login", w.adminLoginForm)
 		r.With(w.SameOrigin).Post("/login", w.adminLoginSubmit)
-		r.With(noReferrer).Get("/login/verify", w.adminVerifyPage)
+		r.With(originReferrer).Get("/login/verify", w.adminVerifyPage)
 		r.With(w.SameOrigin).Post("/login/verify", w.adminVerifySubmit)
 		r.With(w.SameOrigin).Post("/logout", w.adminLogout)
 		r.With(w.RequireAdmin).Get("/", w.adminDashboard)
@@ -107,7 +107,7 @@ func (w *Web) Mount(r chi.Router) error {
 		}
 		r.With(noStore).Get(login, w.viewerLoginForm(l))
 		r.With(w.SameOrigin, noStore).Post(login, w.viewerLoginSubmit(l))
-		r.With(noReferrer, noStore).Get(login+"/verify", w.viewerVerifyPage(l))
+		r.With(originReferrer, noStore).Get(login+"/verify", w.viewerVerifyPage(l))
 		r.With(w.SameOrigin, noStore).Post(login+"/verify", w.viewerVerifySubmit(l))
 		r.With(noStore).Get(acct, w.viewerAccount(l))
 		r.With(w.SameOrigin, noStore).Post(acct+"/logout", w.viewerLogout(l))
@@ -131,10 +131,13 @@ func frameDeny(next http.Handler) http.Handler {
 	})
 }
 
-// noReferrer keeps a token in the URL from leaking through the Referer header.
-func noReferrer(next http.Handler) http.Handler {
+// originReferrer keeps a token in the URL from leaking through the Referer header:
+// requests from the page carry at most the site's origin, never its path or query.
+// Not no-referrer: with it the browser sends the page's own form with "Origin: null",
+// and over plain HTTP on a host name (no Sec-Fetch-Site there) SameOrigin refuses it.
+func originReferrer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		rw.Header().Set("Referrer-Policy", "no-referrer")
+		rw.Header().Set("Referrer-Policy", "strict-origin")
 		next.ServeHTTP(rw, r)
 	})
 }

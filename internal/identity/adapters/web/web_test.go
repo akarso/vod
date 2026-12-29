@@ -179,7 +179,7 @@ func TestVerifyGETDoesNotSpendTheToken(t *testing.T) {
 		if rec.Code != 200 || cookieOf(rec, "vod_admin") != nil || !strings.Contains(rec.Body.String(), `name="token"`) {
 			t.Fatalf("GET %d: %d cookie=%v", i, rec.Code, cookieOf(rec, "vod_admin"))
 		}
-		if rec.Header().Get("Referrer-Policy") != "no-referrer" {
+		if rec.Header().Get("Referrer-Policy") != "strict-origin" {
 			t.Fatal("verify page must not leak the token in Referer")
 		}
 	}
