@@ -114,6 +114,20 @@
     <p>{{ t "titles.recording_not_processed" }}</p>
     {{ end }}
     {{ if .PlayingSince }}<p>{{ printf (t "titles.recording_playing_previous") .PlayingSince }}</p>{{ end }}
+    {{ if or (eq .Status "ready") (eq .Status "repacking") .PlayingSince }}
+    <div class="preview" data-msg-close="{{ t "titles.preview_close" }}"
+      data-msg-unsupported="{{ t "titles.preview_unsupported" }}" data-msg-unavailable="{{ t "titles.preview_unavailable" }}"
+      data-msg-auth="{{ t "titles.preview_error.auth" }}" data-msg-forbidden="{{ t "titles.preview_error.forbidden" }}"
+      data-msg-gone="{{ t "titles.preview_error.gone" }}" data-msg-limit="{{ t "titles.preview_error.limit" }}"
+      data-msg-network="{{ t "titles.preview_error.network" }}" data-msg-refresh="{{ t "titles.preview_error.refresh" }}">
+      <button type="button" class="preview-open" data-title="{{ $.ID }}">{{ t "titles.preview" }}</button>
+      <p class="error preview-msg" role="alert" hidden></p>
+      <div class="preview-player" hidden>
+        <div class="preview-box"><video class="preview-video" playsinline></video></div>
+        <button type="button" class="preview-close">{{ t "titles.preview_close" }}</button>
+      </div>
+    </div>
+    {{ end }}
     {{ if .EncoderDown }}<p class="error">{{ t "titles.recording_encoder_down" }}</p>{{ end }}
     {{ if .CanCancel }}
     <form method="post" action="/admin/titles/{{ $.ID }}/recording/cancel"><button type="submit">{{ t "titles.recording_cancel_job" }}</button></form>
@@ -256,4 +270,8 @@
   <script defer src="{{ asset "upload.js" }}"></script>
 {{- end }}{{ if .Has }}
   <script defer src="{{ asset "recording.js" }}"></script>
+{{- end }}{{ if and .Has (or (eq .Status "ready") (eq .Status "repacking") .PlayingSince) }}
+  <link rel="stylesheet" href="{{ asset "vendor/shaka-controls.css" }}">
+  <script defer src="{{ asset "vendor/shaka-player.ui.js" }}"></script>
+  <script defer src="{{ asset "preview.js" }}"></script>
 {{- end }}{{ end }}{{ end }}

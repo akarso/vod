@@ -88,6 +88,17 @@ titles:
   recording_encoder_down: The encoder does not respond; check the vod-encoder service.
   recording_cancel_job: Cancel processing
   recording_retry: Retry
+  preview: Preview
+  preview_close: Close preview
+  preview_unsupported: This browser cannot play the preview. Update it or use another one.
+  preview_unavailable: The stream does not answer. Without nginx the preview does not work (see README).
+  preview_error:
+    auth: The panel session has expired. Sign in again.
+    forbidden: No access to the preview.
+    gone: The recording is no longer available. Refresh the page.
+    limit: Too many previews opened. Try again shortly.
+    network: Connection problem. Try again.
+    refresh: Refresh the page to continue.
   recording_refresh: Refresh
   recording_error:
     unreadable: The file could not be read. Is it really a video recording?
