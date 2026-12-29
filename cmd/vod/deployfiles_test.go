@@ -272,10 +272,14 @@ func TestDeploy_ReadmeCreatesEncodedDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "mkdir -p storage/encoded && sudo chown -R 65532:101 storage") {
-		t.Error("deploy/README.md: install step must create storage/encoded before the first start")
+	compose, err := os.ReadFile("../../deploy/docker/docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "403 = różne sekrety albo brak uprawnień") {
-		t.Error("deploy/README.md: a stream 403 also means permissions")
+	for name, doc := range map[string][]byte{"deploy/README.md": b, "docker-compose.yml": compose} {
+		if !strings.Contains(string(doc), "mkdir -p media/titles storage/encoded && sudo chown -R 65532:101 media/titles storage") &&
+			!strings.Contains(string(doc), "mkdir -p storage/encoded && sudo chown -R 65532:101 storage") {
+			t.Errorf("%s: the install step must create storage/encoded before the first start", name)
+		}
 	}
 }

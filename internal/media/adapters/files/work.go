@@ -86,10 +86,7 @@ func (s *Storage) Publish(workDir, assetID string) error {
 	if err := s.root.Rename(rel, dst); err != nil {
 		return fmt.Errorf("storage: %w", err)
 	}
-	if err := s.root.Chmod(dst, streamDirMode); err != nil { // nginx passes through it
-		return fmt.Errorf("storage: %w", err)
-	}
-	return nil
+	return s.passable(dst)
 }
 
 // EncodedPath is the absolute path of encoded/<assetID>.
@@ -121,8 +118,8 @@ func (s *Storage) PublishStream(streamDir, assetID string) error {
 	if _, err := setModes(s.root, rel, -1); err != nil {
 		return err
 	}
-	if err := s.root.Chmod(enc, streamDirMode); err != nil { // nginx passes through it
-		return fmt.Errorf("storage: %w", err)
+	if err := s.passable(enc); err != nil {
+		return err
 	}
 	dst := path.Join(enc, domain.StreamDir)
 	var aside string
@@ -256,4 +253,16 @@ func (s *Storage) ThumbPath(assetID string) (string, error) {
 		return "", err
 	}
 	return s.abs(path.Join(name, "thumb.jpg")), nil
+}
+
+// passable gives encoded/ and the asset's directory 0750, whatever the umask:
+// nginx (the group) passes through them to the stream. Only the encoder calls
+// it (Publish, PublishStream); serve never changes modes.
+func (s *Storage) passable(assetDir string) error {
+	for _, d := range []string{EncodedDir, assetDir} {
+		if err := s.root.Chmod(d, streamDirMode); err != nil {
+			return fmt.Errorf("storage: %w", err)
+		}
+	}
+	return nil
 }

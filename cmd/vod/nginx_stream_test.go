@@ -27,6 +27,9 @@ func streamFiles() map[string][]byte {
 		encodedRoot + streamAsset + "/stream/master.m3u8":       []byte("#EXTM3U\n"),
 		encodedRoot + streamAsset + "/stream/v360/1.m4s":        []byte("seg"),
 		encodedRoot + streamAsset + "/stream-2/master.m3u8":     []byte("#EXTM3U\n"),
+		encodedRoot + streamAsset + "/stream-2/v360/1.m4s":      []byte("seg2"),
+		encodedRoot + streamAsset + "/stream/manifest.mpd":      []byte("<MPD/>"),
+		encodedRoot + streamAsset + "/stream/subs/pl.vtt":       []byte("WEBVTT\n"),
 		encodedRoot + streamAsset + "/stream.old-1/master.m3u8": []byte("#EXTM3U\n"),
 		encodedRoot + streamAsset + "/v360.mp4":                 []byte("rung"),
 		encodedRoot + "_check/stream/check.m3u8":                []byte("#EXTM3U\n"),
@@ -74,8 +77,17 @@ func TestNginx_StreamLinks(t *testing.T) {
 	if resp.StatusCode != 200 || body != "seg" || resp.Header.Get("Cache-Control") != "private, max-age=600" || resp.Header.Get("Content-Type") != "video/mp4" {
 		t.Errorf("segment: %d %q %q", resp.StatusCode, resp.Header.Get("Cache-Control"), resp.Header.Get("Content-Type"))
 	}
-	if resp, _ := get(t, base+signed(t, testStreamSecret, streamSID, streamAsset, "stream-2", now)+"master.m3u8"); resp.StatusCode != 200 {
+	ok2 := signed(t, testStreamSecret, streamSID, streamAsset, "stream-2", now)
+	if resp, _ := get(t, base+ok2+"master.m3u8"); resp.StatusCode != 200 {
 		t.Errorf("stream-2: %d", resp.StatusCode)
+	}
+	if resp, body := get(t, base+ok2+"v360/1.m4s"); resp.StatusCode != 200 || body != "seg2" {
+		t.Errorf("stream-2 segment: %d %q", resp.StatusCode, body)
+	}
+	for file, ct := range map[string]string{"manifest.mpd": "application/dash+xml", "subs/pl.vtt": "text/vtt"} {
+		if resp, _ := get(t, base+ok+file); resp.StatusCode != 200 || resp.Header.Get("Content-Type") != ct || resp.Header.Get("Cache-Control") != "no-cache" {
+			t.Errorf("%s: %d %q %q", file, resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Cache-Control"))
+		}
 	}
 
 	swapDir := strings.TrimSuffix(ok, "stream/") + "stream-2/" // the same link, another directory

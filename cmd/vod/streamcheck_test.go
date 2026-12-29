@@ -113,6 +113,15 @@ func TestStreamChecks_SecretAndFiles(t *testing.T) {
 		t.Errorf("0600 file: %+v", c)
 	}
 	_ = os.Chmod(filepath.Join(storage, "encoded", readyB, "stream", "master.m3u8"), 0o640)
+	// a fixed playlist with a segment still 0600: nginx would refuse the segment
+	seg := filepath.Join(storage, "encoded", readyB, "stream", "v360", "1.m4s")
+	_ = os.MkdirAll(filepath.Dir(seg), 0o750)
+	_ = os.WriteFile(seg, []byte("s"), 0o600)
+	_ = os.Chmod(seg, 0o600)
+	if c := checkNamed(t, streamChecks(t.Context(), cfg, ready, http.DefaultClient), "stream_files"); c.OK || !strings.Contains(c.Detail, readyB) {
+		t.Errorf("0600 segment: %+v", c)
+	}
+	_ = os.Chmod(seg, 0o640)
 	cfg.StreamSecret = strings.Repeat("s", 43)
 	cs = streamChecks(t.Context(), cfg, ready, http.DefaultClient)
 	if c := checkNamed(t, cs, "stream_files"); !c.OK {
@@ -144,5 +153,30 @@ func TestNewPlayback_WritesStreamCheck(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(storage, "encoded", "_check", "stream", "check.m3u8")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The check file is diagnostics only: if it cannot be written (full disk,
+// encoded/ not ours), serve starts anyway and says so; doctor reports the rest.
+func TestNewPlayback_CheckFileFailureIsNotFatal(t *testing.T) {
+	storage := t.TempDir()
+	enc := filepath.Join(storage, "encoded")
+	if err := os.MkdirAll(enc, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(enc, 0o500) // cannot create _check
+	t.Cleanup(func() { _ = os.Chmod(enc, 0o750) })
+	var logs strings.Builder
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	cfg := config.Config{StorageDir: storage, StreamSecret: strings.Repeat("s", 43), StreamTTL: 10 * time.Minute}
+	w, err := newPlayback(cfg, nil, func(h http.Handler) http.Handler { return h }, log)
+	if err != nil || w == nil {
+		t.Fatalf("newPlayback = %v, %v", w, err)
+	}
+	if !strings.Contains(logs.String(), "stream check file") {
+		t.Fatalf("no warning logged:\n%s", logs.String())
+	}
+	if info, _ := os.Stat(enc); info.Mode().Perm() != 0o500 {
+		t.Fatalf("serve changed encoded/ to %v; only the encoder sets modes", info.Mode().Perm())
 	}
 }

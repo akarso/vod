@@ -48,10 +48,6 @@ func NewStorage(dir string) (*Storage, error) {
 			return nil, fmt.Errorf("storage: %w", err)
 		}
 	}
-	// nginx (the group) passes through encoded/ to the streams, whatever the umask.
-	if err := root.Chmod(EncodedDir, streamDirMode); err != nil {
-		return nil, fmt.Errorf("storage: %w", err)
-	}
 	return &Storage{dir: abs, root: root}, nil
 }
 

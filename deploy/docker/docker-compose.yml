@@ -68,7 +68,7 @@ services:
       VOD_STREAM_SECRET: ${VOD_STREAM_SECRET:?set VOD_STREAM_SECRET, see deploy/README.md}
       VOD_NGINX_URL: http://nginx
     # The only directories the app writes to (storage also by the encoder), both owned by the image's user (create them first:
-    # mkdir -p media/titles storage && sudo chown 65532:101 media/titles storage):
+    # mkdir -p media/titles storage/encoded && sudo chown -R 65532:101 media/titles storage):
     # media/titles = images uploaded in the panel (served by nginx);
     # storage = recordings uploaded in the panel (never served; keep it outside media/).
     volumes:

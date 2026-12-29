@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -44,7 +45,7 @@ func filesCheck(ctx context.Context, storage string, ready func(context.Context)
 	}
 	var bad []string
 	for _, id := range ids {
-		if !pathReadable(storage, id, "stream", "master.m3u8") {
+		if !pathReadable(storage, id, "stream", "master.m3u8") || !treeReadable(filepath.Join(storage, "encoded", id, "stream")) {
 			bad = append(bad, id)
 		}
 	}
@@ -73,6 +74,27 @@ func pathReadable(storage string, parts ...string) bool {
 		}
 	}
 	return true
+}
+
+// treeReadable: every directory and file under dir is readable by the group
+// (a fixed playlist with 0600 segments still fails on the segments).
+func treeReadable(dir string) bool {
+	ok := true
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			ok = false
+		case d.IsDir():
+			ok = groupReadable(p, 0o050)
+		case d.Type().IsRegular():
+			ok = groupReadable(p, 0o040)
+		}
+		if !ok {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return ok
 }
 
 // groupReadable: p has the mode bits want for the group, and the process's group.

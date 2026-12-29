@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/base64"
 	"io/fs"
 	"net/http/httputil"
 	"net/url"
@@ -132,6 +133,43 @@ func (p previewEnv) openTitle(t *testing.T, before ...chromedp.Action) context.C
 	return ctx
 }
 
+var renewPattern = []*fetch.RequestPattern{{URLPattern: "*/admin/stream-sessions/*/renew"}}
+
+// countRenewals answers the paused renewal requests (enable fetch with
+// renewPattern): decide returns "fail" (connection failed), "hang" (never
+// answered), "401", or "" (sent on). It returns how many were sent on.
+func countRenewals(ctx context.Context, decide func(*fetch.EventRequestPaused) string) func() int {
+	var mu sync.Mutex
+	sent := 0
+	chromedp.ListenTarget(ctx, func(ev any) {
+		e, ok := ev.(*fetch.EventRequestPaused)
+		if !ok {
+			return
+		}
+		what := ""
+		if decide != nil {
+			what = decide(e)
+		}
+		go func() {
+			c := cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Target)
+			switch what {
+			case "hang":
+			case "fail":
+				_ = fetch.FailRequest(e.RequestID, network.ErrorReasonConnectionFailed).Do(c)
+			case "401":
+				_ = fetch.FulfillRequest(e.RequestID, 401).WithResponseHeaders([]*fetch.HeaderEntry{{Name: "Content-Type", Value: "application/json"}}).
+					WithBody(base64.StdEncoding.EncodeToString([]byte(`{"error":"auth"}`))).Do(c)
+			default:
+				mu.Lock()
+				sent++
+				mu.Unlock()
+				_ = fetch.ContinueRequest(e.RequestID).Do(c)
+			}
+		}()
+	})
+	return func() int { mu.Lock(); defer mu.Unlock(); return sent }
+}
+
 const awaitPlaying = `new Promise((res, rej) => {
   const v = document.querySelector('.preview-video');
   if (v.currentTime > 0 && !v.paused) return res(true);
@@ -144,14 +182,140 @@ func TestPreview(t *testing.T) {
 
 	t.Run("Plays", func(t *testing.T) {
 		ctx := p.openTitle(t)
+		var mu sync.Mutex
+		var foreign []string
+		seen := 0
+		chromedp.ListenTarget(ctx, func(ev any) {
+			if e, ok := ev.(*network.EventRequestWillBeSent); ok {
+				mu.Lock()
+				seen++
+				mu.Unlock()
+				u := e.Request.URL
+				if !strings.HasPrefix(u, p.nginx+"/") && !strings.HasPrefix(u, "data:") && !strings.HasPrefix(u, "blob:") {
+					mu.Lock()
+					foreign = append(foreign, u)
+					mu.Unlock()
+				}
+			}
+		})
 		var ok bool
 		if err := chromedp.Run(ctx,
+			network.Enable(),
 			chromedp.Click(`.preview-open`),
 			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
+			chromedp.Sleep(time.Second), // the controls render their text (and fonts)
 		); err != nil || !ok {
 			t.Fatalf("preview did not play: %v", err)
 		}
 		axe(t, ctx, "admin preview playing")
+		// nothing leaves the site (Shaka's CSS names a Google font)
+		mu.Lock()
+		defer mu.Unlock()
+		if seen == 0 {
+			t.Fatal("no requests seen: the listener is not working")
+		}
+		// headless may not paint the hidden controls (and so not fetch the font):
+		// no element of the player, pseudo-elements included, may ask for Roboto
+		var roboto []string
+		if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => {
+		  const box = document.querySelector('.preview-box'), out = [];
+		  for (const el of [box, ...box.querySelectorAll('*')])
+		    for (const pseudo of [null, '::before', '::after'])
+		      if (getComputedStyle(el, pseudo).fontFamily.includes('Roboto')) out.push(el.className + (pseudo || ''));
+		  return out.slice(0, 5);
+		})()`, &roboto)); err != nil {
+			t.Fatal(err)
+		}
+		if len(roboto) > 0 {
+			t.Errorf("player elements use Roboto (fetched from Google when painted): %v", roboto)
+		}
+		if len(foreign) > 0 {
+			t.Fatalf("requests to other origins: %v", foreign)
+		}
+	})
+
+	// The editor closes the preview and opens it again: a new session plays.
+	t.Run("CloseAndReopen", func(t *testing.T) {
+		ctx := p.openTitle(t)
+		var ok bool
+		if err := chromedp.Run(ctx,
+			chromedp.Click(`.preview-open`),
+			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
+			chromedp.Click(`.preview-close`),
+			chromedp.WaitVisible(`.preview-open`),
+			chromedp.Click(`.preview-open`),
+			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
+		); err != nil || !ok {
+			t.Fatalf("reopened preview did not play: %v", err)
+		}
+	})
+
+	// Default clock, TTL 6 s: links are renewed at half their lifetime, so
+	// nginx never sees an expired one.
+	t.Run("EarlyRenewal", func(t *testing.T) {
+		ctx := p.openTitle(t)
+		renewals := countRenewals(ctx, nil)
+		before := p.logs()
+		var ok bool
+		var at float64
+		if err := chromedp.Run(ctx,
+			fetch.Enable().WithPatterns(renewPattern),
+			chromedp.Click(`.preview-open`),
+			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
+			chromedp.Sleep(9*time.Second),
+			chromedp.Evaluate(`document.querySelector('.preview-video').currentTime = 22; true`, &ok),
+			chromedp.Poll(`document.querySelector('.preview-video').currentTime > 22.5`, nil, chromedp.WithPollingTimeout(10*time.Second)),
+			chromedp.Evaluate(`document.querySelector('.preview-video').currentTime`, &at),
+		); err != nil {
+			t.Fatalf("playback with early renewals: %v", err)
+		}
+		if n := renewals(); n < 1 { // renewal rides on requests, which come in bursts
+			t.Fatalf("no renewal in 9 s with a 6 s link")
+		}
+		if strings.Contains(strings.TrimPrefix(p.logs(), before), "] 410 sid=") {
+			t.Fatalf("an expired link reached nginx despite early renewal:\n%s", p.logs())
+		}
+	})
+
+	// The early renewal hangs (serve unreachable): requests keep going with
+	// the link that still works instead of waiting for it.
+	t.Run("EarlyRenewalDoesNotBlock", func(t *testing.T) {
+		ctx := p.openTitle(t)
+		countRenewals(ctx, func(*fetch.EventRequestPaused) string { return "hang" })
+		var ok bool
+		if err := chromedp.Run(ctx,
+			fetch.Enable().WithPatterns(renewPattern),
+			chromedp.Evaluate(`window.vodSkew = 0; window.vodStreamClock = {mono: () => performance.now() + window.vodSkew, wall: () => Date.now() + window.vodSkew}; true`, &ok),
+			chromedp.Click(`.preview-open`),
+			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
+			// past half the lifetime, but the link (6 s) is still valid for a few seconds
+			chromedp.Evaluate(`window.vodSkew = 3500; document.querySelector('.preview-video').currentTime = 20; true`, &ok),
+			chromedp.Poll(`document.querySelector('.preview-video').currentTime > 20.5`, nil, chromedp.WithPollingTimeout(3*time.Second)),
+		); err != nil {
+			t.Fatalf("stream requests waited for a hanging renewal: %v", err)
+		}
+	})
+
+	// The early renewal is refused (signed out): the player stops with the message.
+	t.Run("EarlyRenewalRefused", func(t *testing.T) {
+		ctx := p.openTitle(t)
+		countRenewals(ctx, func(*fetch.EventRequestPaused) string { return "401" })
+		var ok bool
+		var text string
+		if err := chromedp.Run(ctx,
+			fetch.Enable().WithPatterns(renewPattern),
+			chromedp.Evaluate(`window.vodSkew = 0; window.vodStreamClock = {mono: () => performance.now() + window.vodSkew, wall: () => Date.now() + window.vodSkew}; true`, &ok),
+			chromedp.Click(`.preview-open`),
+			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
+			chromedp.Evaluate(`window.vodSkew = 3500; document.querySelector('.preview-video').currentTime = 20; true`, &ok),
+			chromedp.WaitVisible(`.preview-msg`),
+			chromedp.Text(`.preview-msg`, &text, chromedp.ByQuery),
+		); err != nil {
+			t.Fatalf("refused renewal: %v", err)
+		}
+		if !strings.Contains(text, "Sesja panelu wygasła") {
+			t.Fatalf("message = %q", text)
+		}
 	})
 
 	t.Run("RecoversFrom410", func(t *testing.T) {
@@ -243,17 +407,20 @@ func TestPreview(t *testing.T) {
 		if !msgHidden {
 			t.Fatal("error message shown")
 		}
+		// each moment links expire (one second of nginx's log) needs one renewal
 		gone := 0
+		moments := map[string]bool{}
 		for _, l := range strings.Split(strings.TrimPrefix(p.logs(), before), "\n") {
 			if strings.Contains(l, "] 410 sid=") {
 				gone++
+				moments[l[strings.Index(l, "[")+1:strings.Index(l, "]")]] = true
 			}
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		t.Logf("410s %d, failed renewals %d, renewals %d", gone, failed, renewed)
-		if failed != 1 || renewed == 0 || renewed >= gone {
-			t.Fatalf("410s %d, failed %d, renewals %d: want one failure and fewer renewals than 410s", gone, failed, renewed)
+		t.Logf("410s %d in %d moments, failed renewals %d, renewals %d", gone, len(moments), failed, renewed)
+		if failed != 1 || renewed == 0 || renewed > len(moments) || gone < 2 {
+			t.Fatalf("410s %d in %d moments, failed %d, renewals %d: want one failure and one renewal per moment", gone, len(moments), failed, renewed)
 		}
 	})
 

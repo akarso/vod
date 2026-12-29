@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -126,4 +127,22 @@ func TestFixPermissions_S4Layout(t *testing.T) {
 	if again, err := files.FixPermissions(dir, os.Getgid()); err != nil || again != 0 {
 		t.Fatalf("second run = %d, %v", again, err)
 	}
+}
+
+// One entry that cannot be fixed (here: a group the user is not in, so chown
+// fails) does not stop the rest; the failures are reported.
+func TestFixPermissions_ContinuesPastErrors(t *testing.T) {
+	if os.Getgid() == 0 || os.Geteuid() == 0 {
+		t.Skip("needs a user outside group 0")
+	}
+	strictUmask(t)
+	dir := t.TempDir()
+	enc := filepath.Join(dir, "encoded", asset)
+	write(t, filepath.Join(enc, "stream", "master.m3u8"), "m")
+	write(t, filepath.Join(enc, "stream", "v360", "1.m4s"), "s")
+	_, err := files.FixPermissions(dir, 0)
+	if err == nil || !strings.Contains(err.Error(), "1.m4s") {
+		t.Fatalf("err = %v, want the failed paths", err)
+	}
+	modes(t, filepath.Join(dir, "encoded"), 0o750, 0o640) // modes fixed everywhere anyway
 }

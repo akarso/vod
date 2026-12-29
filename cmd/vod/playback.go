@@ -34,8 +34,10 @@ func newPlayback(cfg config.Config, pool *pgxpool.Pool, sameOrigin func(http.Han
 	if err != nil {
 		return nil, err
 	}
-	if err := st.WriteStreamCheck(); err != nil { // what vod doctor fetches through nginx
-		return nil, err
+	// What vod doctor fetches through nginx. Diagnostics only: the site must
+	// not stay down over it (doctor reports the missing file).
+	if err := st.WriteStreamCheck(); err != nil {
+		log.Warn("cannot write the stream check file; vod doctor will report stream_nginx", "error", err)
 	}
 	svc := playbackapp.NewService(playbackpg.NewSessions(pool), playbackpg.NewRecordings(pool), signer, time.Now)
 	return playbackweb.New(playbackweb.Deps{Service: svc, SameOrigin: sameOrigin, Log: log}), nil

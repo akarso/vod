@@ -24,12 +24,23 @@ const CheckDir = "_check"
 
 // setModes gives every directory under name streamDirMode and every regular
 // file streamFileMode (and the group gid, if gid >= 0). Symlinks are skipped.
-// It returns how many entries it changed.
+// An entry that cannot be fixed (or vanished mid-walk) does not stop the
+// rest: it returns how many entries it changed and every failure.
 func setModes(root *os.Root, name string, gid int) (int, error) {
 	fixed := 0
-	err := fs.WalkDir(root.FS(), name, func(p string, d fs.DirEntry, err error) error {
+	var errs []error
+	fail := func(p string, err error) {
+		if !errors.Is(err, fs.ErrNotExist) { // the sweep or the encoder removed it meanwhile
+			errs = append(errs, fmt.Errorf("%s: %w", p, err))
+		}
+	}
+	walkErr := fs.WalkDir(root.FS(), name, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			if p == name && d == nil {
+				return err // the start itself is unreadable
+			}
+			fail(p, err)
+			return nil
 		}
 		var want fs.FileMode
 		switch {
@@ -42,28 +53,34 @@ func setModes(root *os.Root, name string, gid int) (int, error) {
 		}
 		info, err := root.Lstat(p)
 		if err != nil {
-			return err
+			fail(p, err)
+			return nil
 		}
 		changed := false
 		if info.Mode().Perm() != want {
 			if err := root.Chmod(p, want); err != nil {
-				return err
+				fail(p, err)
+			} else {
+				changed = true
 			}
-			changed = true
 		}
 		if st, ok := info.Sys().(*syscall.Stat_t); ok && gid >= 0 && int(st.Gid) != gid {
 			if err := root.Lchown(p, -1, gid); err != nil {
-				return err
+				fail(p, err)
+			} else {
+				changed = true
 			}
-			changed = true
 		}
 		if changed {
 			fixed++
 		}
 		return nil
 	})
-	if err != nil {
-		return fixed, fmt.Errorf("storage: %w", err)
+	if walkErr != nil {
+		errs = append(errs, walkErr)
+	}
+	if len(errs) > 0 {
+		return fixed, fmt.Errorf("storage: %d entries not fixed: %w", len(errs), errors.Join(errs...))
 	}
 	return fixed, nil
 }

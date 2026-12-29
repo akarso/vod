@@ -20,9 +20,8 @@ func runMediaFixPermissions(e env) error {
 		return errors.New("media:fix-permissions: run as the owner of storage_dir, not as root")
 	}
 	n, err := mediafiles.FixPermissions(e.cfg.StorageDir, os.Getgid())
-	if err != nil {
-		return err
+	if _, werr := fmt.Fprintf(e.stdout, "fixed %d entries\n", n); werr != nil && err == nil {
+		err = werr
 	}
-	_, err = fmt.Fprintf(e.stdout, "fixed %d entries\n", n)
-	return err
+	return err // lists every entry it could not fix; the exit code is then non-zero
 }
