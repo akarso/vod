@@ -1,12 +1,16 @@
 package files
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -98,22 +102,35 @@ func (s *Storage) EncodedPath(assetID string) (string, error) {
 	return s.abs(name), nil
 }
 
-// PublishStream moves a packaged stream, work/<attempt>/stream, to
-// encoded/<assetID>/stream, with directories 0750 and files 0640. An earlier stream is moved aside first and
-// removed after the new one is in place.
-func (s *Storage) PublishStream(streamDir, assetID string) error {
+// workStream checks that streamDir is a stream version under work/<attempt>
+// and returns it relative to the storage root.
+func (s *Storage) workStream(streamDir string) (string, error) {
 	rel, err := filepath.Rel(s.dir, streamDir)
 	if err != nil {
-		return fmt.Errorf("storage: %w", err)
+		return "", fmt.Errorf("storage: %w", err)
 	}
 	rel = filepath.ToSlash(rel)
-	if !fs.ValidPath(rel) || path.Base(rel) != domain.StreamDir || path.Dir(path.Dir(rel)) != WorkDir {
-		return fmt.Errorf("storage: refused stream dir %q", streamDir)
+	base := path.Base(rel)
+	if !fs.ValidPath(rel) || !domain.ValidStreamDir(base) || base == domain.LegacyStreamDir || path.Dir(path.Dir(rel)) != WorkDir {
+		return "", fmt.Errorf("storage: refused stream dir %q", streamDir)
+	}
+	return rel, nil
+}
+
+// PublishStream moves a packaged stream version, work/<attempt>/stream-<n>,
+// to encoded/<assetID>/stream-<n>, with directories 0750 and files 0640.
+// A version is never published over an existing one, and the legacy
+// stream directory is never published: viewers may be watching it.
+func (s *Storage) PublishStream(streamDir, assetID string) error {
+	rel, err := s.workStream(streamDir)
+	if err != nil {
+		return err
 	}
 	enc, err := encodedName(assetID)
 	if err != nil {
 		return err
 	}
+	dir := path.Base(rel)
 	// nginx reads the stream as the group; the packager wrote it with the umask's modes.
 	if _, err := setModes(s.root, rel, -1); err != nil {
 		return err
@@ -121,26 +138,146 @@ func (s *Storage) PublishStream(streamDir, assetID string) error {
 	if err := s.passable(enc); err != nil {
 		return err
 	}
-	dst := path.Join(enc, domain.StreamDir)
-	var aside string
-	if _, err := s.root.Stat(dst); err == nil {
-		for n := 1; ; n++ {
-			aside = fmt.Sprintf("%s.old-%d", dst, n)
-			if _, err := s.root.Stat(aside); errors.Is(err, fs.ErrNotExist) {
-				break
-			}
-		}
-		if err := s.root.Rename(dst, aside); err != nil {
-			return fmt.Errorf("storage: %w", err)
-		}
+	dst := path.Join(enc, dir)
+	if _, err := s.root.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("storage: %s already published", dst)
 	}
 	if err := s.root.Rename(rel, dst); err != nil {
 		return fmt.Errorf("storage: %w", err)
 	}
-	if aside != "" {
-		if err := s.root.RemoveAll(aside); err != nil {
+	return nil
+}
+
+// linkFile makes a hard link inside the storage root (a test replaces it).
+var linkFile = func(r *os.Root, oldname, newname string) error { return r.Link(oldname, newname) }
+
+// compareBlock is how much of each file is compared at a time.
+const compareBlock = 1 << 20
+
+// linkProgressBytes: progress is reported at least this often while comparing.
+const linkProgressBytes = 256 << 20
+
+// LinkUnchanged replaces each file of a new stream version that is byte for
+// byte the file at the same path in the asset's current version with a
+// hard link to it, and returns the bytes saved. Only regular files are
+// compared (a symlink in the current version is never followed). A file
+// that cannot be linked stays a copy. progress is called after every file
+// and while long comparisons run; ctx stops the work between blocks.
+func (s *Storage) LinkUnchanged(ctx context.Context, streamDir, assetID, current string, progress func()) (int64, error) {
+	if current == "" || !domain.ValidStreamDir(current) {
+		return 0, nil
+	}
+	rel, err := s.workStream(streamDir)
+	if err != nil {
+		return 0, err
+	}
+	enc, err := encodedName(assetID)
+	if err != nil {
+		return 0, err
+	}
+	cur := path.Join(enc, current)
+	var saved int64
+	ba, bo := make([]byte, compareBlock), make([]byte, compareBlock)
+	err = fs.WalkDir(s.root.FS(), rel, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() || strings.HasSuffix(d.Name(), ".link") && strings.HasPrefix(d.Name(), ".") {
+			return nil
+		}
+		sub := strings.TrimPrefix(p, rel+"/")
+		ok, n, err := s.sameFile(ctx, p, path.Join(cur, sub), ba, bo, progress)
+		if err != nil {
+			return err
+		}
+		defer progress()
+		if !ok {
+			return nil
+		}
+		tmp := path.Join(path.Dir(p), "."+d.Name()+".link")
+		_ = s.root.Remove(tmp)
+		if err := linkFile(s.root, path.Join(cur, sub), tmp); err != nil {
+			return nil // EPERM, EXDEV...: the copy stays
+		}
+		if err := s.root.Rename(tmp, p); err != nil {
+			_ = s.root.Remove(tmp)
 			return fmt.Errorf("storage: %w", err)
 		}
+		saved += n
+		return nil
+	})
+	if err != nil {
+		return saved, err
+	}
+	// leftovers of an interrupted earlier attempt
+	_ = fs.WalkDir(s.root.FS(), rel, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() && strings.HasPrefix(d.Name(), ".") && strings.HasSuffix(d.Name(), ".link") {
+			_ = s.root.Remove(p)
+		}
+		return nil
+	})
+	return saved, nil
+}
+
+// sameFile: other is a regular file with exactly a's bytes, compared in
+// blocks of len(ba) (bo is as long; LinkUnchanged allocates both once).
+func (s *Storage) sameFile(ctx context.Context, a, other string, ba, bo []byte, progress func()) (bool, int64, error) {
+	ai, err := s.root.Lstat(a)
+	if err != nil {
+		return false, 0, fmt.Errorf("storage: %w", err)
+	}
+	oi, err := s.root.Lstat(other)
+	if err != nil || !oi.Mode().IsRegular() || oi.Size() != ai.Size() {
+		return false, 0, nil
+	}
+	fa, err := s.root.Open(a)
+	if err != nil {
+		return false, 0, fmt.Errorf("storage: %w", err)
+	}
+	defer func() { _ = fa.Close() }()
+	fo, err := s.root.Open(other)
+	if err != nil {
+		return false, 0, nil
+	}
+	defer func() { _ = fo.Close() }()
+	var read int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, 0, err
+		}
+		na, ea := io.ReadFull(fa, ba)
+		no, _ := io.ReadFull(fo, bo)
+		if na != no || !bytes.Equal(ba[:na], bo[:no]) {
+			return false, 0, nil
+		}
+		read += int64(na)
+		if read%linkProgressBytes < int64(na) {
+			progress()
+		}
+		if ea == io.EOF || ea == io.ErrUnexpectedEOF {
+			return true, ai.Size(), nil
+		}
+		if ea != nil {
+			return false, 0, fmt.Errorf("storage: %w", ea)
+		}
+	}
+}
+
+// DeleteStreamDir removes one stream version of an asset (stream,
+// stream-<n> or a stream.old-<n> leftover); a missing one is not an error.
+func (s *Storage) DeleteStreamDir(assetID, dir string) error {
+	if !domain.ValidStreamDir(dir) && !domain.IsStaleStreamDir(dir) {
+		return fmt.Errorf("storage: refused stream dir %q", dir)
+	}
+	enc, err := encodedName(assetID)
+	if err != nil {
+		return err
+	}
+	if err := s.root.RemoveAll(path.Join(enc, dir)); err != nil {
+		return fmt.Errorf("storage: %w", err)
 	}
 	return nil
 }

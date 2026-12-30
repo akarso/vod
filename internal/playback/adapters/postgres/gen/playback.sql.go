@@ -90,22 +90,29 @@ func (q *Queries) GetSession(ctx context.Context, id string) ([]PlaybackSession,
 }
 
 const playingRecording = `-- name: PlayingRecording :many
-SELECT id FROM assets WHERE title_id = $1 AND state = 'ready'
+SELECT a.id, d.dir FROM assets a
+JOIN asset_stream_dirs d ON d.asset_id = a.id AND d.state = 'current'
+WHERE a.title_id = $1 AND a.state = 'ready'
 `
 
-func (q *Queries) PlayingRecording(ctx context.Context, titleID uuid.UUID) ([]uuid.UUID, error) {
+type PlayingRecordingRow struct {
+	ID  uuid.UUID
+	Dir string
+}
+
+func (q *Queries) PlayingRecording(ctx context.Context, titleID uuid.UUID) ([]PlayingRecordingRow, error) {
 	rows, err := q.db.Query(ctx, playingRecording, titleID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []PlayingRecordingRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i PlayingRecordingRow
+		if err := rows.Scan(&i.ID, &i.Dir); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -114,22 +121,29 @@ func (q *Queries) PlayingRecording(ctx context.Context, titleID uuid.UUID) ([]uu
 }
 
 const readyAssets = `-- name: ReadyAssets :many
-SELECT id FROM assets WHERE state = 'ready' ORDER BY id
+SELECT a.id, COALESCE(d.dir, '')::text AS dir FROM assets a
+LEFT JOIN asset_stream_dirs d ON d.asset_id = a.id AND d.state = 'current'
+WHERE a.state = 'ready' ORDER BY a.id
 `
 
-func (q *Queries) ReadyAssets(ctx context.Context) ([]uuid.UUID, error) {
+type ReadyAssetsRow struct {
+	ID  uuid.UUID
+	Dir string
+}
+
+func (q *Queries) ReadyAssets(ctx context.Context) ([]ReadyAssetsRow, error) {
 	rows, err := q.db.Query(ctx, readyAssets)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ReadyAssetsRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i ReadyAssetsRow
+		if err := rows.Scan(&i.ID, &i.Dir); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -137,25 +151,32 @@ func (q *Queries) ReadyAssets(ctx context.Context) ([]uuid.UUID, error) {
 	return items, nil
 }
 
-const recordingState = `-- name: RecordingState :many
-SELECT state, title_id FROM assets WHERE id = $1
+const sessionStream = `-- name: SessionStream :many
+SELECT a.state, COALESCE(d.state, '')::text AS dir_state FROM assets a
+LEFT JOIN asset_stream_dirs d ON d.asset_id = a.id AND d.dir = $2
+WHERE a.id = $1
 `
 
-type RecordingStateRow struct {
-	State   string
-	TitleID uuid.UUID
+type SessionStreamParams struct {
+	ID  uuid.UUID
+	Dir string
 }
 
-func (q *Queries) RecordingState(ctx context.Context, id uuid.UUID) ([]RecordingStateRow, error) {
-	rows, err := q.db.Query(ctx, recordingState, id)
+type SessionStreamRow struct {
+	State    string
+	DirState string
+}
+
+func (q *Queries) SessionStream(ctx context.Context, arg SessionStreamParams) ([]SessionStreamRow, error) {
+	rows, err := q.db.Query(ctx, sessionStream, arg.ID, arg.Dir)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []RecordingStateRow
+	var items []SessionStreamRow
 	for rows.Next() {
-		var i RecordingStateRow
-		if err := rows.Scan(&i.State, &i.TitleID); err != nil {
+		var i SessionStreamRow
+		if err := rows.Scan(&i.State, &i.DirState); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

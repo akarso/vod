@@ -10,10 +10,16 @@ FROM playback_sessions WHERE id = $1;
 SELECT count(*) FROM playback_sessions WHERE account_id = $1 AND created_at >= $2;
 
 -- name: PlayingRecording :many
-SELECT id FROM assets WHERE title_id = $1 AND state = 'ready';
+SELECT a.id, d.dir FROM assets a
+JOIN asset_stream_dirs d ON d.asset_id = a.id AND d.state = 'current'
+WHERE a.title_id = $1 AND a.state = 'ready';
 
--- name: RecordingState :many
-SELECT state, title_id FROM assets WHERE id = $1;
+-- name: SessionStream :many
+SELECT a.state, COALESCE(d.state, '')::text AS dir_state FROM assets a
+LEFT JOIN asset_stream_dirs d ON d.asset_id = a.id AND d.dir = $2
+WHERE a.id = $1;
 
 -- name: ReadyAssets :many
-SELECT id FROM assets WHERE state = 'ready' ORDER BY id;
+SELECT a.id, COALESCE(d.dir, '')::text AS dir FROM assets a
+LEFT JOIN asset_stream_dirs d ON d.asset_id = a.id AND d.state = 'current'
+WHERE a.state = 'ready' ORDER BY a.id;

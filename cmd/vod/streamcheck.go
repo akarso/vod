@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -15,12 +16,13 @@ import (
 	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/doctor"
 	"github.com/akarso/vod/internal/playback/adapters/securelink"
+	playbackapp "github.com/akarso/vod/internal/playback/app"
 )
 
 // streamChecks: with storage_dir set, can nginx serve the recordings? The
 // secret is set, the ready recordings' files are readable by the group, and
 // nginx answers the check file with the app's secret.
-func streamChecks(ctx context.Context, cfg config.Config, ready func(context.Context) ([]string, error), client *http.Client) []doctor.Check {
+func streamChecks(ctx context.Context, cfg config.Config, ready func(context.Context) ([]playbackapp.ReadyAsset, error), client *http.Client) []doctor.Check {
 	if cfg.StorageDir == "" {
 		return nil
 	}
@@ -53,22 +55,34 @@ func secretCheck(cfg config.Config) doctor.Check {
 	return doctor.Check{Name: "stream_secret", OK: true, Detail: "set"}
 }
 
-func filesCheck(ctx context.Context, storage string, ready func(context.Context) ([]string, error)) doctor.Check {
-	ids, err := ready(ctx)
+func filesCheck(ctx context.Context, storage string, ready func(context.Context) ([]playbackapp.ReadyAsset, error)) doctor.Check {
+	assets, err := ready(ctx)
 	if err != nil {
 		return doctor.Check{Name: "stream_files", Detail: "cannot list ready recordings: " + err.Error()}
 	}
-	var bad []string
-	for _, id := range ids {
-		if !pathReadable(storage, id, "stream", "master.m3u8") || !treeReadable(filepath.Join(storage, "encoded", id, "stream")) {
-			bad = append(bad, id)
+	var bad, problems []string
+	for _, a := range assets {
+		if a.Dir == "" {
+			problems = append(problems, fmt.Sprintf("recording %[1]s has no current stream directory; if encoded/%[1]s/stream is complete: "+
+				"INSERT INTO asset_stream_dirs (asset_id, dir, state) VALUES ('%[1]s', 'stream', 'current')", a.ID))
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(storage, "encoded", a.ID, a.Dir)); errors.Is(err, fs.ErrNotExist) {
+			problems = append(problems, fmt.Sprintf("recording %s: current stream directory encoded/%s/%s is missing", a.ID, a.ID, a.Dir))
+			continue
+		}
+		if !pathReadable(storage, a.ID, a.Dir, "master.m3u8") || !treeReadable(filepath.Join(storage, "encoded", a.ID, a.Dir)) {
+			bad = append(bad, a.ID)
 		}
 	}
-	if len(bad) == 0 {
-		return doctor.Check{Name: "stream_files", OK: true, Detail: fmt.Sprintf("%d ready recordings readable by the group", len(ids))}
+	if len(bad) > 0 {
+		shown := bad[:min(3, len(bad))]
+		problems = append(problems, fmt.Sprintf("%d recordings not readable by nginx's group (%s); run vod media:fix-permissions", len(bad), strings.Join(shown, ", ")))
 	}
-	shown := bad[:min(3, len(bad))]
-	return doctor.Check{Name: "stream_files", Detail: fmt.Sprintf("%d recordings not readable by nginx's group (%s); run vod media:fix-permissions", len(bad), strings.Join(shown, ", "))}
+	if len(problems) == 0 {
+		return doctor.Check{Name: "stream_files", OK: true, Detail: fmt.Sprintf("%d ready recordings readable by the group", len(assets))}
+	}
+	return doctor.Check{Name: "stream_files", Detail: strings.Join(problems, "; ")}
 }
 
 // pathReadable: nginx, as the group, can pass through encoded/ and each

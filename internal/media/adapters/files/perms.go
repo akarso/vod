@@ -104,7 +104,7 @@ func setModes(root *os.Root, name string, gid int) (int, error) {
 // WriteStreamCheck writes encoded/_check/stream/check.m3u8, the file vod
 // doctor fetches through nginx to check the secret and the mount.
 func (s *Storage) WriteStreamCheck() error {
-	dir := path.Join(EncodedDir, CheckDir, domain.StreamDir)
+	dir := path.Join(EncodedDir, CheckDir, domain.LegacyStreamDir)
 	if err := s.root.MkdirAll(dir, streamDirMode); err != nil {
 		return fmt.Errorf("storage: %w", err)
 	}

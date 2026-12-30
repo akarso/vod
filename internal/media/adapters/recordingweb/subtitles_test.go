@@ -87,6 +87,21 @@ func TestUploadSubtitles_Redirects(t *testing.T) {
 	}
 }
 
+// A change to the recording viewers watch says when they see it.
+func TestSubtitles_LiveRedirects(t *testing.T) {
+	svc := &fakeSvc{subLive: true}
+	h, _ := setup(t, svc)
+	if rec := postFile(h, "/admin/titles/t1/recording/a1/subtitles", "pl", []byte("WEBVTT\n")); rec.Header().Get("Location") != "/admin/titles/t1?ok=subtitles_saved_live#subtitles" {
+		t.Errorf("upload → %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := do(h, http.MethodPost, "/admin/titles/t1/recording/a1/subtitles/en/delete"); rec.Header().Get("Location") != "/admin/titles/t1?ok=subtitles_deleted_live#subtitles" {
+		t.Errorf("delete → %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := do(h, http.MethodPost, "/admin/titles/t1/recording/a1/subtitles/copy"); rec.Header().Get("Location") != "/admin/titles/t1?ok=subtitles_copied_live#subtitles" {
+		t.Errorf("copy → %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
 func TestDeleteAndCopySubtitles_Redirect(t *testing.T) {
 	svc := &fakeSvc{}
 	h, _ := setup(t, svc)

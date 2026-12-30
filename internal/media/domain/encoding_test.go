@@ -388,8 +388,8 @@ func TestPackageArgs(t *testing.T) {
 			t.Errorf("%s must be retryable", c)
 		}
 	}
-	if StreamDir != "stream" {
-		t.Errorf("StreamDir = %q", StreamDir)
+	if LegacyStreamDir != "stream" {
+		t.Errorf("LegacyStreamDir = %q", LegacyStreamDir)
 	}
 }
 
@@ -413,5 +413,42 @@ func TestPackageArgs_Subtitles(t *testing.T) {
 	}
 	if TextDir("pl") != "text-pl" {
 		t.Errorf("TextDir = %q", TextDir("pl"))
+	}
+}
+
+func TestStreamDirName(t *testing.T) {
+	if got := StreamDirName(1); got != "stream-1" {
+		t.Errorf("StreamDirName(1) = %q", got)
+	}
+	if got := StreamDirName(42); got != "stream-42" || !ValidStreamDir(got) {
+		t.Errorf("StreamDirName(42) = %q", got)
+	}
+}
+
+// The names nginx serves (deploy/nginx/vod.conf) and the database allows.
+func TestValidStreamDir(t *testing.T) {
+	for _, ok := range []string{"stream", "stream-1", "stream-10", "stream-999999999"} {
+		if !ValidStreamDir(ok) {
+			t.Errorf("%q refused", ok)
+		}
+	}
+	for _, bad := range []string{"stream-0", "stream-01", "stream-1000000000", "stream.old-1", "stream-", "stream-1/x",
+		"..", "_check", "", "Stream", "stream-1 ", "v1080"} {
+		if ValidStreamDir(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestIsStaleStreamDir(t *testing.T) {
+	for _, ok := range []string{"stream.old-1", "stream.old-12"} {
+		if !IsStaleStreamDir(ok) {
+			t.Errorf("%q not stale", ok)
+		}
+	}
+	for _, bad := range []string{"stream", "stream-1", "stream.old-", "stream.old-x", "stream.old-1/x"} {
+		if IsStaleStreamDir(bad) {
+			t.Errorf("%q stale", bad)
+		}
 	}
 }

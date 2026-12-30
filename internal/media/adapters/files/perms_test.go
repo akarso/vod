@@ -54,16 +54,16 @@ func TestPublishStream_SetsModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	w, _ := st.NewWork(job, tok)
-	write(t, filepath.Join(w, "stream", "master.m3u8"), "m")
-	write(t, filepath.Join(w, "stream", "v360", "1.m4s"), "s")
-	for _, p := range []string{filepath.Join(w, "stream", "master.m3u8"), filepath.Join(w, "stream", "v360", "1.m4s")} {
+	write(t, filepath.Join(w, "stream-1", "master.m3u8"), "m")
+	write(t, filepath.Join(w, "stream-1", "v360", "1.m4s"), "s")
+	for _, p := range []string{filepath.Join(w, "stream-1", "master.m3u8"), filepath.Join(w, "stream-1", "v360", "1.m4s")} {
 		_ = os.Chmod(p, 0o600)
 	}
-	_ = os.Chmod(filepath.Join(w, "stream", "v360"), 0o700)
-	if err := st.PublishStream(filepath.Join(w, "stream"), asset); err != nil {
+	_ = os.Chmod(filepath.Join(w, "stream-1", "v360"), 0o700)
+	if err := st.PublishStream(filepath.Join(w, "stream-1"), asset); err != nil {
 		t.Fatal(err)
 	}
-	modes(t, filepath.Join(dir, "encoded", asset, "stream"), 0o750, 0o640)
+	modes(t, filepath.Join(dir, "encoded", asset, "stream-1"), 0o750, 0o640)
 	for _, d := range []string{filepath.Join(dir, "encoded"), filepath.Join(dir, "encoded", asset)} {
 		if info, _ := os.Stat(d); info.Mode().Perm() != 0o750 {
 			t.Errorf("%s: %v, want 0750 (nginx passes through it)", d, info.Mode().Perm())

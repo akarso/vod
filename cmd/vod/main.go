@@ -34,6 +34,7 @@ import (
 	"github.com/akarso/vod/internal/platform/theme"
 	"github.com/akarso/vod/internal/platform/version"
 	playbackpg "github.com/akarso/vod/internal/playback/adapters/postgres"
+	playbackapp "github.com/akarso/vod/internal/playback/app"
 	"github.com/go-chi/chi/v5"
 
 	adminweb "github.com/akarso/vod/web/admin"
@@ -284,7 +285,7 @@ func runDoctor(e env) error {
 	pool, err := db.Open(e.ctx, e.cfg.DatabaseURL)
 	// A connection failure is reported as a failed check, not an abort.
 	var p doctor.Pinger = failPinger{err}
-	ready := func(context.Context) ([]string, error) { return nil, errors.New("no database") }
+	ready := func(context.Context) ([]playbackapp.ReadyAsset, error) { return nil, errors.New("no database") }
 	if err == nil {
 		ready = playbackpg.NewRecordings(pool).ReadyAssets
 		defer pool.Close()

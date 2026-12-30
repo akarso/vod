@@ -85,3 +85,20 @@ RETURNING id;
 
 -- name: RequestCancelJob :exec
 UPDATE encoding_jobs SET cancel_requested = true WHERE id = $1 AND state = 'running';
+
+-- name: NextStreamSeq :one
+UPDATE assets SET stream_seq = stream_seq + 1 WHERE id = $1 RETURNING stream_seq;
+
+-- name: InsertPendingStreamDir :exec
+INSERT INTO asset_stream_dirs (asset_id, dir, state, created_at) VALUES ($1, $2, 'pending', clock_timestamp());
+
+-- name: CurrentStreamDir :many
+SELECT dir FROM asset_stream_dirs WHERE asset_id = $1 AND state = 'current';
+
+-- name: RetireCurrentStreamDir :exec
+UPDATE asset_stream_dirs SET state = 'retired', retired_at = clock_timestamp()
+WHERE asset_id = $1 AND state = 'current' AND dir <> $2;
+
+-- name: PromoteStreamDir :execrows
+UPDATE asset_stream_dirs SET state = 'current' WHERE asset_id = $1 AND dir = $2 AND state = 'pending';
+

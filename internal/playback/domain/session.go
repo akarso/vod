@@ -20,9 +20,6 @@ const (
 	SessionMaxAge = 12 * time.Hour
 	// NewSessionsPerHour caps new sessions per account.
 	NewSessionsPerHour = 30
-	// DefaultStreamDir is the stream directory of a recording packaged
-	// before versioned directories (all of them in PR 1).
-	DefaultStreamDir = "stream"
 )
 
 // Session is one opening of a player for one recording. Its id goes into

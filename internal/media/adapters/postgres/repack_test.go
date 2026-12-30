@@ -16,7 +16,7 @@ func TestJobs_RepackOfReadyKeepsItReady(t *testing.T) {
 	ctx := context.Background()
 	a := uploaded(t, r, pool, "wesele")
 	toReady(t, js)
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	before := eventTypes(t, pool)
@@ -24,7 +24,7 @@ func TestJobs_RepackOfReadyKeepsItReady(t *testing.T) {
 	if c.Asset.State != domain.StateReady || len(c.Renditions) != 2 {
 		t.Fatalf("Claim = %+v", c)
 	}
-	res, err := js.Ready(ctx, c.Job.ID, c.Token, 1)
+	res, err := readyIn(ctx, js, c.Job.ID, c.Token, 1)
 	if err != nil || res.Superseded || len(res.Replaced) != 0 {
 		t.Fatalf("Ready = %+v, %v", res, err)
 	}
@@ -56,10 +56,10 @@ func TestJobs_ReadyRequeuesOnSubtitlesChange(t *testing.T) {
 		t.Fatalf("Subtitles = %v, %d, %v", subs, n, err)
 	}
 	// the editor changes them while the encoder packages
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.Ready(ctx, c.Job.ID, c.Token, n); err != nil {
+	if _, err := readyIn(ctx, js, c.Job.ID, c.Token, n); err != nil {
 		t.Fatal(err)
 	}
 	if got := kinds(t, pool, a.ID); !equal(got, []string{"succeeded/encode", "queued/repack"}) {
@@ -70,7 +70,7 @@ func TestJobs_ReadyRequeuesOnSubtitlesChange(t *testing.T) {
 	if _, n2, err := js.Subtitles(ctx, c2.Job.ID, c2.Token); err != nil || n2 != 1 {
 		t.Fatalf("rev = %d, %v", n2, err)
 	}
-	if _, err := js.Ready(ctx, c2.Job.ID, c2.Token, 1); err != nil {
+	if _, err := readyIn(ctx, js, c2.Job.ID, c2.Token, 1); err != nil {
 		t.Fatal(err)
 	}
 	if got := kinds(t, pool, a.ID); !equal(got, []string{"succeeded/encode", "succeeded/repack"}) {
@@ -91,11 +91,11 @@ func TestJobs_ReadyCancelsRepackOfReplaced(t *testing.T) {
 	if _, err := js.MarkEncoded(ctx, c.Job.ID, c.Token, encodeRes); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetSubtitle(ctx, old.ID, "pl", parsed(t, vtt2), ""); err != nil { // repack queued for the old one
+	if _, err := r.SetSubtitle(ctx, old.ID, "pl", parsed(t, vtt2), ""); err != nil { // repack queued for the old one
 		t.Fatal(err)
 	}
 	failedBefore := eventTypes(t, pool)[postgres.EventEncodingFailed]
-	if _, err := js.Ready(ctx, c.Job.ID, c.Token, 0); err != nil {
+	if _, err := readyIn(ctx, js, c.Job.ID, c.Token, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := kinds(t, pool, old.ID); !equal(got, []string{"succeeded/encode", "cancelled/repack"}) {
@@ -111,7 +111,7 @@ func TestJobs_SubtitlesReturnsBodiesAndRev(t *testing.T) {
 	ctx := context.Background()
 	a := uploaded(t, r, pool, "wesele")
 	for _, l := range []string{"pl", "en"} {
-		if err := r.SetSubtitle(ctx, a.ID, l, parsed(t, vtt2), ""); err != nil {
+		if _, err := r.SetSubtitle(ctx, a.ID, l, parsed(t, vtt2), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -133,7 +133,7 @@ func TestRepo_RetryRepackOfReady(t *testing.T) {
 	if err := r.Retry(ctx, a.ID, ""); !errors.Is(err, domain.ErrJobState) {
 		t.Fatalf("Retry after a succeeded job = %v", err)
 	}
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	c := claim(t, js)

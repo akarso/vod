@@ -37,11 +37,11 @@ func watchedWithCopy(t *testing.T) (*postgres.Repo, *postgres.Jobs, *pgxpool.Poo
 	ctx := context.Background()
 	a := uploaded(t, r, pool, "wesele")
 	toReady(t, js)
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	c := claim(t, js)
-	if _, err := js.Ready(ctx, c.Job.ID, c.Token, 1); err != nil {
+	if _, err := readyIn(ctx, js, c.Job.ID, c.Token, 1); err != nil {
 		t.Fatal(err)
 	}
 	b := asset(a.TitleID, "up-re", t0.Add(time.Minute))
@@ -57,7 +57,7 @@ func TestRepo_ChangeOnWatchedReachesItsCopy(t *testing.T) {
 	r, _, pool, a, b := watchedWithCopy(t)
 	ctx := context.Background()
 	revB := rev(t, pool, b.ID)
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := body(t, pool, b.ID, "pl"); got != vtt1 {
@@ -72,7 +72,7 @@ func TestRepo_ChangeOnWatchedReachesItsCopy(t *testing.T) {
 	if infos, err := r.Subtitles(ctx, b.ID); err != nil || len(infos) != 1 || infos[0].CopiedFrom != a.ID {
 		t.Errorf("newer infos = %+v, %v; want copied from the watched", infos, err)
 	}
-	if err := r.DeleteSubtitle(ctx, a.ID, "pl"); err != nil {
+	if _, err := r.DeleteSubtitle(ctx, a.ID, "pl"); err != nil {
 		t.Fatal(err)
 	}
 	if got := body(t, pool, b.ID, "pl"); got != "" {
@@ -84,7 +84,7 @@ func TestRepo_ChangeOnWatchedReachesItsCopy(t *testing.T) {
 // lost when the reencode takes over.
 func TestRepo_NewLanguageOnWatchedReachesItsCopy(t *testing.T) {
 	r, _, pool, a, b := watchedWithCopy(t)
-	if err := r.SetSubtitle(context.Background(), a.ID, "en", parsed(t, vtt1), ""); err != nil {
+	if _, err := r.SetSubtitle(context.Background(), a.ID, "en", parsed(t, vtt1), ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := body(t, pool, b.ID, "en"); got != vtt1 {
@@ -96,23 +96,23 @@ func TestRepo_NewLanguageOnWatchedReachesItsCopy(t *testing.T) {
 func TestRepo_ChangeOnWatchedKeepsNewerOwn(t *testing.T) {
 	r, _, pool, a, b := watchedWithCopy(t)
 	ctx := context.Background()
-	if err := r.SetSubtitle(ctx, b.ID, "en", parsed(t, vtt1), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, b.ID, "en", parsed(t, vtt1), ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetSubtitle(ctx, a.ID, "en", parsed(t, vtt3), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "en", parsed(t, vtt3), ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.DeleteSubtitle(ctx, a.ID, "en"); err != nil {
+	if _, err := r.DeleteSubtitle(ctx, a.ID, "en"); err != nil {
 		t.Fatal(err)
 	}
 	if got := body(t, pool, b.ID, "en"); got != vtt1 {
 		t.Errorf("newer en = %q, want its own", got)
 	}
 	// replacing the copy makes it the newer one's own
-	if err := r.SetSubtitle(ctx, b.ID, "pl", parsed(t, vtt3), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, b.ID, "pl", parsed(t, vtt3), ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := body(t, pool, b.ID, "pl"); got != vtt3 {
@@ -127,7 +127,7 @@ func TestRepo_ChangeOnWatchedSkipsTooLongForCopy(t *testing.T) {
 	if _, err := pool.Exec(context.Background(), `UPDATE assets SET duration_ms = 2000 WHERE id = $1`, b.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetSubtitle(context.Background(), a.ID, "en", parsed(t, vtt2), ""); err != nil { // to 4 s
+	if _, err := r.SetSubtitle(context.Background(), a.ID, "en", parsed(t, vtt2), ""); err != nil { // to 4 s
 		t.Fatal(err)
 	}
 	if got := body(t, pool, a.ID, "en"); got != vtt2 {
@@ -148,7 +148,7 @@ func TestRepo_ChangeOnWatchedSkipsReplacedCopy(t *testing.T) {
 	if st := stateOf(t, pool, b.ID); st != domain.StateSuperseded {
 		t.Fatalf("b = %s", st)
 	}
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := body(t, pool, b.ID, "pl"); got != vtt2 {
@@ -171,10 +171,10 @@ func TestRepo_ChangeOnWatchedDuringCopyPackaging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.Ready(ctx, c.Job.ID, c.Token, n); err != nil {
+	if _, err := readyIn(ctx, js, c.Job.ID, c.Token, n); err != nil {
 		t.Fatal(err)
 	}
 	if got := kinds(t, pool, b.ID); !equal(got, []string{"succeeded/encode", "queued/repack"}) {
@@ -191,7 +191,7 @@ func TestRepo_ChangeOnWatchedTooLongMarksCopyBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	const long = "WEBVTT\n\n00:00:05.000 --> 00:00:06.000\nZa długie\n"
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, long), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, long), ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := body(t, pool, b.ID, "pl"); got != vtt2 {
@@ -200,7 +200,7 @@ func TestRepo_ChangeOnWatchedTooLongMarksCopyBehind(t *testing.T) {
 	if infos, _ := r.Subtitles(ctx, b.ID); len(infos) != 1 || !infos[0].Behind || infos[0].CopiedFrom != a.ID {
 		t.Errorf("newer infos = %+v, want a copy marked behind", infos)
 	}
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
 		t.Fatal(err)
 	}
 	if infos, _ := r.Subtitles(ctx, b.ID); len(infos) != 1 || infos[0].Behind || body(t, pool, b.ID, "pl") != vtt1 {
@@ -214,10 +214,10 @@ func TestRepo_ChangeOnWatchedTooLongMarksCopyBehind(t *testing.T) {
 func TestRepo_DeleteThenUploadOnWatchedEndsLink(t *testing.T) {
 	r, _, pool, a, b := watchedWithCopy(t)
 	ctx := context.Background()
-	if err := r.DeleteSubtitle(ctx, a.ID, "pl"); err != nil {
+	if _, err := r.DeleteSubtitle(ctx, a.ID, "pl"); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt1), ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := body(t, pool, b.ID, "pl"); got != "" {

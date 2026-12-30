@@ -70,34 +70,34 @@ type Recordings struct{ q *gen.Queries }
 
 func NewRecordings(pool *pgxpool.Pool) *Recordings { return &Recordings{q: gen.New(pool)} }
 
-func (r *Recordings) Playing(ctx context.Context, titleID string) (string, error) {
+func (r *Recordings) Playing(ctx context.Context, titleID string) (string, string, error) {
 	id, err := uuid.Parse(titleID)
 	if err != nil {
-		return "", nil
+		return "", "", nil
 	}
 	rows, err := r.q.PlayingRecording(ctx, id)
 	if err != nil {
-		return "", fmt.Errorf("playback: playing recording: %w", err)
+		return "", "", fmt.Errorf("playback: playing recording: %w", err)
 	}
 	if len(rows) == 0 {
-		return "", nil
+		return "", "", nil
 	}
-	return rows[0].String(), nil
+	return rows[0].ID.String(), rows[0].Dir, nil
 }
 
-func (r *Recordings) State(ctx context.Context, assetID string) (string, string, error) {
+func (r *Recordings) SessionStream(ctx context.Context, assetID, dir string) (string, string, error) {
 	id, err := uuid.Parse(assetID)
 	if err != nil {
 		return "", "", nil
 	}
-	rows, err := r.q.RecordingState(ctx, id)
+	rows, err := r.q.SessionStream(ctx, gen.SessionStreamParams{ID: id, Dir: dir})
 	if err != nil {
-		return "", "", fmt.Errorf("playback: recording state: %w", err)
+		return "", "", fmt.Errorf("playback: session stream: %w", err)
 	}
 	if len(rows) == 0 {
 		return "", "", nil
 	}
-	return rows[0].State, rows[0].TitleID.String(), nil
+	return rows[0].State, rows[0].DirState, nil
 }
 
 func parseIDs(ss ...string) ([]uuid.UUID, error) {
@@ -112,15 +112,16 @@ func parseIDs(ss ...string) ([]uuid.UUID, error) {
 	return out, nil
 }
 
-// ReadyAssets lists every ready recording (vod doctor checks their files).
-func (r *Recordings) ReadyAssets(ctx context.Context) ([]string, error) {
-	ids, err := r.q.ReadyAssets(ctx)
+// ReadyAssets lists every ready recording with its current stream
+// directory (vod doctor checks their files).
+func (r *Recordings) ReadyAssets(ctx context.Context) ([]app.ReadyAsset, error) {
+	rows, err := r.q.ReadyAssets(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("playback: ready assets: %w", err)
 	}
-	out := make([]string, len(ids))
-	for i, id := range ids {
-		out[i] = id.String()
+	out := make([]app.ReadyAsset, len(rows))
+	for i, row := range rows {
+		out[i] = app.ReadyAsset{ID: row.ID.String(), Dir: row.Dir}
 	}
 	return out, nil
 }

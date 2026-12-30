@@ -34,6 +34,7 @@ type fakeRepo struct {
 	subs   map[string][]domain.SubtitleInfo // per asset
 	older  map[string]bool                  // HasOlderSubtitles per asset
 	stored []string                         // "asset/lang" per SetSubtitle
+	live   bool                             // what subtitle changes report
 
 	copiedFrom string // InsertCopy's subtitlesFrom
 }

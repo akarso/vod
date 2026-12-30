@@ -26,6 +26,7 @@ type Asset struct {
 	Height       pgtype.Int4
 	HasAudio     pgtype.Bool
 	SubtitlesRev int32
+	StreamSeq    int32
 }
 
 type AssetRendition struct {
@@ -34,6 +35,14 @@ type AssetRendition struct {
 	Width       int32
 	Height      int32
 	BitrateKbps int32
+}
+
+type AssetStreamDir struct {
+	AssetID   uuid.UUID
+	Dir       string
+	State     string
+	CreatedAt time.Time
+	RetiredAt pgtype.Timestamptz
 }
 
 type AssetSubtitle struct {

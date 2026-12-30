@@ -1,0 +1,293 @@
+package postgres_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+
+	"github.com/akarso/vod/internal/media/app"
+	"github.com/akarso/vod/internal/media/domain"
+	"github.com/akarso/vod/internal/platform/db/testdb"
+	"github.com/akarso/vod/migrations"
+)
+
+// Every recording ready before PR 2 plays from encoded/<id>/stream: the
+// migration records that directory as its current one, and only that.
+func TestMigration10_EveryReadyHasOneCurrent(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	sqlDB := stdlib.OpenDBFromPool(pool)
+	defer func() { _ = sqlDB.Close() }()
+	p, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.DownTo(ctx, 9); err != nil {
+		t.Fatal(err)
+	}
+	ins := `INSERT INTO assets (id, title_id, state, original_key, original_name, size_bytes, upload_id, created_at)
+		VALUES ($1, $2, $3, 'originals/'||$4||'.mov', 'x.mov', 1, $4, $5)`
+	r1, r2, enc, sup := "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002",
+		"00000000-0000-0000-0000-000000000003", "00000000-0000-0000-0000-000000000004"
+	t1, t2 := mustTitle(t, pool, "wesele"), mustTitle(t, pool, "dziady")
+	for _, a := range [][]any{{r1, t1, "ready", "u1"}, {r2, t2, "ready", "u2"}, {enc, t1, "encoded", "u3"}, {sup, t2, "superseded", "u4"}} {
+		if _, err := sqlDB.ExecContext(ctx, ins, append(a, t0)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := p.UpTo(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	type row struct{ dir, state string }
+	got := map[string][]row{}
+	rows, err := pool.Query(ctx, `SELECT asset_id::text, dir, state FROM asset_stream_dirs ORDER BY asset_id, dir`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		var r row
+		if err := rows.Scan(&id, &r.dir, &r.state); err != nil {
+			t.Fatal(err)
+		}
+		got[id] = append(got[id], r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{r1, r2} {
+		if len(got[id]) != 1 || got[id][0] != (row{"stream", "current"}) {
+			t.Errorf("ready %s: rows %v, want one stream/current", id, got[id])
+		}
+	}
+	for _, id := range []string{enc, sup} {
+		if len(got[id]) != 0 {
+			t.Errorf("%s: rows %v, want none", id, got[id])
+		}
+	}
+	// and back down cleanly
+	if _, err := p.DownTo(ctx, 9); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.UpTo(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The database refuses directory names nginx would not serve (or that
+// would leave the recording's directory) and a second current directory.
+func TestStreamDirs_Constraints(t *testing.T) {
+	r, pool := newRepo(t)
+	ctx := context.Background()
+	title := mustTitle(t, pool, "wesele")
+	if _, _, err := r.Insert(ctx, asset(title, "up1", t0)); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM assets WHERE upload_id = 'up1'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	ins := `INSERT INTO asset_stream_dirs (asset_id, dir, state) VALUES ($1, $2, $3)`
+	for _, bad := range []string{"..", "stream-01", "stream-0", "stream-1000000000", "stream.old-1", "x"} {
+		if _, err := pool.Exec(ctx, ins, id, bad, "pending"); err == nil {
+			t.Errorf("dir %q accepted", bad)
+		}
+	}
+	if _, err := pool.Exec(ctx, ins, id, "stream-1", "bogus"); err == nil {
+		t.Error("state bogus accepted")
+	}
+	if _, err := pool.Exec(ctx, ins, id, "stream-1", "current"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, ins, id, "stream-2", "current"); err == nil {
+		t.Error("second current directory accepted")
+	}
+	if _, err := pool.Exec(ctx, ins, id, "stream-999999999", "retired"); err != nil {
+		t.Errorf("nine digits refused: %v", err)
+	}
+}
+
+type dirRow struct {
+	Dir, State string
+	Retired    bool // retired_at is set
+}
+
+func dirsOf(t *testing.T, pool *pgxpool.Pool, assetID string) []dirRow {
+	t.Helper()
+	rows, err := pool.Query(context.Background(),
+		`SELECT dir, state, retired_at IS NOT NULL FROM asset_stream_dirs WHERE asset_id = $1 ORDER BY dir`, assetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []dirRow
+	for rows.Next() {
+		var d dirRow
+		if err := rows.Scan(&d.Dir, &d.State, &d.Retired); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func sameDirs(a, b []dirRow) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestReserveStreamDir_Numbers(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	c := claim(t, js)
+	for i, want := range []string{"stream-1", "stream-2"} {
+		dir, cur, err := js.ReserveStreamDir(ctx, c.Job.ID, c.Token)
+		if err != nil || dir != want || cur != "" {
+			t.Fatalf("reserve %d = %q, %q, %v; want %s and no current", i, dir, cur, err, want)
+		}
+	}
+	if got := dirsOf(t, pool, a.ID); !sameDirs(got, []dirRow{{"stream-1", "pending", false}, {"stream-2", "pending", false}}) {
+		t.Fatalf("dirs = %+v", got)
+	}
+}
+
+// A recording packaged before PR 2 (the migration's stream/current row)
+// names its current directory, which the new version is compared with.
+func TestReserveStreamDir_NamesLegacyCurrent(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	toReady(t, js)
+	// as the migration recorded a recording packaged before PR 2
+	if _, err := pool.Exec(ctx, `UPDATE asset_stream_dirs SET dir = 'stream' WHERE asset_id = $1`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+		t.Fatal(err)
+	}
+	c := claim(t, js)
+	dir, cur, err := js.ReserveStreamDir(ctx, c.Job.ID, c.Token)
+	if err != nil || dir != "stream-2" || cur != "stream" {
+		t.Fatalf("reserve = %q, %q, %v", dir, cur, err)
+	}
+}
+
+func TestReserveStreamDir_LostLease(t *testing.T) {
+	r, js, pool := newJobs(t)
+	a := uploaded(t, r, pool, "wesele")
+	c := claim(t, js)
+	if _, _, err := js.ReserveStreamDir(context.Background(), c.Job.ID, "00000000-0000-0000-0000-00000000dead"); !errors.Is(err, app.ErrLeaseLost) {
+		t.Fatalf("err = %v, want ErrLeaseLost", err)
+	}
+	if got := dirsOf(t, pool, a.ID); len(got) != 0 {
+		t.Fatalf("dirs = %+v", got)
+	}
+}
+
+func TestReady_FirstPackaging(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	c := claim(t, js)
+	if sup, err := js.MarkEncoded(ctx, c.Job.ID, c.Token, encodeRes); err != nil || sup {
+		t.Fatal(sup, err)
+	}
+	dir, _, err := js.ReserveStreamDir(ctx, c.Job.ID, c.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := js.Ready(ctx, c.Job.ID, c.Token, 0, dir); err != nil || res.Superseded || res.DirGone {
+		t.Fatalf("Ready = %+v, %v", res, err)
+	}
+	if got := dirsOf(t, pool, a.ID); !sameDirs(got, []dirRow{{"stream-1", "current", false}}) {
+		t.Fatalf("dirs = %+v", got)
+	}
+}
+
+func TestReady_MarksCurrentRetiresPrevious(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	toReady(t, js)
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+		t.Fatal(err)
+	}
+	c := claim(t, js)
+	dir, _, err := js.ReserveStreamDir(ctx, c.Job.ID, c.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := js.Ready(ctx, c.Job.ID, c.Token, 1, dir); err != nil || res.DirGone {
+		t.Fatalf("Ready = %+v, %v", res, err)
+	}
+	want := []dirRow{{"stream-1", "retired", true}, {"stream-2", "current", false}}
+	if got := dirsOf(t, pool, a.ID); !sameDirs(got, want) {
+		t.Fatalf("dirs = %+v, want %+v", got, want)
+	}
+}
+
+// The sweep removed a hung encoder's reservation: Ready keeps the old
+// directory current and gives the job back, so it is packaged again.
+func TestReady_DirGone(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	toReady(t, js)
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+		t.Fatal(err)
+	}
+	c := claim(t, js)
+	dir, _, err := js.ReserveStreamDir(ctx, c.Job.ID, c.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM asset_stream_dirs WHERE asset_id = $1 AND dir = $2`, a.ID, dir); err != nil {
+		t.Fatal(err)
+	}
+	res, err := js.Ready(ctx, c.Job.ID, c.Token, 1, dir)
+	if err != nil || !res.DirGone {
+		t.Fatalf("Ready = %+v, %v; want DirGone", res, err)
+	}
+	if got := dirsOf(t, pool, a.ID); !sameDirs(got, []dirRow{{"stream-1", "current", false}}) {
+		t.Fatalf("dirs = %+v", got)
+	}
+	if got := kinds(t, pool, a.ID); !equal(got, []string{"succeeded/encode", "queued/repack"}) {
+		t.Fatalf("jobs = %v, want the repack back in the queue", got)
+	}
+}
+
+// Every packaging reserves its directory: Ready without one is refused
+// and changes nothing.
+func TestReady_EmptyDirRefused(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	c := claim(t, js)
+	if _, err := js.MarkEncoded(ctx, c.Job.ID, c.Token, encodeRes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.Ready(ctx, c.Job.ID, c.Token, 0, ""); err == nil {
+		t.Fatal("Ready without a directory accepted")
+	}
+	if st := stateOf(t, pool, a.ID); st != domain.StateEncoded {
+		t.Fatalf("asset %s, want encoded", st)
+	}
+	if got := dirsOf(t, pool, a.ID); len(got) != 0 {
+		t.Fatalf("dirs = %+v", got)
+	}
+}

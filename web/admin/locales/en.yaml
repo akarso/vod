@@ -185,6 +185,9 @@ titles:
     subtitles_saved: Subtitles saved.
     subtitles_deleted: Subtitles deleted.
     subtitles_copied: Copied the subtitles of the previous recording.
+    subtitles_saved_live: Subtitles saved. The stream updates shortly; viewers already watching get the new subtitles the next time they open the player.
+    subtitles_deleted_live: Subtitles deleted. The stream updates shortly; viewers already watching stop seeing them the next time they open the player.
+    subtitles_copied_live: Copied the subtitles of the previous recording. The stream updates shortly; viewers already watching get them the next time they open the player.
 err:
   required: This field is required.
   too_long: The text is too long.

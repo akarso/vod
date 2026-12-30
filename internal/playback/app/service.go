@@ -52,16 +52,16 @@ func (s *Service) StartPreview(ctx context.Context, accountID, titleID string) (
 	if n >= domain.NewSessionsPerHour {
 		return Grant{}, ErrLimit
 	}
-	asset, err := s.recordings.Playing(ctx, titleID)
+	asset, dir, err := s.recordings.Playing(ctx, titleID)
 	if err != nil {
 		return Grant{}, err
 	}
-	if asset == "" {
+	if asset == "" || dir == "" {
 		return Grant{}, ErrNoRecording
 	}
 	sess := domain.Session{
 		ID: domain.NewSessionID(), Kind: domain.KindPreview, AccountID: accountID, TitleID: titleID,
-		AssetID: asset, StreamDir: domain.DefaultStreamDir, CreatedAt: now,
+		AssetID: asset, StreamDir: dir, CreatedAt: now,
 	}
 	if err := s.sessions.Create(ctx, sess); err != nil {
 		return Grant{}, err
@@ -87,11 +87,13 @@ func (s *Service) Renew(ctx context.Context, accountID string, kind domain.Kind,
 	if now.Sub(sess.CreatedAt) > domain.SessionMaxAge {
 		return Grant{}, ErrGone
 	}
-	state, _, err := s.recordings.State(ctx, sess.AssetID)
+	state, dirState, err := s.recordings.SessionStream(ctx, sess.AssetID, sess.StreamDir)
 	if err != nil {
 		return Grant{}, err
 	}
-	if state != "ready" { // PR 1: a replaced recording's files are deleted
+	// A replaced recording's files are deleted. A repack retires the
+	// session's directory but keeps it, so the session plays on.
+	if state != "ready" || (dirState != "current" && dirState != "retired") {
 		return Grant{}, ErrGone
 	}
 	return s.grant(*sess, now)

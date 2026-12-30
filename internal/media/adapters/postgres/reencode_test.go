@@ -14,11 +14,11 @@ func TestRepo_InsertCopy(t *testing.T) {
 	ctx := context.Background()
 	a := uploaded(t, r, pool, "wesele")
 	toReady(t, js)
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	c := claim(t, js) // the repack: done, so the next job is the new asset's
-	if _, err := js.Ready(ctx, c.Job.ID, c.Token, 1); err != nil {
+	if _, err := readyIn(ctx, js, c.Job.ID, c.Token, 1); err != nil {
 		t.Fatal(err)
 	}
 	b := asset(a.TitleID, "up-re", t0.Add(time.Minute))

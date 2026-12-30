@@ -72,7 +72,7 @@ func TestRepo_SetSubtitleOnReadyQueuesRepack(t *testing.T) {
 	ctx := context.Background()
 	a := uploaded(t, r, pool, "wesele")
 	toReady(t, js)
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := kinds(t, pool, a.ID); !equal(got, []string{"succeeded/encode", "queued/repack"}) {
@@ -87,11 +87,44 @@ func TestRepo_SetSubtitleOnReadyQueuesRepack(t *testing.T) {
 	}
 }
 
+// live: the change left a repack of the ready recording queued.
+func TestRepo_SubtitleChangeLive(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	if live, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil || live {
+		t.Fatalf("processing recording: live = %v, %v", live, err)
+	}
+	toReady(t, js)
+	if live, err := r.SetSubtitle(ctx, a.ID, "en", parsed(t, vtt2), ""); err != nil || !live {
+		t.Fatalf("ready recording: live = %v, %v", live, err)
+	}
+	// the repack queued above reads this change too
+	if live, err := r.DeleteSubtitle(ctx, a.ID, "pl"); err != nil || !live {
+		t.Fatalf("delete with a repack queued: live = %v, %v", live, err)
+	}
+	if got := kinds(t, pool, a.ID); !equal(got, []string{"succeeded/encode", "queued/repack"}) {
+		t.Errorf("jobs = %v", got)
+	}
+}
+
+func TestDeleteMissingSubtitles_NotLive(t *testing.T) {
+	r, js, pool := newJobs(t)
+	a := uploaded(t, r, pool, "wesele")
+	toReady(t, js)
+	if live, err := r.DeleteSubtitle(context.Background(), a.ID, "en"); err != nil || live {
+		t.Fatalf("live = %v, %v", live, err)
+	}
+	if got := kinds(t, pool, a.ID); !equal(got, []string{"succeeded/encode"}) {
+		t.Errorf("jobs = %v", got)
+	}
+}
+
 func TestRepo_SetSubtitleWithActiveJobQueuesNothing(t *testing.T) {
 	r, js, pool := newJobs(t)
 	a := uploaded(t, r, pool, "wesele")
 	claim(t, js)
-	if err := r.SetSubtitle(context.Background(), a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(context.Background(), a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := kinds(t, pool, a.ID); !equal(got, []string{"running/encode"}) {
@@ -109,7 +142,7 @@ func TestRepo_SetSubtitleOnUploadedQueuesNothing(t *testing.T) {
 	if err := js.Fail(context.Background(), c.Job.ID, c.Token, domain.CodeFFmpeg, "x"); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetSubtitle(context.Background(), a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(context.Background(), a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := kinds(t, pool, a.ID); !equal(got, []string{"failed/encode"}) {
@@ -125,10 +158,10 @@ func TestRepo_SubtitleOnSupersededRefused(t *testing.T) {
 	if _, _, err := r.Insert(ctx, b); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); !errors.Is(err, domain.ErrJobState) {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); !errors.Is(err, domain.ErrJobState) {
 		t.Fatalf("SetSubtitle on superseded = %v", err)
 	}
-	if err := r.SetSubtitle(ctx, "00000000-0000-0000-0000-00000000dead", "pl", parsed(t, vtt2), ""); !errors.Is(err, domain.ErrJobState) {
+	if _, err := r.SetSubtitle(ctx, "00000000-0000-0000-0000-00000000dead", "pl", parsed(t, vtt2), ""); !errors.Is(err, domain.ErrJobState) {
 		t.Fatalf("SetSubtitle on unknown = %v", err)
 	}
 	if infos, _ := r.Subtitles(ctx, a.ID); len(infos) != 0 {
@@ -141,7 +174,7 @@ func TestRepo_ReplaceAndDeleteSubtitle(t *testing.T) {
 	ctx := context.Background()
 	a := uploaded(t, r, pool, "wesele")
 	for _, b := range []string{vtt2, vtt1} {
-		if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, b), ""); err != nil {
+		if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, b), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -152,7 +185,7 @@ func TestRepo_ReplaceAndDeleteSubtitle(t *testing.T) {
 		t.Errorf("rev = %d, want 2", rev(t, pool, a.ID))
 	}
 	for range 2 {
-		if err := r.DeleteSubtitle(ctx, a.ID, "pl"); err != nil {
+		if _, err := r.DeleteSubtitle(ctx, a.ID, "pl"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -169,7 +202,7 @@ func TestRepo_CopySubtitlesFromOlder(t *testing.T) {
 	ctx := context.Background()
 	a := uploaded(t, r, pool, "wesele")
 	for _, l := range []string{"pl", "en"} {
-		if err := r.SetSubtitle(ctx, a.ID, l, parsed(t, vtt2), ""); err != nil {
+		if _, err := r.SetSubtitle(ctx, a.ID, l, parsed(t, vtt2), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -183,7 +216,7 @@ func TestRepo_CopySubtitlesFromOlder(t *testing.T) {
 	if has, err := r.HasOlderSubtitles(ctx, a.ID); err != nil || has {
 		t.Fatalf("HasOlderSubtitles(oldest) = %v, %v", has, err)
 	}
-	n, err := r.CopySubtitles(ctx, b.ID, "")
+	n, _, err := r.CopySubtitles(ctx, b.ID, "")
 	if err != nil || n != 2 {
 		t.Fatalf("CopySubtitles = %d, %v", n, err)
 	}
@@ -196,7 +229,7 @@ func TestRepo_CopySubtitlesFromOlder(t *testing.T) {
 		t.Errorf("rev = %d, want 1", rev(t, pool, b.ID))
 	}
 	lone := uploaded(t, r, pool, "dziady")
-	if n, err := r.CopySubtitles(ctx, lone.ID, ""); err != nil || n != 0 {
+	if n, _, err := r.CopySubtitles(ctx, lone.ID, ""); err != nil || n != 0 {
 		t.Errorf("copy without an older recording = %d, %v; want 0", n, err)
 	}
 	if rev(t, pool, lone.ID) != 0 {
@@ -210,7 +243,7 @@ func TestJobs_ClaimPrefersRepack(t *testing.T) {
 	a := uploaded(t, r, pool, "wesele")
 	toReady(t, js)
 	enc := uploaded(t, r, pool, "dziady") // queued encode, older than the repack below
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	if c := claim(t, js); c.Asset.ID != a.ID {
@@ -223,7 +256,7 @@ func TestMigration_SubtitlesDown(t *testing.T) {
 	ctx := context.Background()
 	r, js, _ := newJobsOn(t, pool)
 	a := uploaded(t, r, pool, "wesele")
-	if err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
+	if _, err := r.SetSubtitle(ctx, a.ID, "pl", parsed(t, vtt2), ""); err != nil {
 		t.Fatal(err)
 	}
 	sqlDB := stdlib.OpenDBFromPool(pool)
@@ -233,7 +266,7 @@ func TestMigration_SubtitlesDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	toReady(t, js)
-	if err := r.SetSubtitle(ctx, a.ID, "en", parsed(t, vtt2), ""); err != nil { // queues a repack
+	if _, err := r.SetSubtitle(ctx, a.ID, "en", parsed(t, vtt2), ""); err != nil { // queues a repack
 		t.Fatal(err)
 	}
 	if _, err := p.DownTo(ctx, 7); err != nil {

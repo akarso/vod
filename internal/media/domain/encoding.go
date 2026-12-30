@@ -433,8 +433,40 @@ func PresetAllowed(p string) bool {
 // AudioLang maps the site locale to the audio track's ISO 639-2 code.
 func AudioLang(locale string) string { return LangCode(locale) }
 
-// StreamDir is the packaged stream's directory next to the rungs.
-const StreamDir = "stream"
+// LegacyStreamDir is the stream directory of recordings packaged before
+// versioned directories (S5 PR 2); newer ones publish StreamDirName(n).
+const LegacyStreamDir = "stream"
+
+// StreamDirName is the n-th packaged stream's directory next to the rungs.
+func StreamDirName(n int) string { return LegacyStreamDir + "-" + strconv.Itoa(n) }
+
+// maxStreamSeqDigits matches the database check and nginx's pattern.
+const maxStreamSeqDigits = 9
+
+// ValidStreamDir: "stream" or "stream-<n>", n of 1-9 digits without a
+// leading zero; nothing else is a stream directory.
+func ValidStreamDir(s string) bool {
+	if s == LegacyStreamDir {
+		return true
+	}
+	n, ok := strings.CutPrefix(s, LegacyStreamDir+"-")
+	return ok && len(n) <= maxStreamSeqDigits && n != "" && n[0] != '0' && allDigits(n)
+}
+
+// IsStaleStreamDir: "stream.old-<n>", left over by PR 1's in-place swap.
+func IsStaleStreamDir(s string) bool {
+	n, ok := strings.CutPrefix(s, LegacyStreamDir+".old-")
+	return ok && n != "" && allDigits(n)
+}
+
+func allDigits(s string) bool {
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
 
 // PackageInput is one packaging run: the rungs and audio.mp4 in InDir
 // become CMAF segments and HLS + DASH manifests in OutDir.

@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/akarso/vod/internal/platform/db/testdb"
 	"github.com/akarso/vod/internal/playback/adapters/postgres"
+	"github.com/akarso/vod/internal/playback/app"
 	"github.com/akarso/vod/internal/playback/domain"
 )
 
@@ -74,47 +76,77 @@ func TestSessions_CreateGetCount(t *testing.T) {
 	}
 }
 
-func TestRecordings_PlayingAndState(t *testing.T) {
+func addDir(t *testing.T, pool *pgxpool.Pool, asset, dir, state string) {
+	t.Helper()
+	exec(t, pool, `INSERT INTO asset_stream_dirs (asset_id, dir, state) VALUES ($1, $2, $3)`, asset, dir, state)
+}
+
+func TestPlaying_ReturnsCurrentDir(t *testing.T) {
 	pool := testdb.New(t)
 	ctx := context.Background()
 	_, title := fixture(t, pool)
 	_, bare := fixture(t, pool)
+	_, rowless := fixture(t, pool)
 	rec := postgres.NewRecordings(pool)
-	addAsset(t, pool, title, "superseded")
+	old := addAsset(t, pool, title, "superseded")
+	addDir(t, pool, old, "stream", "retired")
 	ready := addAsset(t, pool, title, "ready")
+	addDir(t, pool, ready, "stream", "retired")
+	addDir(t, pool, ready, "stream-2", "current")
+	addDir(t, pool, ready, "stream-3", "pending")
 	addAsset(t, pool, title, "uploaded")
 	addAsset(t, pool, bare, "encoded")
-	if id, err := rec.Playing(ctx, title); err != nil || id != ready {
-		t.Fatalf("Playing = %q, %v, want %q", id, err, ready)
+	addAsset(t, pool, rowless, "ready")
+	if id, dir, err := rec.Playing(ctx, title); err != nil || id != ready || dir != "stream-2" {
+		t.Fatalf("Playing = %q, %q, %v, want %q stream-2", id, dir, err, ready)
 	}
-	if id, err := rec.Playing(ctx, bare); err != nil || id != "" {
-		t.Fatalf("Playing (no ready) = %q, %v", id, err)
-	}
-	if st, tid, err := rec.State(ctx, ready); err != nil || st != "ready" || tid != title {
-		t.Fatalf("State = %q, %q, %v", st, tid, err)
-	}
-	for _, id := range []string{uuid.NewString(), "not-a-uuid"} {
-		if st, tid, err := rec.State(ctx, id); err != nil || st != "" || tid != "" {
-			t.Fatalf("State(%q) = %q, %q, %v", id, st, tid, err)
+	for _, tid := range []string{bare, rowless, "not-a-uuid"} {
+		if id, dir, err := rec.Playing(ctx, tid); err != nil || id != "" || dir != "" {
+			t.Fatalf("Playing(%s) = %q, %q, %v", tid, id, dir, err)
 		}
-	}
-	if id, err := rec.Playing(ctx, "not-a-uuid"); err != nil || id != "" {
-		t.Fatalf("Playing(not-a-uuid) = %q, %v", id, err)
 	}
 }
 
-func TestRecordings_ReadyAssets(t *testing.T) {
+func TestSessionStream(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	_, title := fixture(t, pool)
+	rec := postgres.NewRecordings(pool)
+	a := addAsset(t, pool, title, "ready")
+	addDir(t, pool, a, "stream", "retired")
+	addDir(t, pool, a, "stream-1", "current")
+	for _, c := range []struct{ asset, dir, st, ds string }{
+		{a, "stream", "ready", "retired"},
+		{a, "stream-1", "ready", "current"},
+		{a, "stream-9", "ready", ""},
+		{uuid.NewString(), "stream", "", ""},
+		{"not-a-uuid", "stream", "", ""},
+	} {
+		st, ds, err := rec.SessionStream(ctx, c.asset, c.dir)
+		if err != nil || st != c.st || ds != c.ds {
+			t.Errorf("SessionStream(%s, %s) = %q, %q, %v; want %q, %q", c.asset, c.dir, st, ds, err, c.st, c.ds)
+		}
+	}
+}
+
+func TestReadyAssets_WithDir(t *testing.T) {
 	pool := testdb.New(t)
 	_, t1 := fixture(t, pool)
 	_, t2 := fixture(t, pool)
 	a := addAsset(t, pool, t1, "ready")
-	b := addAsset(t, pool, t2, "ready")
-	addAsset(t, pool, t1, "superseded")
+	addDir(t, pool, a, "stream", "retired")
+	addDir(t, pool, a, "stream-4", "current")
+	b := addAsset(t, pool, t2, "ready") // no current row: doctor reports it
+	s := addAsset(t, pool, t1, "superseded")
+	addDir(t, pool, s, "stream", "retired")
 	got, err := postgres.NewRecordings(pool).ReadyAssets(context.Background())
-	slices.Sort(got)
-	want := []string{a, b}
-	slices.Sort(want)
+	want := []app.ReadyAsset{{ID: a, Dir: "stream-4"}, {ID: b}}
+	sort := func(x []app.ReadyAsset) {
+		slices.SortFunc(x, func(p, q app.ReadyAsset) int { return strings.Compare(p.ID, q.ID) })
+	}
+	sort(got)
+	sort(want)
 	if err != nil || !slices.Equal(got, want) {
-		t.Fatalf("ReadyAssets = %v, %v", got, err)
+		t.Fatalf("ReadyAssets = %v, %v; want %v", got, err, want)
 	}
 }

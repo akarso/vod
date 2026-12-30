@@ -217,7 +217,8 @@ func redirectOK(w http.ResponseWriter, r *http.Request, id, ok string) {
 }
 
 var flashKeys = map[string]bool{"saved": true, "created": true, "published": true, "unpublished": true, "image_added": true, "image_first": true, "image_deleted": true,
-	"subtitles_saved": true, "subtitles_deleted": true, "subtitles_copied": true}
+	"subtitles_saved": true, "subtitles_deleted": true, "subtitles_copied": true,
+	"subtitles_saved_live": true, "subtitles_deleted_live": true, "subtitles_copied_live": true}
 
 func (h handlers) flash(r *http.Request) string {
 	if k := r.URL.Query().Get("ok"); flashKeys[k] {

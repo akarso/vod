@@ -2,10 +2,12 @@ package app_test
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -82,6 +84,17 @@ func (it *integ) upload(t *testing.T, write func(path string)) domain.Asset {
 	return a
 }
 
+// currentDir is the asset's current stream directory, encoded/<id>/<dir>.
+func (it *integ) currentDir(t *testing.T, assetID string) string {
+	t.Helper()
+	var dir string
+	if err := it.pool.QueryRow(context.Background(),
+		`SELECT dir FROM asset_stream_dirs WHERE asset_id = $1 AND state = 'current'`, assetID).Scan(&dir); err != nil {
+		t.Fatalf("current dir of %s: %v", assetID, err)
+	}
+	return filepath.Join(it.dir, "encoded", assetID, dir)
+}
+
 func TestEncoderIntegration_EncodesUploadedAsset(t *testing.T) {
 	it := newInteg(t)
 	a := it.upload(t, func(p string) {
@@ -108,8 +121,17 @@ func TestEncoderIntegration_EncodesUploadedAsset(t *testing.T) {
 	if j.State != domain.JobSucceeded || j.Progress != 1 {
 		t.Fatalf("job = %+v", j)
 	}
-	for _, f := range []string{"v360.mp4", "audio.mp4", "thumb.jpg", "stream/master.m3u8", "stream/manifest.mpd", "stream/v360/init.mp4", "stream/audio/1.m4s"} {
+	for _, f := range []string{"v360.mp4", "audio.mp4", "thumb.jpg"} {
 		if _, err := os.Stat(filepath.Join(it.dir, "encoded", a.ID, f)); err != nil {
+			t.Error(err)
+		}
+	}
+	stream := it.currentDir(t, a.ID)
+	if filepath.Base(stream) != "stream-1" {
+		t.Errorf("current dir = %s, want stream-1", stream)
+	}
+	for _, f := range []string{"master.m3u8", "manifest.mpd", "v360/init.mp4", "audio/1.m4s"} {
+		if _, err := os.Stat(filepath.Join(stream, f)); err != nil {
 			t.Error(err)
 		}
 	}
@@ -199,7 +221,7 @@ func TestEncoderIntegration_Subtitles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := it.repo.SetSubtitle(ctx, a.ID, "pl", p, ""); err != nil {
+	if _, err := it.repo.SetSubtitle(ctx, a.ID, "pl", p, ""); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := it.enc.Step(ctx); !ok || err != nil {
@@ -208,7 +230,7 @@ func TestEncoderIntegration_Subtitles(t *testing.T) {
 	if j, _ := it.repo.LatestJob(ctx, a.ID); j.State != domain.JobSucceeded {
 		t.Fatalf("repack job = %+v", j)
 	}
-	stream := filepath.Join(it.dir, "encoded", a.ID, domain.StreamDir)
+	stream := it.currentDir(t, a.ID)
 	master, err := os.ReadFile(filepath.Join(stream, "master.m3u8"))
 	if err != nil || !strings.Contains(string(master), `TYPE=SUBTITLES,URI="text-pl/index.m3u8"`) || !strings.Contains(string(master), "DEFAULT=NO") {
 		t.Fatalf("master = %s, %v", master, err)
@@ -237,7 +259,7 @@ func TestEncoderIntegration_Reencode(t *testing.T) {
 		t.Fatalf("Step = %v, %v", ok, err)
 	}
 	p, _ := domain.ParseSubtitles([]byte("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nRaz\n"))
-	if err := it.repo.SetSubtitle(ctx, a.ID, "pl", p, ""); err != nil {
+	if _, err := it.repo.SetSubtitle(ctx, a.ID, "pl", p, ""); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := it.enc.Step(ctx); !ok || err != nil { // the repack
@@ -263,7 +285,77 @@ func TestEncoderIntegration_Reencode(t *testing.T) {
 	if subs, _ := it.repo.Subtitles(ctx, b.ID); len(subs) != 1 {
 		t.Fatalf("subtitles = %+v", subs)
 	}
-	if _, err := os.Stat(filepath.Join(it.dir, "encoded", b.ID, domain.StreamDir, "text-pl", "index.m3u8")); err != nil {
+	if _, err := os.Stat(filepath.Join(it.currentDir(t, b.ID), "text-pl", "index.m3u8")); err != nil {
 		t.Fatalf("re-encoded stream lacks subtitles: %v", err)
+	}
+}
+
+func inodeOf(t *testing.T, p string) uint64 {
+	t.Helper()
+	info, err := os.Lstat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Sys().(*syscall.Stat_t).Ino
+}
+
+// A repack that adds subtitles writes only what changed: every segment
+// and rendition playlist of the new version is a hard link to the one
+// viewers watch.
+func TestEncoderIntegration_RepackAddsOnlySubtitleBytes(t *testing.T) {
+	it := newInteg(t)
+	a := it.upload(t, func(p string) {
+		out, err := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+			"-f", "lavfi", "-i", "testsrc=size=640x360:rate=25", "-f", "lavfi", "-i", "sine",
+			"-t", "8", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", p).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	})
+	ctx := context.Background()
+	if ok, err := it.enc.Step(ctx); !ok || err != nil {
+		t.Fatalf("Step = %v, %v", ok, err)
+	}
+	first := it.currentDir(t, a.ID)
+	p, err := domain.ParseSubtitles([]byte("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nRaz\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := it.repo.SetSubtitle(ctx, a.ID, "pl", p, ""); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := it.enc.Step(ctx); !ok || err != nil {
+		t.Fatalf("repack Step = %v, %v", ok, err)
+	}
+	second := it.currentDir(t, a.ID)
+	if filepath.Base(first) != "stream-1" || filepath.Base(second) != "stream-2" {
+		t.Fatalf("dirs %s then %s", first, second)
+	}
+	mayDiffer := map[string]bool{"master.m3u8": true, "manifest.mpd": true}
+	linked := 0
+	err = filepath.WalkDir(second, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(second, path)
+		if strings.HasPrefix(rel, "text-pl"+string(filepath.Separator)) || mayDiffer[rel] || filepath.Base(rel) == "init.mp4" {
+			return nil
+		}
+		old := filepath.Join(first, rel)
+		if _, err := os.Lstat(old); err != nil {
+			t.Errorf("%s: not in %s", rel, filepath.Base(first))
+			return nil
+		}
+		if inodeOf(t, path) != inodeOf(t, old) {
+			t.Errorf("%s: a copy, not a link to the watched version", rel)
+		}
+		linked++
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if linked == 0 {
+		t.Fatal("nothing linked")
 	}
 }

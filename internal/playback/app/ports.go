@@ -28,10 +28,16 @@ type Sessions interface {
 	CountSince(ctx context.Context, accountID string, since time.Time) (int, error)
 }
 
+// ReadyAsset is a ready recording and its current stream directory, ""
+// if it has none.
+type ReadyAsset struct{ ID, Dir string }
+
 // Recordings reads the media module's recordings.
 type Recordings interface {
-	// Playing is the title's ready recording, "" if it has none.
-	Playing(ctx context.Context, titleID string) (assetID string, err error)
-	// State is a recording's state and title, "" for an unknown one.
-	State(ctx context.Context, assetID string) (state string, titleID string, err error)
+	// Playing is the title's ready recording and its current stream
+	// directory, "" if it has none.
+	Playing(ctx context.Context, titleID string) (assetID, dir string, err error)
+	// SessionStream is a recording's state and the state of one of its
+	// stream directories (pending, current, retired), "" for an unknown one.
+	SessionStream(ctx context.Context, assetID, dir string) (assetState, dirState string, err error)
 }

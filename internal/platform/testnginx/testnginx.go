@@ -48,6 +48,32 @@ var upstreamLine = regexp.MustCompile(`server vod:8080;`)
 // container's log (nginx logs to stdout and stderr).
 func Start(t *testing.T, o Options) (base string, logs func() string) {
 	t.Helper()
+	s := Run(t, o)
+	return s.Base, s.Logs
+}
+
+// Server is a running nginx.
+type Server struct {
+	Base string        // base URL
+	Logs func() string // the container's log so far
+	c    testcontainers.Container
+	t    *testing.T
+}
+
+// Copy adds files (absolute paths, mode 0644) to the running container,
+// creating their directories.
+func (s *Server) Copy(files map[string][]byte) {
+	s.t.Helper()
+	for p, b := range files {
+		if err := s.c.CopyToContainer(context.Background(), b, p, 0o644); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+}
+
+// Run is Start, returning the server.
+func Run(t *testing.T, o Options) *Server {
+	t.Helper()
 	srv := httptest.NewServer(o.Upstream)
 	t.Cleanup(srv.Close)
 	_, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
@@ -97,11 +123,11 @@ func Start(t *testing.T, o Options) (base string, logs func() string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Terminate(context.Background()) })
-	base, err = c.PortEndpoint(ctx, "80/tcp", "http")
+	base, err := c.PortEndpoint(ctx, "80/tcp", "http")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return base, func() string {
+	return &Server{Base: base, c: c, t: t, Logs: func() string {
 		r, err := c.Logs(context.Background())
 		if err != nil {
 			t.Fatal(err)
@@ -109,5 +135,5 @@ func Start(t *testing.T, o Options) (base string, logs func() string) {
 		defer func() { _ = r.Close() }()
 		b, _ := io.ReadAll(r)
 		return string(b)
-	}
+	}}
 }
