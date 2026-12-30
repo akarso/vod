@@ -39,6 +39,7 @@ type fakeRepo struct {
 	sweep       map[string]app.AssetSweep // what SweepInfo returns
 	sweepArgs   [2]time.Duration          // SweepInfo's deleteAfter, orphanAge
 	deletedRows []string                  // "asset/dir", "asset/*" for all
+	refuseRows  map[string]bool           // DeleteExpiredStreamDirRow finds these no longer expired
 
 	copiedFrom string // InsertCopy's subtitlesFrom
 }

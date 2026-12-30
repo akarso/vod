@@ -58,18 +58,31 @@ func (q *Queries) CurrentAsset(ctx context.Context, titleID uuid.UUID) ([]Asset,
 	return items, nil
 }
 
-const deleteStreamDirRow = `-- name: DeleteStreamDirRow :exec
-DELETE FROM asset_stream_dirs WHERE asset_id = $1 AND dir = $2 AND state <> 'current'
+const deleteExpiredStreamDirRow = `-- name: DeleteExpiredStreamDirRow :execrows
+DELETE FROM asset_stream_dirs
+WHERE asset_id = $1 AND dir = $2 AND (
+      (state = 'retired' AND COALESCE(retired_at + $3::bigint * interval '1 microsecond' < clock_timestamp(), true))
+   OR (state = 'pending' AND created_at + $4::bigint * interval '1 microsecond' < clock_timestamp()))
 `
 
-type DeleteStreamDirRowParams struct {
-	AssetID uuid.UUID
-	Dir     string
+type DeleteExpiredStreamDirRowParams struct {
+	AssetID       uuid.UUID
+	Dir           string
+	DeleteAfterUs int64
+	OrphanUs      int64
 }
 
-func (q *Queries) DeleteStreamDirRow(ctx context.Context, arg DeleteStreamDirRowParams) error {
-	_, err := q.db.Exec(ctx, deleteStreamDirRow, arg.AssetID, arg.Dir)
-	return err
+func (q *Queries) DeleteExpiredStreamDirRow(ctx context.Context, arg DeleteExpiredStreamDirRowParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredStreamDirRow,
+		arg.AssetID,
+		arg.Dir,
+		arg.DeleteAfterUs,
+		arg.OrphanUs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteStreamDirRows = `-- name: DeleteStreamDirRows :exec

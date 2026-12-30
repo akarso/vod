@@ -45,7 +45,7 @@ type Config struct {
 	// needs it when storage_dir is set. Prefer VOD_STREAM_SECRET.
 	StreamSecret    string        `yaml:"stream_secret"`
 	StreamTTL       time.Duration `yaml:"stream_ttl"`        // how long a signed link works (5s to 1h)
-	StreamGrace     time.Duration `yaml:"stream_grace"`      // a replaced stream plays on this long (10m to 168h, at least stream_ttl)
+	StreamGrace     time.Duration `yaml:"stream_grace"`      // a replaced stream plays on this long (10m to 12h, at least stream_ttl)
 	NginxURL        string        `yaml:"nginx_url"`         // nginx as vod doctor reaches it; empty = base_url
 	UploadMaxGB     int           `yaml:"upload_max_gb"`     // largest accepted recording
 	UploadReserveGB int           `yaml:"upload_reserve_gb"` // free space an upload must leave in storage_dir
@@ -222,8 +222,9 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		}
 		cfg.StreamGrace = d
 	}
-	if cfg.StreamGrace < 10*time.Minute || cfg.StreamGrace > 168*time.Hour {
-		return Config{}, fmt.Errorf("config: stream_grace %v is out of range (10m to 168h)", cfg.StreamGrace)
+	// 12 h is the longest a playback session renews: more would only hold disk.
+	if cfg.StreamGrace < 10*time.Minute || cfg.StreamGrace > 12*time.Hour {
+		return Config{}, fmt.Errorf("config: stream_grace %v is out of range (10m to 12h)", cfg.StreamGrace)
 	}
 	if cfg.StreamGrace < cfg.StreamTTL {
 		return Config{}, fmt.Errorf("config: stream_grace %v is shorter than stream_ttl %v", cfg.StreamGrace, cfg.StreamTTL)

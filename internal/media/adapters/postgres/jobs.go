@@ -703,13 +703,16 @@ func (r *Repo) SweepInfo(ctx context.Context, ids []string, deleteAfter, orphanA
 	return out, nil
 }
 
-// DeleteStreamDirRow implements app.Repository.
-func (r *Repo) DeleteStreamDirRow(ctx context.Context, assetID, dir string) error {
+// DeleteExpiredStreamDirRow implements app.Repository: the expiry is
+// checked again by the database's clock in the same statement.
+func (r *Repo) DeleteExpiredStreamDirRow(ctx context.Context, assetID, dir string, deleteAfter, orphanAge time.Duration) (bool, error) {
 	id, err := uuid.Parse(assetID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return gen.New(r.pool).DeleteStreamDirRow(ctx, gen.DeleteStreamDirRowParams{AssetID: id, Dir: dir})
+	n, err := gen.New(r.pool).DeleteExpiredStreamDirRow(ctx, gen.DeleteExpiredStreamDirRowParams{
+		AssetID: id, Dir: dir, DeleteAfterUs: deleteAfter.Microseconds(), OrphanUs: orphanAge.Microseconds()})
+	return n == 1, err
 }
 
 // DeleteStreamDirRows implements app.Repository.

@@ -376,7 +376,12 @@ func TestLoad_StreamSettings(t *testing.T) {
 	if cfg, err := config.Load("", env(with("VOD_STREAM_GRACE", "10m"))); err != nil || cfg.StreamGrace != 10*time.Minute {
 		t.Fatalf("grace 10m: %v", err)
 	}
-	for _, bad := range []string{"9m", "169h", "x"} {
+	// No session renews past 12 h (playback's SessionMaxAge): a longer
+	// grace would only hold disk.
+	if cfg, err := config.Load("", env(with("VOD_STREAM_GRACE", "12h"))); err != nil || cfg.StreamGrace != 12*time.Hour {
+		t.Fatalf("grace 12h: %v", err)
+	}
+	for _, bad := range []string{"9m", "12h1m", "169h", "x"} {
 		if _, err := config.Load("", env(with("VOD_STREAM_GRACE", bad))); err == nil {
 			t.Errorf("grace %q: no error", bad)
 		}

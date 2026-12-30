@@ -480,21 +480,24 @@ func TestDeleteStreamDirRows_Guarded(t *testing.T) {
 	}
 	a := uploaded(t, r, pool, "wesele")
 	exec(`UPDATE assets SET state = 'ready' WHERE id = $1`, a.ID)
-	exec(`INSERT INTO asset_stream_dirs (asset_id, dir, state) VALUES ($1, 'stream-1', 'retired'), ($1, 'stream-2', 'current')`, a.ID)
-	if err := r.DeleteStreamDirRow(ctx, a.ID, "stream-2"); err != nil {
-		t.Fatal(err)
+	exec(`INSERT INTO asset_stream_dirs (asset_id, dir, state, created_at, retired_at) VALUES
+		($1, 'stream',   'retired', clock_timestamp(), clock_timestamp() - interval '7 hours'),
+		($1, 'stream-1', 'retired', clock_timestamp(), clock_timestamp() - interval '1 hour'),
+		($1, 'stream-2', 'current', clock_timestamp() - interval '90 days', NULL),
+		($1, 'stream-3', 'pending', clock_timestamp() - interval '25 hours', NULL),
+		($1, 'stream-4', 'pending', clock_timestamp() - interval '1 hour', NULL)`, a.ID)
+	const after, orphan = 6*time.Hour + 11*time.Minute, 24 * time.Hour
+	for dir, want := range map[string]bool{"stream": true, "stream-1": false, "stream-2": false, "stream-3": true, "stream-4": false, "stream-9": false} {
+		got, err := r.DeleteExpiredStreamDirRow(ctx, a.ID, dir, after, orphan)
+		if err != nil || got != want {
+			t.Errorf("DeleteExpiredStreamDirRow(%s) = %v, %v; want %v", dir, got, err, want)
+		}
 	}
 	if err := r.DeleteStreamDirRows(ctx, a.ID); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(a.ID); n != 2 {
-		t.Fatalf("rows of a ready recording = %d, want 2 (current and all-rows deletes refused)", n)
-	}
-	if err := r.DeleteStreamDirRow(ctx, a.ID, "stream-1"); err != nil {
-		t.Fatal(err)
-	}
-	if n := count(a.ID); n != 1 {
-		t.Fatalf("rows = %d, want 1 (retired row deleted)", n)
+	if n := count(a.ID); n != 3 {
+		t.Fatalf("rows of a ready recording = %d, want 3 (unexpired kept, all-rows delete refused)", n)
 	}
 	exec(`UPDATE assets SET state = 'superseded' WHERE id = $1`, a.ID)
 	if err := r.DeleteStreamDirRows(ctx, a.ID); err != nil {

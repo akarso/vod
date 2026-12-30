@@ -220,10 +220,13 @@ func (m media) sweep(ctx context.Context, log *slog.Logger) {
 		} else if n > 0 {
 			log.Info("media sweep originals", "removed", n)
 		}
-		if n, err := m.svc.SweepEncoded(ctx); err != nil && ctx.Err() == nil {
-			log.Error("media sweep encoded", "error", err)
-		} else if n > 0 {
+		// It goes on past errors: what it removed is logged either way.
+		n, err := m.svc.SweepEncoded(ctx)
+		if n > 0 {
 			log.Info("media sweep encoded", "removed", n)
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Error("media sweep encoded", "error", err)
 		}
 		select {
 		case <-ctx.Done():

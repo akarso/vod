@@ -98,8 +98,11 @@ SELECT asset_id, dir, state,
         END)::bool AS expired
 FROM asset_stream_dirs WHERE asset_id = ANY(sqlc.arg(ids)::uuid[]);
 
--- name: DeleteStreamDirRow :exec
-DELETE FROM asset_stream_dirs WHERE asset_id = $1 AND dir = $2 AND state <> 'current';
+-- name: DeleteExpiredStreamDirRow :execrows
+DELETE FROM asset_stream_dirs
+WHERE asset_id = sqlc.arg(asset_id) AND dir = sqlc.arg(dir) AND (
+      (state = 'retired' AND COALESCE(retired_at + sqlc.arg(delete_after_us)::bigint * interval '1 microsecond' < clock_timestamp(), true))
+   OR (state = 'pending' AND created_at + sqlc.arg(orphan_us)::bigint * interval '1 microsecond' < clock_timestamp()));
 
 -- name: DeleteStreamDirRows :exec
 DELETE FROM asset_stream_dirs d USING assets a

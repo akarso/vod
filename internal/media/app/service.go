@@ -15,7 +15,6 @@ import (
 	"github.com/akarso/vod/internal/media/domain"
 )
 
-// Repository stores assets.
 // HeldDir is a stream directory kept for running sessions; the sweep may
 // delete it from From on.
 type HeldDir struct {
@@ -23,6 +22,7 @@ type HeldDir struct {
 	From         time.Time
 }
 
+// Repository stores assets.
 type Repository interface {
 	// Insert stores a in one transaction with the AssetUploaded event and
 	// supersedes the title's earlier assets, returning them. When an
@@ -64,9 +64,10 @@ type Repository interface {
 	// a retired directory deleteAfter after retired_at (no date: at once),
 	// a pending one orphanAge after created_at, a current one never.
 	SweepInfo(ctx context.Context, ids []string, deleteAfter, orphanAge time.Duration) (map[string]AssetSweep, error)
-	// DeleteStreamDirRow deletes one stream directory row; a current one
-	// stays.
-	DeleteStreamDirRow(ctx context.Context, assetID, dir string) error
+	// DeleteExpiredStreamDirRow deletes one stream directory row if it is
+	// still expired by SweepInfo's rules (a current one never is), and
+	// reports whether it did.
+	DeleteExpiredStreamDirRow(ctx context.Context, assetID, dir string, deleteAfter, orphanAge time.Duration) (bool, error)
 	// DeleteStreamDirRows deletes all rows of a superseded asset; another
 	// asset's stay.
 	DeleteStreamDirRows(ctx context.Context, assetID string) error
@@ -149,22 +150,30 @@ const OrphanAge = 24 * time.Hour
 
 // Service accepts recordings uploaded in the admin panel.
 type Service struct {
-	repo   Repository
-	st     Storage
-	titles Titles
-	free   FreeSpace
-	limits domain.Limits
-	now    func() time.Time
-	log    *slog.Logger
-	langs  []string // subtitle languages: the site's locales the packager knows
-	grace  time.Duration
-	ttl    time.Duration
+	repo      Repository
+	st        Storage
+	titles    Titles
+	free      FreeSpace
+	limits    domain.Limits
+	now       func() time.Time
+	log       *slog.Logger
+	langs     []string // subtitle languages: the site's locales the packager knows
+	grace     time.Duration
+	ttl       time.Duration
+	sweepFrom time.Time // SweepEncoded waits until then (RestartHold)
 }
 
+// RestartHold is how long after WithGrace the sweep leaves stream
+// directories alone: the longest stream_ttl, so every link signed by the
+// previous serve, with its own settings, has expired.
+const RestartHold = time.Hour
+
 // WithGrace sets how long a replaced stream is kept for running sessions
-// (grace) and how long a signed stream address lasts (ttl).
+// (grace) and how long a signed stream address lasts (ttl). Without it
+// SweepEncoded deletes nothing.
 func (s *Service) WithGrace(grace, ttl time.Duration) *Service {
 	s.grace, s.ttl = grace, ttl
+	s.sweepFrom = s.now().Add(RestartHold)
 	return s
 }
 
@@ -205,8 +214,7 @@ func (s *Service) SubtitleLangs() []string { return slices.Clone(s.langs) }
 
 // NewService builds the service. A nil st disables uploads.
 func NewService(repo Repository, st Storage, titles Titles, free FreeSpace, l domain.Limits, now func() time.Time) *Service {
-	return &Service{repo: repo, st: st, titles: titles, free: free, limits: l, now: now, log: slog.Default(),
-		grace: 6 * time.Hour, ttl: 10 * time.Minute}
+	return &Service{repo: repo, st: st, titles: titles, free: free, limits: l, now: now, log: slog.Default()}
 }
 
 // Enabled reports whether uploads are configured.
@@ -406,15 +414,25 @@ func (s *Service) SweepOriginals(ctx context.Context) (int, error) {
 //   - an asset directory without an asset row, after OrphanAge;
 //   - a superseded asset past its grace period, whole, with its rows;
 //   - a retired or pending stream directory whose row expired (see
-//     SweepInfo), then the row; an expired row without a directory alone;
+//     SweepInfo): the row, then the directory; an expired row without a
+//     directory alone;
 //   - a stream-<n> without a row and every stream.old-<n>, at once;
 //   - a "stream" without a row next to another current directory, after
-//     OrphanAge. With no current directory it is a recording packaged
-//     before stream directories had rows: it stays, and is logged.
+//     OrphanAge. With no current directory it stays, and for a ready
+//     recording it is logged (doctor names the fix).
 //
-// It goes on past errors and returns them joined.
+// Rows go before their directories, and only while still expired, so a
+// directory promoted or renewed meanwhile keeps its files. Nothing is
+// deleted without WithGrace, nor within RestartHold of it. It goes on past
+// errors and returns them joined.
 func (s *Service) SweepEncoded(ctx context.Context) (int, error) {
 	if !s.Enabled() {
+		return 0, nil
+	}
+	if s.grace == 0 {
+		return 0, errors.New("media: sweep encoded: grace period not set")
+	}
+	if s.now().Before(s.sweepFrom) {
 		return 0, nil
 	}
 	assets, err := s.st.EncodedDirs(ctx)
@@ -499,10 +517,12 @@ func (s *Service) sweepStreams(ctx context.Context, id string, row AssetSweep, d
 		deleted++
 		return true
 	}
-	dropRow := func(dir string) {
-		if err := s.repo.DeleteStreamDirRow(ctx, id, dir); err != nil {
+	dropRow := func(dir string) bool {
+		ok, err := s.repo.DeleteExpiredStreamDirRow(ctx, id, dir, s.deleteAfter(), OrphanAge)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("media: delete row %s/%s: %w", id, dir, err))
 		}
+		return ok
 	}
 	seen := make(map[string]bool, len(dirs))
 	for _, f := range dirs {
@@ -512,10 +532,13 @@ func (s *Service) sweepStreams(ctx context.Context, id string, row AssetSweep, d
 		case domain.IsStaleStreamDir(f.Key), !hasRow && f.Key != domain.LegacyStreamDir:
 			remove(f.Key)
 		case hasRow && d.Expired:
-			if remove(f.Key) {
-				dropRow(f.Key)
+			if dropRow(f.Key) {
+				remove(f.Key) // if this fails, the next sweep finds it rowless
 			}
 		case !hasRow && !hasCurrent:
+			if row.State != domain.StateReady {
+				continue // a replaced recording goes whole when its grace ends
+			}
 			s.log.Error("media.stream_without_row", "asset_id", id,
 				"hint", "no current stream directory; vod doctor names the fix")
 		case !hasRow && !f.ModTime.After(cutoff):
