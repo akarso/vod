@@ -288,3 +288,31 @@ func TestFixPermissions_LinkedTree(t *testing.T) {
 		}
 	}
 }
+
+// A replaced recording keeps only its stream directories: the rungs are
+// not served and it is never packaged again.
+func TestDeleteRenditions(t *testing.T) {
+	dir := t.TempDir()
+	st, err := files.NewStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := filepath.Join(dir, "encoded", asset)
+	for _, f := range []string{"v1080.mp4", "audio.mp4", "thumb.jpg", "stream/master.m3u8", "stream-1/v360/1.m4s"} {
+		write(t, filepath.Join(enc, f), "x")
+	}
+	if err := st.DeleteRenditions(asset); err != nil {
+		t.Fatal(err)
+	}
+	for f, kept := range map[string]bool{"v1080.mp4": false, "audio.mp4": false, "thumb.jpg": false, "stream/master.m3u8": true, "stream-1/v360/1.m4s": true} {
+		if exists(filepath.Join(enc, f)) != kept {
+			t.Errorf("%s: kept %v, want %v", f, !kept, kept)
+		}
+	}
+	if err := st.DeleteRenditions("00000000-0000-0000-0000-00000000dead"); err != nil {
+		t.Errorf("missing asset: %v", err)
+	}
+	if err := st.DeleteRenditions("../x"); err == nil {
+		t.Error("bad id accepted")
+	}
+}

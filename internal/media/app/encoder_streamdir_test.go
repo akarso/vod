@@ -117,3 +117,34 @@ func TestEncoder_UnconfirmedReadyKeepsDir(t *testing.T) {
 		t.Fatalf("files = %v, dir kept %v", got, r.hasDir(reserved))
 	}
 }
+
+// The recording viewers watched keeps its stream directories for running
+// sessions (the serve sweep removes them after the grace period); its
+// original and rungs go at once. A replaced one never ready goes whole.
+func TestEncoder_ReplacedKeepsStreamDirsOnly(t *testing.T) {
+	r := newRig(t, wide)
+	const prev, never = "55555555-5555-5555-5555-555555555555", "66666666-6666-6666-6666-666666666666"
+	for _, p := range []string{"encoded/" + prev + "/v360.mp4", "encoded/" + prev + "/stream-1/master.m3u8", "encoded/" + never + "/v360.mp4",
+		"originals/prev.mov", "originals/never.mov"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(r.dir, p)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(r.dir, p), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.store.ready = app.ReadyResult{PrevReady: prev, Replaced: []domain.Asset{
+		{ID: prev, OriginalKey: "originals/prev.mov", State: domain.StateSuperseded},
+		{ID: never, OriginalKey: "originals/never.mov", State: domain.StateSuperseded},
+	}}
+	r.step(t, context.Background())
+	if got := r.files.ops(); !slices.Equal(got, []string{"delete_renditions:" + prev, "delete_encoded:" + never}) {
+		t.Fatalf("files = %v", got)
+	}
+	for p, kept := range map[string]bool{"encoded/" + prev + "/stream-1/master.m3u8": true, "encoded/" + prev + "/v360.mp4": false,
+		"encoded/" + never: false, "originals/prev.mov": false, "originals/never.mov": false} {
+		if _, err := os.Stat(filepath.Join(r.dir, p)); (err == nil) != kept {
+			t.Errorf("%s: kept %v, want %v", p, err == nil, kept)
+		}
+	}
+}

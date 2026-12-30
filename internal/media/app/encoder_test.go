@@ -353,6 +353,11 @@ func (f *spyFiles) DeleteStreamDir(assetID, dir string) error {
 	return f.Storage.DeleteStreamDir(assetID, dir)
 }
 
+func (f *spyFiles) DeleteRenditions(assetID string) error {
+	f.add("delete_renditions:" + assetID)
+	return f.Storage.DeleteRenditions(assetID)
+}
+
 func (f *spyFiles) DeleteEncoded(assetID string) error {
 	f.add("delete_encoded:" + assetID)
 	return f.Storage.DeleteEncoded(assetID)

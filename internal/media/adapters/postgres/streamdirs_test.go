@@ -328,3 +328,30 @@ func TestSupersede_SetsSupersededAt(t *testing.T) {
 		t.Fatalf("superseded at Ready: %v", at)
 	}
 }
+
+// PrevReady names the recording viewers watched until this Ready: only it
+// can have sessions on its stream.
+func TestReady_PrevReady(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	c := claim(t, js)
+	if _, err := js.MarkEncoded(ctx, c.Job.ID, c.Token, encodeRes); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := readyIn(ctx, js, c.Job.ID, c.Token, 0); err != nil || res.PrevReady != "" {
+		t.Fatalf("first recording: %+v, %v", res, err)
+	}
+	b := asset(a.TitleID, "up-2", t0.Add(time.Minute))
+	if _, _, err := r.Insert(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	c = claim(t, js)
+	if _, err := js.MarkEncoded(ctx, c.Job.ID, c.Token, encodeRes); err != nil {
+		t.Fatal(err)
+	}
+	res, err := readyIn(ctx, js, c.Job.ID, c.Token, 0)
+	if err != nil || res.PrevReady != a.ID || len(res.Replaced) != 1 || res.Replaced[0].ID != a.ID {
+		t.Fatalf("replacing: %+v, %v", res, err)
+	}
+}

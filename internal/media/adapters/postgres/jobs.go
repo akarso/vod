@@ -397,6 +397,9 @@ func (j *Jobs) Ready(ctx context.Context, jobID, token string, subtitlesRev int,
 		for _, o := range old {
 			out.Replaced = append(out.Replaced, toDomain(o))
 		}
+		if len(prev) > 0 {
+			out.PrevReady = prev[0].ID.String()
+		}
 		return nil
 	})
 	if errors.Is(err, errDirGone) {

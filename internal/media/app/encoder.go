@@ -40,6 +40,9 @@ type ReadyResult struct {
 	// and the job is back in the queue.
 	DirGone  bool
 	Replaced []domain.Asset
+	// PrevReady is the recording viewers watched until this Ready, "" if
+	// none: only it can have running sessions.
+	PrevReady string
 }
 
 // EncodeResult is what a finished job stores on its asset.
@@ -128,6 +131,9 @@ type WorkFiles interface {
 	// DeleteStreamDir removes encoded/<assetID>/<dir>; a missing one is
 	// not an error.
 	DeleteStreamDir(assetID, dir string) error
+	// DeleteRenditions removes everything of encoded/<assetID> but its
+	// stream directories.
+	DeleteRenditions(assetID string) error
 	// RemoveWork deletes the attempt's directory; a missing one is not an error.
 	RemoveWork(jobID, token string) error
 	// WorkTokens are the lease tokens of the directories in work/.
@@ -477,7 +483,13 @@ func (e *Encoder) process(ctx context.Context, c *Claimed) {
 		}
 		log.Info("encoder.ready")
 		for _, old := range rr.Replaced { // the serve sweeps clean up what fails here
-			if err := e.f.DeleteEncoded(old.ID); err != nil {
+			// The recording viewers watched keeps its stream directories for
+			// running sessions until the serve sweep's grace period ends.
+			del := e.f.DeleteEncoded
+			if old.ID == rr.PrevReady {
+				del = e.f.DeleteRenditions
+			}
+			if err := del(old.ID); err != nil {
 				log.Error("encoder.delete_replaced_failed", "replaced_id", old.ID, "error", err)
 			}
 			if err := e.f.DeleteOriginal(old.OriginalKey); err != nil {
