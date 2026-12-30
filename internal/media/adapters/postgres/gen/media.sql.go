@@ -13,37 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const assetStates = `-- name: AssetStates :many
-SELECT id, state FROM assets WHERE id = ANY($1::uuid[])
-`
-
-type AssetStatesRow struct {
-	ID    uuid.UUID
-	State string
-}
-
-func (q *Queries) AssetStates(ctx context.Context, ids []uuid.UUID) ([]AssetStatesRow, error) {
-	rows, err := q.db.Query(ctx, assetStates, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []AssetStatesRow
-	for rows.Next() {
-		var i AssetStatesRow
-		if err := rows.Scan(&i.ID, &i.State); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const currentAsset = `-- name: CurrentAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq, superseded_at
 FROM assets
 WHERE title_id = $1 AND state <> 'superseded'
 ORDER BY created_at DESC, id DESC
@@ -75,6 +46,7 @@ func (q *Queries) CurrentAsset(ctx context.Context, titleID uuid.UUID) ([]Asset,
 			&i.HasAudio,
 			&i.SubtitlesRev,
 			&i.StreamSeq,
+			&i.SupersededAt,
 		); err != nil {
 			return nil, err
 		}
@@ -86,8 +58,45 @@ func (q *Queries) CurrentAsset(ctx context.Context, titleID uuid.UUID) ([]Asset,
 	return items, nil
 }
 
+const deleteExpiredStreamDirRow = `-- name: DeleteExpiredStreamDirRow :execrows
+DELETE FROM asset_stream_dirs
+WHERE asset_id = $1 AND dir = $2 AND (
+      (state = 'retired' AND COALESCE(retired_at + $3::bigint * interval '1 microsecond' < clock_timestamp(), true))
+   OR (state = 'pending' AND created_at + $4::bigint * interval '1 microsecond' < clock_timestamp()))
+`
+
+type DeleteExpiredStreamDirRowParams struct {
+	AssetID       uuid.UUID
+	Dir           string
+	DeleteAfterUs int64
+	OrphanUs      int64
+}
+
+func (q *Queries) DeleteExpiredStreamDirRow(ctx context.Context, arg DeleteExpiredStreamDirRowParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredStreamDirRow,
+		arg.AssetID,
+		arg.Dir,
+		arg.DeleteAfterUs,
+		arg.OrphanUs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteStreamDirRows = `-- name: DeleteStreamDirRows :exec
+DELETE FROM asset_stream_dirs d USING assets a
+WHERE a.id = d.asset_id AND d.asset_id = $1 AND a.state = 'superseded'
+`
+
+func (q *Queries) DeleteStreamDirRows(ctx context.Context, assetID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteStreamDirRows, assetID)
+	return err
+}
+
 const getAsset = `-- name: GetAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq, superseded_at
 FROM assets WHERE id = $1
 `
 
@@ -116,7 +125,46 @@ func (q *Queries) GetAsset(ctx context.Context, id uuid.UUID) ([]Asset, error) {
 			&i.HasAudio,
 			&i.SubtitlesRev,
 			&i.StreamSeq,
+			&i.SupersededAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const heldStreamDirs = `-- name: HeldStreamDirs :many
+SELECT d.asset_id, d.dir,
+  COALESCE(CASE WHEN a.state = 'superseded' THEN a.superseded_at ELSE d.retired_at END
+    + $1::bigint * interval '1 microsecond', clock_timestamp())::timestamptz AS free_from
+FROM asset_stream_dirs d JOIN assets a ON a.id = d.asset_id
+WHERE d.state = 'retired' OR a.state = 'superseded'
+ORDER BY d.asset_id, d.dir
+`
+
+type HeldStreamDirsRow struct {
+	AssetID  uuid.UUID
+	Dir      string
+	FreeFrom time.Time
+}
+
+// Directories kept for running sessions: retired ones, and every one of a
+// superseded recording (it goes whole, from its superseded_at). free_from
+// is the date + delete_after; an empty date is now.
+func (q *Queries) HeldStreamDirs(ctx context.Context, deleteAfterUs int64) ([]HeldStreamDirsRow, error) {
+	rows, err := q.db.Query(ctx, heldStreamDirs, deleteAfterUs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HeldStreamDirsRow
+	for rows.Next() {
+		var i HeldStreamDirsRow
+		if err := rows.Scan(&i.AssetID, &i.Dir, &i.FreeFrom); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -226,7 +274,7 @@ func (q *Queries) KnownKeys(ctx context.Context, dollar_1 []string) ([]string, e
 }
 
 const lockAsset = `-- name: LockAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq, superseded_at
 FROM assets WHERE id = $1 FOR UPDATE
 `
 
@@ -255,6 +303,7 @@ func (q *Queries) LockAsset(ctx context.Context, id uuid.UUID) ([]Asset, error) 
 			&i.HasAudio,
 			&i.SubtitlesRev,
 			&i.StreamSeq,
+			&i.SupersededAt,
 		); err != nil {
 			return nil, err
 		}
@@ -313,7 +362,7 @@ func (q *Queries) MarkAssetReady(ctx context.Context, id uuid.UUID) error {
 }
 
 const playingAsset = `-- name: PlayingAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq, superseded_at
 FROM assets WHERE title_id = $1 AND state = 'ready'
 `
 
@@ -342,6 +391,7 @@ func (q *Queries) PlayingAsset(ctx context.Context, titleID uuid.UUID) ([]Asset,
 			&i.HasAudio,
 			&i.SubtitlesRev,
 			&i.StreamSeq,
+			&i.SupersededAt,
 		); err != nil {
 			return nil, err
 		}
@@ -446,9 +496,9 @@ func (q *Queries) SavedSize(ctx context.Context, uploadID string) ([]int64, erro
 }
 
 const supersedeOthers = `-- name: SupersedeOthers :many
-UPDATE assets SET state = 'superseded'
+UPDATE assets SET state = 'superseded', superseded_at = clock_timestamp()
 WHERE title_id = $1 AND id <> $2 AND state NOT IN ('superseded', 'ready')
-RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq
+RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq, superseded_at
 `
 
 type SupersedeOthersParams struct {
@@ -481,6 +531,7 @@ func (q *Queries) SupersedeOthers(ctx context.Context, arg SupersedeOthersParams
 			&i.HasAudio,
 			&i.SubtitlesRev,
 			&i.StreamSeq,
+			&i.SupersededAt,
 		); err != nil {
 			return nil, err
 		}
@@ -493,9 +544,9 @@ func (q *Queries) SupersedeOthers(ctx context.Context, arg SupersedeOthersParams
 }
 
 const supersedeOthersForReady = `-- name: SupersedeOthersForReady :many
-UPDATE assets SET state = 'superseded'
+UPDATE assets SET state = 'superseded', superseded_at = clock_timestamp()
 WHERE title_id = $1 AND id <> $2 AND state <> 'superseded'
-RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq
+RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq, superseded_at
 `
 
 type SupersedeOthersForReadyParams struct {
@@ -528,6 +579,92 @@ func (q *Queries) SupersedeOthersForReady(ctx context.Context, arg SupersedeOthe
 			&i.HasAudio,
 			&i.SubtitlesRev,
 			&i.StreamSeq,
+			&i.SupersededAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sweepAssets = `-- name: SweepAssets :many
+SELECT id, state,
+       (state = 'superseded' AND COALESCE(superseded_at + $1::bigint * interval '1 microsecond' < clock_timestamp(), true))::bool AS expired
+FROM assets WHERE id = ANY($2::uuid[])
+`
+
+type SweepAssetsParams struct {
+	DeleteAfterUs int64
+	Ids           []uuid.UUID
+}
+
+type SweepAssetsRow struct {
+	ID      uuid.UUID
+	State   string
+	Expired bool
+}
+
+func (q *Queries) SweepAssets(ctx context.Context, arg SweepAssetsParams) ([]SweepAssetsRow, error) {
+	rows, err := q.db.Query(ctx, sweepAssets, arg.DeleteAfterUs, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SweepAssetsRow
+	for rows.Next() {
+		var i SweepAssetsRow
+		if err := rows.Scan(&i.ID, &i.State, &i.Expired); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sweepDirs = `-- name: SweepDirs :many
+SELECT asset_id, dir, state,
+       (CASE state
+          WHEN 'retired' THEN COALESCE(retired_at + $1::bigint * interval '1 microsecond' < clock_timestamp(), true)
+          WHEN 'pending' THEN created_at + $2::bigint * interval '1 microsecond' < clock_timestamp()
+          ELSE false
+        END)::bool AS expired
+FROM asset_stream_dirs WHERE asset_id = ANY($3::uuid[])
+`
+
+type SweepDirsParams struct {
+	DeleteAfterUs int64
+	OrphanUs      int64
+	Ids           []uuid.UUID
+}
+
+type SweepDirsRow struct {
+	AssetID uuid.UUID
+	Dir     string
+	State   string
+	Expired bool
+}
+
+func (q *Queries) SweepDirs(ctx context.Context, arg SweepDirsParams) ([]SweepDirsRow, error) {
+	rows, err := q.db.Query(ctx, sweepDirs, arg.DeleteAfterUs, arg.OrphanUs, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SweepDirsRow
+	for rows.Next() {
+		var i SweepDirsRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.Dir,
+			&i.State,
+			&i.Expired,
 		); err != nil {
 			return nil, err
 		}

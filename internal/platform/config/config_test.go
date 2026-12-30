@@ -370,6 +370,26 @@ func TestLoad_StreamSettings(t *testing.T) {
 	if cfg, err := config.Load("", env(with("VOD_STREAM_TTL", "6s"))); err != nil || cfg.StreamTTL != 6*time.Second {
 		t.Fatalf("ttl 6s: %v", err)
 	}
+	if cfg, err := config.Load("", env(base)); err != nil || cfg.StreamGrace != 6*time.Hour {
+		t.Fatalf("default grace: %v, %v", cfg.StreamGrace, err)
+	}
+	if cfg, err := config.Load("", env(with("VOD_STREAM_GRACE", "10m"))); err != nil || cfg.StreamGrace != 10*time.Minute {
+		t.Fatalf("grace 10m: %v", err)
+	}
+	// No session renews past 12 h (playback's SessionMaxAge): a longer
+	// grace would only hold disk.
+	if cfg, err := config.Load("", env(with("VOD_STREAM_GRACE", "12h"))); err != nil || cfg.StreamGrace != 12*time.Hour {
+		t.Fatalf("grace 12h: %v", err)
+	}
+	for _, bad := range []string{"9m", "12h1m", "169h", "x"} {
+		if _, err := config.Load("", env(with("VOD_STREAM_GRACE", bad))); err == nil {
+			t.Errorf("grace %q: no error", bad)
+		}
+	}
+	if _, err := config.Load("", env(map[string]string{"VOD_DATABASE_URL": "postgres://x", "VOD_STREAM_GRACE": "20m", "VOD_STREAM_TTL": "30m"})); err == nil ||
+		!strings.Contains(err.Error(), "stream_grace") || !strings.Contains(err.Error(), "stream_ttl") {
+		t.Errorf("grace shorter than ttl: %v", err)
+	}
 	if cfg, err := config.Load("", env(with("VOD_NGINX_URL", "http://nginx"))); err != nil || cfg.NginxURL != "http://nginx" {
 		t.Fatalf("nginx url: %v", err)
 	}

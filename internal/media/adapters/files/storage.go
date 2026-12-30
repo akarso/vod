@@ -276,3 +276,45 @@ func PendingBytes(uploadsDir string, now time.Time) (int64, error) {
 	}
 	return total, nil
 }
+
+// HeldBytes is what deleting the given directories (absolute paths) would
+// free: an inode counts, once, only when all its links lie inside them. A
+// missing path is skipped.
+func HeldBytes(paths []string) (int64, error) {
+	type ino struct{ dev, n uint64 }
+	seen := map[ino]int{}
+	size := map[ino]int64{}
+	nlink := map[ino]uint64{}
+	for _, root := range paths {
+		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil || !d.Type().IsRegular() {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			st, ok := info.Sys().(*syscall.Stat_t)
+			if !ok {
+				return fmt.Errorf("storage: no inode for %s", p)
+			}
+			k := ino{uint64(st.Dev), st.Ino}
+			seen[k]++
+			size[k], nlink[k] = info.Size(), uint64(st.Nlink)
+			return nil
+		})
+		if err != nil {
+			return 0, fmt.Errorf("storage: %w", err)
+		}
+	}
+	var n int64
+	for k, c := range seen {
+		if uint64(c) >= nlink[k] {
+			n += size[k]
+		}
+	}
+	return n, nil
+}

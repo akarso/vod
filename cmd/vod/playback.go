@@ -39,6 +39,6 @@ func newPlayback(cfg config.Config, pool *pgxpool.Pool, sameOrigin func(http.Han
 	if err := st.WriteStreamCheck(); err != nil {
 		log.Warn("cannot write the stream check file; vod doctor will report stream_nginx", "error", err)
 	}
-	svc := playbackapp.NewService(playbackpg.NewSessions(pool), playbackpg.NewRecordings(pool), signer, time.Now)
+	svc := playbackapp.NewService(playbackpg.NewSessions(pool), playbackpg.NewRecordings(pool), signer, time.Now, cfg.StreamGrace)
 	return playbackweb.New(playbackweb.Deps{Service: svc, SameOrigin: sameOrigin, Log: log}), nil
 }

@@ -89,7 +89,8 @@ func newMedia(cfg config.Config, pool *pgxpool.Pool, bus *eventbus.Bus, sameOrig
 		st, files = s, s
 	}
 	free := freeForUploads(cfg.StorageDir)
-	svc := mediaapp.NewService(mediapg.NewRepo(pool, bus, time.Now), st, mediapg.NewTitles(pool), free, limits, time.Now).WithSubtitleLangs(langs)
+	svc := mediaapp.NewService(mediapg.NewRepo(pool, bus, time.Now), st, mediapg.NewTitles(pool), free, limits, time.Now).
+		WithSubtitleLangs(langs).WithGrace(cfg.StreamGrace, cfg.StreamTTL).WithLog(log)
 	if no := unsupportedSubtitleLangs(langs); len(no) > 0 {
 		log.Warn("media.subtitle_langs_unsupported", "langs", no, "supported", svc.SubtitleLangs())
 	}
@@ -219,10 +220,13 @@ func (m media) sweep(ctx context.Context, log *slog.Logger) {
 		} else if n > 0 {
 			log.Info("media sweep originals", "removed", n)
 		}
-		if n, err := m.svc.SweepEncoded(ctx); err != nil && ctx.Err() == nil {
-			log.Error("media sweep encoded", "error", err)
-		} else if n > 0 {
+		// It goes on past errors: what it removed is logged either way.
+		n, err := m.svc.SweepEncoded(ctx)
+		if n > 0 {
 			log.Info("media sweep encoded", "removed", n)
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Error("media sweep encoded", "error", err)
 		}
 		select {
 		case <-ctx.Done():

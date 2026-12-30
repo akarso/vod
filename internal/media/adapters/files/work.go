@@ -355,6 +355,36 @@ func (s *Storage) DeleteEncoded(assetID string) error {
 	return nil
 }
 
+// DeleteRenditions removes from encoded/<assetID> everything but its stream
+// directories: rungs, audio, thumbnail. A replaced recording keeps only what
+// running sessions play; a missing directory is not an error.
+func (s *Storage) DeleteRenditions(assetID string) error {
+	name, err := encodedName(assetID)
+	if err != nil {
+		return err
+	}
+	entries, err := fs.ReadDir(s.root.FS(), name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	var errs []error
+	for _, e := range entries {
+		if e.IsDir() && domain.ValidStreamDir(e.Name()) {
+			continue
+		}
+		if err := s.root.RemoveAll(path.Join(name, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	return nil
+}
+
 // Free is the space an unprivileged user may still write in the storage dir.
 func (s *Storage) Free() (int64, error) { return FreeBytes(s.dir) }
 
@@ -372,6 +402,34 @@ func (s *Storage) EncodedDirs(context.Context) ([]app.StoredFile, error) {
 	var out []app.StoredFile
 	for _, e := range entries {
 		if !e.IsDir() || !validID(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, app.StoredFile{Key: e.Name(), ModTime: info.ModTime()})
+	}
+	return out, nil
+}
+
+// StreamDirs lists encoded/<assetID>'s stream directories, stale ones
+// included; a missing asset directory lists none.
+func (s *Storage) StreamDirs(assetID string) ([]app.StoredFile, error) {
+	name, err := encodedName(assetID)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := fs.ReadDir(s.root.FS(), name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("storage: %w", err)
+	}
+	var out []app.StoredFile
+	for _, e := range entries {
+		if !e.IsDir() || !domain.ValidStreamDir(e.Name()) && !domain.IsStaleStreamDir(e.Name()) {
 			continue
 		}
 		info, err := e.Info()

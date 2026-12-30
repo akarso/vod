@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/akarso/vod/internal/media/adapters/files"
 )
@@ -286,5 +287,103 @@ func TestFixPermissions_LinkedTree(t *testing.T) {
 		if b, _ := os.ReadFile(filepath.Join(dir, "encoded", asset, d, "a.m4s")); string(b) != "A" {
 			t.Errorf("%s/a.m4s = %q", d, b)
 		}
+	}
+}
+
+// A replaced recording keeps only its stream directories: the rungs are
+// not served and it is never packaged again.
+func TestDeleteRenditions(t *testing.T) {
+	dir := t.TempDir()
+	st, err := files.NewStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := filepath.Join(dir, "encoded", asset)
+	for _, f := range []string{"v1080.mp4", "audio.mp4", "thumb.jpg", "stream/master.m3u8", "stream-1/v360/1.m4s"} {
+		write(t, filepath.Join(enc, f), "x")
+	}
+	if err := st.DeleteRenditions(asset); err != nil {
+		t.Fatal(err)
+	}
+	for f, kept := range map[string]bool{"v1080.mp4": false, "audio.mp4": false, "thumb.jpg": false, "stream/master.m3u8": true, "stream-1/v360/1.m4s": true} {
+		if exists(filepath.Join(enc, f)) != kept {
+			t.Errorf("%s: kept %v, want %v", f, !kept, kept)
+		}
+	}
+	if err := st.DeleteRenditions("00000000-0000-0000-0000-00000000dead"); err != nil {
+		t.Errorf("missing asset: %v", err)
+	}
+	if err := st.DeleteRenditions("../x"); err == nil {
+		t.Error("bad id accepted")
+	}
+}
+
+// After a subtitle repack the retired version shares its segments with
+// the current one: deleting it frees only what nothing else links.
+func TestHeldBytes_SharedWithCurrentNotCounted(t *testing.T) {
+	dir := t.TempDir()
+	cur, old := filepath.Join(dir, "stream-2"), filepath.Join(dir, "stream-1")
+	write(t, filepath.Join(old, "1.m4s"), "segment")
+	write(t, filepath.Join(old, "master.m3u8"), "abc")
+	if err := os.MkdirAll(cur, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(old, "1.m4s"), filepath.Join(cur, "1.m4s")); err != nil {
+		t.Fatal(err)
+	}
+	n, err := files.HeldBytes([]string{old})
+	if err != nil || n != 3 {
+		t.Fatalf("HeldBytes = %d, %v; want 3 (master only)", n, err)
+	}
+}
+
+func TestHeldBytes_FullyHeldCountedOnce(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a", "stream-1"), filepath.Join(dir, "a", "stream-2")
+	write(t, filepath.Join(a, "1.m4s"), "12345")
+	if err := os.MkdirAll(b, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(a, "1.m4s"), filepath.Join(b, "1.m4s")); err != nil {
+		t.Fatal(err)
+	}
+	n, err := files.HeldBytes([]string{a, b, filepath.Join(dir, "missing")})
+	if err != nil || n != 5 {
+		t.Fatalf("HeldBytes = %d, %v; want 5", n, err)
+	}
+}
+
+// The sweep sees an asset's stream directories, stale ones included, with
+// their dates; rungs and stray names are not stream directories.
+func TestStreamDirs(t *testing.T) {
+	dir := t.TempDir()
+	st, err := files.NewStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := filepath.Join(dir, "encoded", asset)
+	for _, f := range []string{"v1080.mp4", "stream/master.m3u8", "stream-1/1.m4s", "stream.old-3/1.m4s", "stream-x/1.m4s", "work/1"} {
+		write(t, filepath.Join(enc, f), "x")
+	}
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(enc, "stream-1"), at, at); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.StreamDirs(asset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]time.Time{}
+	for _, f := range got {
+		names[f.Key] = f.ModTime
+	}
+	if len(names) != 3 || !names["stream-1"].Equal(at) || names["stream"].IsZero() || names["stream.old-3"].IsZero() {
+		t.Fatalf("StreamDirs = %v", got)
+	}
+	if got, err := st.StreamDirs("00000000-0000-0000-0000-00000000dead"); err != nil || len(got) != 0 {
+		t.Fatalf("missing asset: %v, %v", got, err)
+	}
+	if _, err := st.StreamDirs("../x"); err == nil {
+		t.Fatal("bad id accepted")
 	}
 }

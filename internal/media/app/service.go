@@ -15,6 +15,13 @@ import (
 	"github.com/akarso/vod/internal/media/domain"
 )
 
+// HeldDir is a stream directory kept for running sessions; the sweep may
+// delete it from From on.
+type HeldDir struct {
+	AssetID, Dir string
+	From         time.Time
+}
+
 // Repository stores assets.
 type Repository interface {
 	// Insert stores a in one transaction with the AssetUploaded event and
@@ -51,8 +58,19 @@ type Repository interface {
 	Retry(ctx context.Context, assetID, by string) error
 	// EncoderSeen is the last heartbeat of any encoder (zero: never).
 	EncoderSeen(ctx context.Context) (time.Time, error)
-	// AssetStates reports the state of each of ids that exists.
-	AssetStates(ctx context.Context, ids []string) (map[string]domain.AssetState, error)
+	// SweepInfo reports, for each of ids that exists, its state, its stream
+	// directory rows and which of them the sweep may delete, by the
+	// database's clock: a superseded asset deleteAfter after superseded_at,
+	// a retired directory deleteAfter after retired_at (no date: at once),
+	// a pending one orphanAge after created_at, a current one never.
+	SweepInfo(ctx context.Context, ids []string, deleteAfter, orphanAge time.Duration) (map[string]AssetSweep, error)
+	// DeleteExpiredStreamDirRow deletes one stream directory row if it is
+	// still expired by SweepInfo's rules (a current one never is), and
+	// reports whether it did.
+	DeleteExpiredStreamDirRow(ctx context.Context, assetID, dir string, deleteAfter, orphanAge time.Duration) (bool, error)
+	// DeleteStreamDirRows deletes all rows of a superseded asset; another
+	// asset's stay.
+	DeleteStreamDirRows(ctx context.Context, assetID string) error
 	// Renditions are the asset's encoded rungs, largest first.
 	Renditions(ctx context.Context, assetID string) ([]domain.Rendition, error)
 
@@ -70,6 +88,23 @@ type Repository interface {
 	Subtitles(ctx context.Context, assetID string) ([]domain.SubtitleInfo, error)
 	// HasOlderSubtitles: an older asset of the title has subtitles to copy.
 	HasOlderSubtitles(ctx context.Context, assetID string) (bool, error)
+	// HeldStreamDirs lists the stream directories kept for running
+	// sessions (retired ones, and those of superseded recordings) with
+	// when the sweep may delete them: their date + deleteAfter.
+	HeldStreamDirs(ctx context.Context, deleteAfter time.Duration) ([]HeldDir, error)
+}
+
+// AssetSweep is what the sweep knows of one asset (see SweepInfo).
+type AssetSweep struct {
+	State   domain.AssetState
+	Expired bool                // superseded and past its grace period
+	Dirs    map[string]DirSweep // its stream directory rows by name
+}
+
+// DirSweep is one stream directory row.
+type DirSweep struct {
+	State   string // pending, current or retired
+	Expired bool
 }
 
 // TitleRef names a title.
@@ -94,6 +129,11 @@ type Storage interface {
 	DeleteEncoded(assetID string) error
 	// EncodedDirs lists encoded/ (Key: the asset id).
 	EncodedDirs(ctx context.Context) ([]StoredFile, error)
+	// StreamDirs lists an asset's stream directories, stale ones included
+	// (Key: the directory name); a missing asset directory lists none.
+	StreamDirs(assetID string) ([]StoredFile, error)
+	// DeleteStreamDir removes encoded/<assetID>/<dir>.
+	DeleteStreamDir(assetID, dir string) error
 }
 
 // Titles answers whether a title exists.
@@ -110,15 +150,48 @@ const OrphanAge = 24 * time.Hour
 
 // Service accepts recordings uploaded in the admin panel.
 type Service struct {
-	repo   Repository
-	st     Storage
-	titles Titles
-	free   FreeSpace
-	limits domain.Limits
-	now    func() time.Time
-	log    *slog.Logger
-	langs  []string // subtitle languages: the site's locales the packager knows
+	repo      Repository
+	st        Storage
+	titles    Titles
+	free      FreeSpace
+	limits    domain.Limits
+	now       func() time.Time
+	log       *slog.Logger
+	langs     []string // subtitle languages: the site's locales the packager knows
+	grace     time.Duration
+	ttl       time.Duration
+	sweepFrom time.Time // SweepEncoded waits until then (RestartHold)
 }
+
+// RestartHold is how long after WithGrace the sweep leaves stream
+// directories alone: the longest stream_ttl plus a minute of clock skew,
+// so every link signed by the previous serve, with its own settings, has
+// expired.
+const RestartHold = time.Hour + time.Minute
+
+// WithGrace sets how long a replaced stream is kept for running sessions
+// (grace) and how long a signed stream address lasts (ttl). Without it
+// SweepEncoded deletes nothing.
+func (s *Service) WithGrace(grace, ttl time.Duration) *Service {
+	s.grace, s.ttl = grace, ttl
+	s.sweepFrom = s.now().Add(RestartHold)
+	return s
+}
+
+// WithLog sets the logger; nil keeps the current one.
+func (s *Service) WithLog(l *slog.Logger) *Service {
+	if l != nil {
+		s.log = l
+	}
+	return s
+}
+
+// DeleteAfter is how long after a stream stops being given out the sweep
+// may delete it: a session renews within grace, its last address lasts
+// ttl, and a minute covers clock skew between the hosts.
+func DeleteAfter(grace, ttl time.Duration) time.Duration { return grace + ttl + time.Minute }
+
+func (s *Service) deleteAfter() time.Duration { return DeleteAfter(s.grace, s.ttl) }
 
 // ErrSubtitleLang: subtitles in a language the site does not offer, or
 // one the packager cannot label (see domain.SubtitleLangKnown).
@@ -337,42 +410,150 @@ func (s *Service) SweepOriginals(ctx context.Context) (int, error) {
 	return deleted, nil
 }
 
-// SweepEncoded deletes encodings older than OrphanAge whose asset is gone
-// or superseded (a finish that crashed between commit and delete, or an
-// encoder that published for an asset superseded meanwhile).
+// SweepEncoded deletes from encoded/ what no session can be playing, and
+// returns how many directories it deleted:
+//   - an asset directory without an asset row, after OrphanAge;
+//   - a superseded asset past its grace period, whole, with its rows;
+//   - a retired or pending stream directory whose row expired (see
+//     SweepInfo): the row, then the directory; an expired row without a
+//     directory alone;
+//   - a stream-<n> without a row and every stream.old-<n>, at once;
+//   - a "stream" without a row next to another current directory, after
+//     OrphanAge. With no current directory it stays, and for a ready
+//     recording it is logged (doctor names the fix).
+//
+// Rows go before their directories, and only while still expired, so a
+// directory promoted or renewed meanwhile keeps its files. Nothing is
+// deleted without WithGrace, nor within RestartHold of it. It goes on past
+// errors and returns them joined.
 func (s *Service) SweepEncoded(ctx context.Context) (int, error) {
 	if !s.Enabled() {
 		return 0, nil
 	}
-	dirs, err := s.st.EncodedDirs(ctx)
+	if s.grace == 0 {
+		return 0, errors.New("media: sweep encoded: grace period not set")
+	}
+	if s.now().Before(s.sweepFrom) {
+		return 0, nil
+	}
+	assets, err := s.st.EncodedDirs(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("media: list encoded: %w", err)
 	}
-	cutoff := s.now().Add(-OrphanAge)
-	var old []string
-	for _, d := range dirs {
-		if !d.ModTime.After(cutoff) {
-			old = append(old, d.Key)
-		}
-	}
-	if len(old) == 0 {
+	if len(assets) == 0 {
 		return 0, nil
 	}
-	states, err := s.repo.AssetStates(ctx, old)
-	if err != nil {
-		return 0, fmt.Errorf("media: asset states: %w", err)
-	}
-	deleted := 0
-	for _, id := range old {
-		if st, ok := states[id]; ok && st != domain.StateSuperseded {
+	// The directories are listed before the rows are read: an encoder
+	// writes a row before its directory, so every directory seen here
+	// that has a row has it in what SweepInfo returns.
+	var errs []error
+	streams := make(map[string][]StoredFile, len(assets))
+	ids := make([]string, 0, len(assets))
+	for _, a := range assets {
+		dirs, err := s.st.StreamDirs(a.Key)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("media: list streams of %s: %w", a.Key, err))
 			continue
 		}
-		if err := s.st.DeleteEncoded(id); err != nil {
-			return deleted, fmt.Errorf("media: delete encoding %s: %w", id, err)
+		streams[a.Key] = dirs
+		ids = append(ids, a.Key)
+	}
+	info, err := s.repo.SweepInfo(ctx, ids, s.deleteAfter(), OrphanAge)
+	if err != nil {
+		return 0, errors.Join(append(errs, fmt.Errorf("media: sweep info: %w", err))...)
+	}
+	cutoff := s.now().Add(-OrphanAge)
+	deleted := 0
+	for _, a := range assets {
+		dirs, listed := streams[a.Key]
+		if !listed {
+			continue
+		}
+		row, ok := info[a.Key]
+		switch {
+		case !ok:
+			if a.ModTime.After(cutoff) {
+				continue
+			}
+			if err := s.st.DeleteEncoded(a.Key); err != nil {
+				errs = append(errs, fmt.Errorf("media: delete encoding %s: %w", a.Key, err))
+				continue
+			}
+			deleted++
+		case row.Expired:
+			if err := s.st.DeleteEncoded(a.Key); err != nil {
+				errs = append(errs, fmt.Errorf("media: delete encoding %s: %w", a.Key, err))
+				continue
+			}
+			deleted++
+			if err := s.repo.DeleteStreamDirRows(ctx, a.Key); err != nil {
+				errs = append(errs, fmt.Errorf("media: delete stream rows of %s: %w", a.Key, err))
+			}
+		default:
+			n, err := s.sweepStreams(ctx, a.Key, row, dirs, cutoff)
+			deleted += n
+			if err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return deleted, errors.Join(errs...)
+}
+
+// sweepStreams applies SweepEncoded's per-directory rules to one asset.
+func (s *Service) sweepStreams(ctx context.Context, id string, row AssetSweep, dirs []StoredFile, cutoff time.Time) (int, error) {
+	hasCurrent := false
+	for _, d := range row.Dirs {
+		if d.State == "current" {
+			hasCurrent = true
+		}
+	}
+	var errs []error
+	deleted := 0
+	remove := func(dir string) bool {
+		if err := s.st.DeleteStreamDir(id, dir); err != nil {
+			errs = append(errs, fmt.Errorf("media: delete %s/%s: %w", id, dir, err))
+			return false
 		}
 		deleted++
+		return true
 	}
-	return deleted, nil
+	dropRow := func(dir string) bool {
+		ok, err := s.repo.DeleteExpiredStreamDirRow(ctx, id, dir, s.deleteAfter(), OrphanAge)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("media: delete row %s/%s: %w", id, dir, err))
+		}
+		return ok
+	}
+	seen := make(map[string]bool, len(dirs))
+	for _, f := range dirs {
+		seen[f.Key] = true
+		d, hasRow := row.Dirs[f.Key]
+		switch {
+		case domain.IsStaleStreamDir(f.Key), !hasRow && f.Key != domain.LegacyStreamDir:
+			remove(f.Key)
+		case hasRow && d.Expired:
+			if dropRow(f.Key) {
+				remove(f.Key) // if this fails, the next sweep finds it rowless
+			}
+		case !hasRow && !hasCurrent:
+			if row.State != domain.StateReady {
+				// Kept silently: a replaced recording goes whole when its
+				// grace ends; one not yet ready has no doctor fix to name.
+				continue
+			}
+			s.log.Error("media.stream_without_row", "asset_id", id,
+				"hint", "no current stream directory; vod doctor names the fix")
+		case !hasRow && !f.ModTime.After(cutoff):
+			remove(f.Key)
+		}
+	}
+	for dir, d := range row.Dirs {
+		if d.Expired && !seen[dir] {
+			dropRow(dir)
+		}
+	}
+	return deleted, errors.Join(errs...)
 }
 
 // Encoder liveness, as the panel sees it: a job waiting longer than

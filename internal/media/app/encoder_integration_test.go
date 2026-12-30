@@ -146,8 +146,8 @@ func TestEncoderIntegration_EncodesUploadedAsset(t *testing.T) {
 	}
 }
 
-// A second upload replaces the ready one once it is ready itself, and its
-// files go.
+// A second upload replaces the ready one once it is ready itself; the
+// replaced one keeps only its stream.
 func TestEncoderIntegration_SecondUploadReplacesReady(t *testing.T) {
 	it := newInteg(t)
 	src := func(p string) {
@@ -177,10 +177,15 @@ func TestEncoderIntegration_SecondUploadReplacesReady(t *testing.T) {
 	if p, _ := it.repo.Playing(ctx, first.TitleID); p == nil || p.ID != second.ID {
 		t.Fatalf("Playing = %+v, want the second", p)
 	}
-	for _, p := range []string{filepath.Join("encoded", first.ID), first.OriginalKey} {
+	// the original and rungs go at once; the stream stays for running
+	// sessions until the serve sweep's grace period ends
+	for _, p := range []string{filepath.Join("encoded", first.ID, "v360.mp4"), first.OriginalKey} {
 		if _, err := os.Stat(filepath.Join(it.dir, p)); !os.IsNotExist(err) {
 			t.Errorf("%s of the replaced recording: %v", p, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(it.dir, "encoded", first.ID, "stream-1", "master.m3u8")); err != nil {
+		t.Errorf("the replaced recording's stream: %v", err)
 	}
 }
 

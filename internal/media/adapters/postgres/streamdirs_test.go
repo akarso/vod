@@ -3,7 +3,9 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -289,5 +291,219 @@ func TestReady_EmptyDirRefused(t *testing.T) {
 	}
 	if got := dirsOf(t, pool, a.ID); len(got) != 0 {
 		t.Fatalf("dirs = %+v", got)
+	}
+}
+
+func supersededAt(t *testing.T, pool *pgxpool.Pool, id string) *time.Time {
+	t.Helper()
+	var at *time.Time
+	if err := pool.QueryRow(context.Background(), `SELECT superseded_at FROM assets WHERE id = $1`, id).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+// Both ways a recording is superseded record when: the grace period runs
+// from then.
+func TestSupersede_SetsSupersededAt(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	toReady(t, js)
+	b := asset(a.TitleID, "up-2", t0.Add(time.Minute))
+	if _, _, err := r.Insert(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	c := asset(a.TitleID, "up-3", t0.Add(2*time.Minute)) // supersedes b at upload
+	if _, _, err := r.Insert(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if at := supersededAt(t, pool, b.ID); at == nil || time.Since(*at) > time.Minute {
+		t.Fatalf("superseded at upload: %v", at)
+	}
+	if at := supersededAt(t, pool, a.ID); at != nil {
+		t.Fatalf("ready recording superseded at upload: %v", at)
+	}
+	toReady(t, js) // c becomes ready: a goes
+	if at := supersededAt(t, pool, a.ID); at == nil || time.Since(*at) > time.Minute {
+		t.Fatalf("superseded at Ready: %v", at)
+	}
+}
+
+// PrevReady names the recording viewers watched until this Ready: only it
+// can have sessions on its stream.
+func TestReady_PrevReady(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	c := claim(t, js)
+	if _, err := js.MarkEncoded(ctx, c.Job.ID, c.Token, encodeRes); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := readyIn(ctx, js, c.Job.ID, c.Token, 0); err != nil || res.PrevReady != "" {
+		t.Fatalf("first recording: %+v, %v", res, err)
+	}
+	b := asset(a.TitleID, "up-2", t0.Add(time.Minute))
+	if _, _, err := r.Insert(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	c = claim(t, js)
+	if _, err := js.MarkEncoded(ctx, c.Job.ID, c.Token, encodeRes); err != nil {
+		t.Fatal(err)
+	}
+	res, err := readyIn(ctx, js, c.Job.ID, c.Token, 0)
+	if err != nil || res.PrevReady != a.ID || len(res.Replaced) != 1 || res.Replaced[0].ID != a.ID {
+		t.Fatalf("replacing: %+v, %v", res, err)
+	}
+}
+
+func near(a, b time.Time) bool { d := a.Sub(b); return d < 5*time.Second && d > -5*time.Second }
+
+// The directories kept for running sessions, freed from date + deleteAfter.
+func TestHeldStreamDirs(t *testing.T) {
+	r, _, pool := newJobs(t)
+	ctx := context.Background()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := uploaded(t, r, pool, "wesele")
+	exec(`UPDATE assets SET state = 'ready' WHERE id = $1`, a.ID)
+	exec(`INSERT INTO asset_stream_dirs (asset_id, dir, state, retired_at) VALUES
+		($1, 'stream-1', 'retired', clock_timestamp() - interval '7 hours'),
+		($1, 'stream-2', 'retired', clock_timestamp() - interval '1 hour'),
+		($1, 'stream-3', 'current', NULL)`, a.ID)
+	s := uploaded(t, r, pool, "dziady")
+	exec(`UPDATE assets SET state = 'superseded', superseded_at = clock_timestamp() - interval '2 hours' WHERE id = $1`, s.ID)
+	exec(`INSERT INTO asset_stream_dirs (asset_id, dir, state, retired_at) VALUES
+		($1, 'stream-1', 'retired', clock_timestamp() - interval '5 hours'),
+		($1, 'stream-2', 'current', NULL)`, s.ID)
+	e := uploaded(t, r, pool, "balladyna")
+	exec(`UPDATE assets SET state = 'superseded' WHERE id = $1`, e.ID) // superseded before PR 2b: no date
+	exec(`INSERT INTO asset_stream_dirs (asset_id, dir, state) VALUES ($1, 'stream', 'current')`, e.ID)
+
+	const after = 6*time.Hour + 11*time.Minute
+	got, err := r.HeldStreamDirs(ctx, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	want := map[string]time.Time{
+		a.ID + "/stream-1": now.Add(-7*time.Hour + after),
+		a.ID + "/stream-2": now.Add(-time.Hour + after),
+		s.ID + "/stream-1": now.Add(-2*time.Hour + after), // the recording's date, not the directory's
+		s.ID + "/stream-2": now.Add(-2*time.Hour + after),
+		e.ID + "/stream":   now,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("HeldStreamDirs = %+v", got)
+	}
+	for _, h := range got {
+		w, ok := want[h.AssetID+"/"+h.Dir]
+		if !ok || !near(h.From, w) {
+			t.Errorf("%s/%s from %v, want %v", h.AssetID, h.Dir, h.From, w)
+		}
+	}
+	exec(`DELETE FROM asset_stream_dirs WHERE asset_id = $1 AND dir = 'stream-1'`, a.ID)
+	if got, _ := r.HeldStreamDirs(ctx, after); len(got) != len(want)-1 {
+		t.Fatalf("after the row went: %+v", got)
+	}
+}
+
+// What the sweep may delete is decided by the database's clock.
+func TestSweepInfo_ExpiredInSQL(t *testing.T) {
+	r, _, pool := newJobs(t)
+	ctx := context.Background()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := uploaded(t, r, pool, "wesele")
+	exec(`UPDATE assets SET state = 'ready' WHERE id = $1`, a.ID)
+	exec(`INSERT INTO asset_stream_dirs (asset_id, dir, state, created_at, retired_at) VALUES
+		($1, 'stream',   'retired', clock_timestamp(), clock_timestamp() - interval '7 hours'),
+		($1, 'stream-1', 'retired', clock_timestamp(), clock_timestamp() - interval '1 hour'),
+		($1, 'stream-2', 'retired', clock_timestamp(), NULL),
+		($1, 'stream-3', 'pending', clock_timestamp() - interval '25 hours', NULL),
+		($1, 'stream-4', 'pending', clock_timestamp() - interval '1 hour', NULL),
+		($1, 'stream-5', 'current', clock_timestamp() - interval '90 days', NULL)`, a.ID)
+	s := uploaded(t, r, pool, "dziady")
+	exec(`UPDATE assets SET state = 'superseded', superseded_at = clock_timestamp() - interval '7 hours' WHERE id = $1`, s.ID)
+	f := uploaded(t, r, pool, "balladyna")
+	exec(`UPDATE assets SET state = 'superseded', superseded_at = clock_timestamp() - interval '1 hour' WHERE id = $1`, f.ID)
+	e := uploaded(t, r, pool, "kordian")
+	exec(`UPDATE assets SET state = 'superseded' WHERE id = $1`, e.ID) // no date
+	const gone = "00000000-0000-0000-0000-000000000009"
+
+	got, err := r.SweepInfo(ctx, []string{a.ID, s.ID, f.ID, e.ID, gone, "not-a-uuid"}, 6*time.Hour+11*time.Minute, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]app.AssetSweep{
+		a.ID: {State: domain.StateReady, Dirs: map[string]app.DirSweep{
+			"stream":   {State: "retired", Expired: true},
+			"stream-1": {State: "retired"},
+			"stream-2": {State: "retired", Expired: true}, // no date: expired
+			"stream-3": {State: "pending", Expired: true},
+			"stream-4": {State: "pending"},
+			"stream-5": {State: "current"},
+		}},
+		s.ID: {State: domain.StateSuperseded, Expired: true, Dirs: map[string]app.DirSweep{}},
+		f.ID: {State: domain.StateSuperseded, Dirs: map[string]app.DirSweep{}},
+		e.ID: {State: domain.StateSuperseded, Expired: true, Dirs: map[string]app.DirSweep{}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("SweepInfo =\n%v\nwant\n%v", got, want)
+	}
+}
+
+// The row deletes never take what a session may still be given.
+func TestDeleteStreamDirRows_Guarded(t *testing.T) {
+	r, _, pool := newJobs(t)
+	ctx := context.Background()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(id string) (n int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM asset_stream_dirs WHERE asset_id = $1`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	a := uploaded(t, r, pool, "wesele")
+	exec(`UPDATE assets SET state = 'ready' WHERE id = $1`, a.ID)
+	exec(`INSERT INTO asset_stream_dirs (asset_id, dir, state, created_at, retired_at) VALUES
+		($1, 'stream',   'retired', clock_timestamp(), clock_timestamp() - interval '7 hours'),
+		($1, 'stream-1', 'retired', clock_timestamp(), clock_timestamp() - interval '1 hour'),
+		($1, 'stream-2', 'current', clock_timestamp() - interval '90 days', NULL),
+		($1, 'stream-3', 'pending', clock_timestamp() - interval '25 hours', NULL),
+		($1, 'stream-4', 'pending', clock_timestamp() - interval '1 hour', NULL)`, a.ID)
+	const after, orphan = 6*time.Hour + 11*time.Minute, 24 * time.Hour
+	for dir, want := range map[string]bool{"stream": true, "stream-1": false, "stream-2": false, "stream-3": true, "stream-4": false, "stream-9": false} {
+		got, err := r.DeleteExpiredStreamDirRow(ctx, a.ID, dir, after, orphan)
+		if err != nil || got != want {
+			t.Errorf("DeleteExpiredStreamDirRow(%s) = %v, %v; want %v", dir, got, err, want)
+		}
+	}
+	if err := r.DeleteStreamDirRows(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(a.ID); n != 3 {
+		t.Fatalf("rows of a ready recording = %d, want 3 (unexpired kept, all-rows delete refused)", n)
+	}
+	exec(`UPDATE assets SET state = 'superseded' WHERE id = $1`, a.ID)
+	if err := r.DeleteStreamDirRows(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(a.ID); n != 0 {
+		t.Fatalf("rows of a superseded recording = %d, want 0", n)
 	}
 }

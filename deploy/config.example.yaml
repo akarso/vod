@@ -13,6 +13,7 @@ upload_chunk_mb: 32      # kawałek wysyłany przez przeglądarkę (1–32); ngi
 # Podawaj przez VOD_STREAM_SECRET, nie w tym pliku; generowanie: openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
 # stream_secret: ""
 stream_ttl: 10m          # jak długo działa podpisany link (5s–1h); odtwarzacz odnawia go po połowie
+stream_grace: 6h         # jak długo gra dalej zastąpione nagranie i stara wersja strumienia (10m–12h, nie krócej niż stream_ttl; seans odnawia się najwyżej 12 h)
 # nginx_url: http://nginx  # adres nginx, pod którym vod doctor sprawdza link kontrolny; puste = base_url
 # Encoder (proces vod encoder, osobny od serve i worker):
 encode_preset: medium    # preset x264: veryfast, faster, fast, medium, slow (medium: ~8 rdzenio-s na sekundę filmu)

@@ -645,6 +645,81 @@ func TestPreview(t *testing.T) {
 			t.Fatalf("new preview's requests: %+v", lines)
 		}
 	})
+
+	// A new recording replaces the watched one (a re-encode: the same
+	// replacement as a new upload). The open preview plays on from the old
+	// recording and directory through renewals, its files stay on disk, and
+	// nginx never answers it 403, 404 or 5xx. A new opening plays the new one.
+	t.Run("KeepsPlayingThroughReplacement", func(t *testing.T) {
+		old, oldDir := playingAsset(t, p.a, p.title), currentDir(t, p.a, p.asset)
+		ctx := p.openTitle(t)
+		renewals := countRenewals(ctx, nil)
+		before := len(p.logs())
+		var ok bool
+		if err := chromedp.Run(ctx,
+			fetch.Enable().WithPatterns(renewPattern),
+			chromedp.Click(`.preview-open`),
+			chromedp.Evaluate(awaitPlaying, &ok, awaitPromise),
+		); err != nil {
+			t.Fatal(err)
+		}
+		sid := newestSession(t, p.a)
+
+		re := exec.Command(p.a.bin, "media:reencode", "wesele")
+		re.Env = p.a.env
+		if out, err := re.CombinedOutput(); err != nil {
+			t.Fatalf("media:reencode: %v\n%s", err, out)
+		}
+		runEncoder(t, p.a, "re-encode", func() bool { return playingAsset(t, p.a, p.title) != old })
+		fresh := playingAsset(t, p.a, p.title)
+		p.srv.Copy(streamFiles(t, p.storage, fresh, currentDir(t, p.a, fresh)))
+		// nginx here serves copies: check the disk for the files a real nginx reads
+		if _, err := os.Stat(filepath.Join(p.storage, "encoded", old, oldDir, "master.m3u8")); err != nil {
+			t.Fatalf("the replaced recording's stream is gone from disk: %v", err)
+		}
+
+		n0 := renewals()
+		if err := chromedp.Run(ctx,
+			chromedp.Evaluate(`document.querySelector('.preview-video').currentTime = 1; true`, &ok),
+			chromedp.Sleep(9*time.Second),
+			chromedp.Poll(`(() => { const v = document.querySelector('.preview-video'); return v.currentTime > 5 && !v.paused; })()`, nil, chromedp.WithPollingTimeout(10*time.Second)),
+		); err != nil {
+			var msg string
+			_ = chromedp.Run(ctx, chromedp.Text(`.preview-msg`, &msg, chromedp.ByQuery))
+			t.Fatalf("the open preview stopped after the replacement: %v (message %q)", err, msg)
+		}
+		if renewals() <= n0 {
+			t.Fatal("no renewal after the replacement")
+		}
+		lines := sessionLines(p.logs()[before:], sid)
+		if len(lines) == 0 {
+			t.Fatal("no stream requests of the open preview in nginx's log")
+		}
+		for _, l := range lines {
+			if l.asset != old || l.dir != oldDir || (l.status != "200" && l.status != "410") {
+				t.Errorf("open preview: %s %s/%s", l.status, l.asset, l.dir)
+			}
+		}
+
+		again := p.openTitle(t)
+		if err := chromedp.Run(again, chromedp.Click(`.preview-open`), chromedp.Evaluate(awaitPlaying, &ok, awaitPromise)); err != nil {
+			t.Fatalf("new preview: %v", err)
+		}
+		lines = sessionLines(p.logs()[before:], newestSession(t, p.a))
+		if len(lines) == 0 || lines[0].asset != fresh || lines[0].status != "200" {
+			t.Fatalf("new preview's requests: %+v", lines)
+		}
+	})
+}
+
+// playingAsset is the title's ready recording.
+func playingAsset(t *testing.T, a app, title string) string {
+	t.Helper()
+	var id string
+	if err := a.db.QueryRow(context.Background(), `SELECT id FROM assets WHERE title_id = $1 AND state = 'ready'`, title).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 // newestSession is the id of the playback session opened last.
@@ -657,16 +732,16 @@ func newestSession(t *testing.T, a app) string {
 	return sid
 }
 
-type streamLine struct{ status, dir string }
+type streamLine struct{ status, asset, dir string }
 
-var streamLogLine = regexp.MustCompile(`\] (\d{3}) sid=(\S+) asset=\S+ ([^/\s]+)/`)
+var streamLogLine = regexp.MustCompile(`\] (\d{3}) sid=(\S+) asset=(\S+) ([^/\s]+)/`)
 
 // sessionLines are the stream requests of session sid in nginx's log.
 func sessionLines(log, sid string) []streamLine {
 	var out []streamLine
 	for _, m := range streamLogLine.FindAllStringSubmatch(log, -1) {
 		if m[2] == sid {
-			out = append(out, streamLine{status: m[1], dir: m[3]})
+			out = append(out, streamLine{status: m[1], asset: m[3], dir: m[4]})
 		}
 	}
 	return out

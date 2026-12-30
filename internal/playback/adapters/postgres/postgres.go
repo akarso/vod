@@ -85,19 +85,20 @@ func (r *Recordings) Playing(ctx context.Context, titleID string) (string, strin
 	return rows[0].ID.String(), rows[0].Dir, nil
 }
 
-func (r *Recordings) SessionStream(ctx context.Context, assetID, dir string) (string, string, error) {
+// SessionStream implements app.Recordings.
+func (r *Recordings) SessionStream(ctx context.Context, assetID, dir string, grace time.Duration) (app.StreamAccess, error) {
 	id, err := uuid.Parse(assetID)
 	if err != nil {
-		return "", "", nil
+		return app.StreamAccess{}, nil
 	}
-	rows, err := r.q.SessionStream(ctx, gen.SessionStreamParams{ID: id, Dir: dir})
+	rows, err := r.q.SessionStream(ctx, gen.SessionStreamParams{ID: id, Dir: dir, GraceUs: grace.Microseconds()})
 	if err != nil {
-		return "", "", fmt.Errorf("playback: session stream: %w", err)
+		return app.StreamAccess{}, fmt.Errorf("playback: session stream: %w", err)
 	}
 	if len(rows) == 0 {
-		return "", "", nil
+		return app.StreamAccess{}, nil
 	}
-	return rows[0].State, rows[0].DirState, nil
+	return app.StreamAccess{AssetOK: rows[0].AssetOk, DirOK: rows[0].DirOk}, nil
 }
 
 func parseIDs(ss ...string) ([]uuid.UUID, error) {
