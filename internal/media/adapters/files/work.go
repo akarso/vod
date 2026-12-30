@@ -222,9 +222,8 @@ func (s *Storage) LinkUnchanged(ctx context.Context, streamDir, assetID, current
 	return saved, nil
 }
 
-// sameFile: other is a regular file with exactly a's bytes.
-// sameFile compares in blocks of len(ba) (bo is as long), the buffers
-// LinkUnchanged allocates once.
+// sameFile: other is a regular file with exactly a's bytes, compared in
+// blocks of len(ba) (bo is as long; LinkUnchanged allocates both once).
 func (s *Storage) sameFile(ctx context.Context, a, other string, ba, bo []byte, progress func()) (bool, int64, error) {
 	ai, err := s.root.Lstat(a)
 	if err != nil {
