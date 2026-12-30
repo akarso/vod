@@ -15,9 +15,13 @@ JOIN asset_stream_dirs d ON d.asset_id = a.id AND d.state = 'current'
 WHERE a.title_id = $1 AND a.state = 'ready';
 
 -- name: SessionStream :many
-SELECT a.state, COALESCE(d.state, '')::text AS dir_state FROM assets a
-LEFT JOIN asset_stream_dirs d ON d.asset_id = a.id AND d.dir = $2
-WHERE a.id = $1;
+SELECT (a.state = 'ready' OR (a.state = 'superseded'
+          AND COALESCE(a.superseded_at + sqlc.arg(grace_us)::bigint * interval '1 microsecond' > clock_timestamp(), false)))::bool AS asset_ok,
+       COALESCE(d.state = 'current' OR (d.state = 'retired'
+          AND COALESCE(d.retired_at + sqlc.arg(grace_us)::bigint * interval '1 microsecond' > clock_timestamp(), false)), false)::bool AS dir_ok
+FROM assets a
+LEFT JOIN asset_stream_dirs d ON d.asset_id = a.id AND d.dir = sqlc.arg(dir)
+WHERE a.id = sqlc.arg(id);
 
 -- name: ReadyAssets :many
 SELECT a.id, COALESCE(d.dir, '')::text AS dir FROM assets a

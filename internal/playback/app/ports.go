@@ -37,7 +37,12 @@ type Recordings interface {
 	// Playing is the title's ready recording and its current stream
 	// directory, "" if it has none.
 	Playing(ctx context.Context, titleID string) (assetID, dir string, err error)
-	// SessionStream is a recording's state and the state of one of its
-	// stream directories (pending, current, retired), "" for an unknown one.
-	SessionStream(ctx context.Context, assetID, dir string) (assetState, dirState string, err error)
+	// SessionStream answers whether a session on assetID/dir may renew:
+	// the recording is ready, or superseded less than grace ago; the
+	// directory is current, or retired less than grace ago. The dates are
+	// the database's; a missing one means the grace period is over.
+	SessionStream(ctx context.Context, assetID, dir string, grace time.Duration) (StreamAccess, error)
 }
+
+// StreamAccess is SessionStream's answer for the recording and the directory.
+type StreamAccess struct{ AssetOK, DirOK bool }

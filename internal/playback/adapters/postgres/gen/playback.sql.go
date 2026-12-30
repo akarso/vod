@@ -152,23 +152,28 @@ func (q *Queries) ReadyAssets(ctx context.Context) ([]ReadyAssetsRow, error) {
 }
 
 const sessionStream = `-- name: SessionStream :many
-SELECT a.state, COALESCE(d.state, '')::text AS dir_state FROM assets a
+SELECT (a.state = 'ready' OR (a.state = 'superseded'
+          AND COALESCE(a.superseded_at + $1::bigint * interval '1 microsecond' > clock_timestamp(), false)))::bool AS asset_ok,
+       COALESCE(d.state = 'current' OR (d.state = 'retired'
+          AND COALESCE(d.retired_at + $1::bigint * interval '1 microsecond' > clock_timestamp(), false)), false)::bool AS dir_ok
+FROM assets a
 LEFT JOIN asset_stream_dirs d ON d.asset_id = a.id AND d.dir = $2
-WHERE a.id = $1
+WHERE a.id = $3
 `
 
 type SessionStreamParams struct {
-	ID  uuid.UUID
-	Dir string
+	GraceUs int64
+	Dir     string
+	ID      uuid.UUID
 }
 
 type SessionStreamRow struct {
-	State    string
-	DirState string
+	AssetOk bool
+	DirOk   bool
 }
 
 func (q *Queries) SessionStream(ctx context.Context, arg SessionStreamParams) ([]SessionStreamRow, error) {
-	rows, err := q.db.Query(ctx, sessionStream, arg.ID, arg.Dir)
+	rows, err := q.db.Query(ctx, sessionStream, arg.GraceUs, arg.Dir, arg.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +181,7 @@ func (q *Queries) SessionStream(ctx context.Context, arg SessionStreamParams) ([
 	var items []SessionStreamRow
 	for rows.Next() {
 		var i SessionStreamRow
-		if err := rows.Scan(&i.State, &i.DirState); err != nil {
+		if err := rows.Scan(&i.AssetOk, &i.DirOk); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

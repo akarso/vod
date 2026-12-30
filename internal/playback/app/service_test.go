@@ -3,7 +3,6 @@ package app_test
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -44,22 +43,26 @@ func (f *fakeSessions) CountSince(_ context.Context, account string, since time.
 	return n, nil
 }
 
-// fakeRecordings: playing/dir is the title's ready recording; state is the
-// recording's state and dirs its stream directories' states.
+// fakeRecordings: playing/dir is the title's ready recording; access is
+// what SessionStream answers per stream directory, grace what it was asked.
 type fakeRecordings struct {
-	playing, dir, state string
-	dirs                map[string]string
+	playing, dir string
+	access       map[string]app.StreamAccess
+	grace        *time.Duration
 }
 
 func (f fakeRecordings) Playing(context.Context, string) (string, string, error) {
 	return f.playing, f.dir, nil
 }
 
-func (f fakeRecordings) SessionStream(_ context.Context, _, dir string) (string, string, error) {
-	return f.state, f.dirs[dir], nil
+func (f fakeRecordings) SessionStream(_ context.Context, _, dir string, grace time.Duration) (app.StreamAccess, error) {
+	if f.grace != nil {
+		*f.grace = grace
+	}
+	return f.access[dir], nil
 }
 
-var currentStream = map[string]string{"stream": "current"}
+var currentStream = map[string]app.StreamAccess{"stream": {AssetOK: true, DirOK: true}}
 
 type fakeSigner struct{}
 
@@ -70,7 +73,7 @@ func (fakeSigner) Sign(sid, asset, dir string, now time.Time) (app.StreamURL, er
 var t0 = time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 
 func newSvc(ss *fakeSessions, r fakeRecordings, now *time.Time) *app.Service {
-	return app.NewService(ss, r, fakeSigner{}, func() time.Time { return *now })
+	return app.NewService(ss, r, fakeSigner{}, func() time.Time { return *now }, 6*time.Hour)
 }
 
 func addSessions(ss *fakeSessions, n int, at time.Time) {
@@ -112,7 +115,7 @@ func TestRenew(t *testing.T) {
 	sid := ss.all[0].ID
 	ss.all = append(ss.all, domain.Session{ID: domain.NewSessionID(), Kind: domain.KindViewer, AccountID: acc, TitleID: title, AssetID: rec, StreamDir: "stream", CreatedAt: t0})
 	viewerSID := ss.all[1].ID
-	svc := newSvc(ss, fakeRecordings{state: "ready", dirs: currentStream}, &now)
+	svc := newSvc(ss, fakeRecordings{access: currentStream}, &now)
 	for name, c := range map[string]struct{ acc, sid string }{
 		"other account": {other, sid},
 		"viewer kind":   {acc, viewerSID},
@@ -126,9 +129,6 @@ func TestRenew(t *testing.T) {
 	g, err := svc.Renew(ctx, acc, domain.KindPreview, sid)
 	if err != nil || g.SID != sid || g.AssetID != rec || g.Stream.Base != "/stream/120500/"+sid+"/"+rec+"/stream/" {
 		t.Fatalf("Renew = %+v, %v", g, err)
-	}
-	if _, err := newSvc(ss, fakeRecordings{state: "superseded", dirs: currentStream}, &now).Renew(ctx, acc, domain.KindPreview, sid); !errors.Is(err, app.ErrGone) {
-		t.Fatalf("superseded: %v", err)
 	}
 	now = t0.Add(domain.SessionMaxAge + time.Second)
 	if _, err := svc.Renew(ctx, acc, domain.KindPreview, sid); !errors.Is(err, app.ErrGone) {
@@ -159,26 +159,44 @@ func renewOne(t *testing.T, r fakeRecordings) (app.Grant, error) {
 	return newSvc(ss, r, &now).Renew(context.Background(), acc, domain.KindPreview, ss.all[0].ID)
 }
 
-func TestRenew_RetiredDirOfReadyAssetSigned(t *testing.T) {
-	g, err := renewOne(t, fakeRecordings{state: "ready", dirs: map[string]string{"stream": "retired", "stream-1": "current"}})
-	if err != nil || !strings.HasSuffix(g.Stream.Base, "/"+rec+"/stream/") {
-		t.Fatalf("Renew = %+v, %v", g, err)
-	}
-}
-
-func TestRenew_NoDirRowGone(t *testing.T) {
-	if _, err := renewOne(t, fakeRecordings{state: "ready", dirs: map[string]string{"stream-1": "current"}}); !errors.Is(err, app.ErrGone) {
-		t.Fatalf("no row for the session's dir: %v", err)
-	}
-	if _, err := renewOne(t, fakeRecordings{state: "ready", dirs: map[string]string{"stream": "pending"}}); !errors.Is(err, app.ErrGone) {
-		t.Fatalf("pending dir: %v", err)
-	}
-}
-
 func TestRenew_PR1SessionStillRenews(t *testing.T) {
 	// A session opened before this change names "stream"; the migration
 	// backfilled it as current.
-	if _, err := renewOne(t, fakeRecordings{state: "ready", dirs: currentStream}); err != nil {
+	if _, err := renewOne(t, fakeRecordings{access: currentStream}); err != nil {
 		t.Fatalf("PR 1 session: %v", err)
+	}
+}
+
+// A session on a replaced recording keeps its own recording and directory
+// while SessionStream says both are within the grace period.
+func TestRenew_AfterReplacementSignsOldAssetAndDir(t *testing.T) {
+	now := t0.Add(time.Hour)
+	ss := &fakeSessions{all: []domain.Session{{ID: domain.NewSessionID(), Kind: domain.KindPreview, AccountID: acc, TitleID: title, AssetID: rec, StreamDir: "stream-1", CreatedAt: t0}}}
+	var grace time.Duration
+	r := fakeRecordings{playing: "dddddddd-0000-0000-0000-000000000001", dir: "stream-1", grace: &grace,
+		access: map[string]app.StreamAccess{"stream-1": {AssetOK: true, DirOK: true}}}
+	sid := ss.all[0].ID
+	g, err := newSvc(ss, r, &now).Renew(context.Background(), acc, domain.KindPreview, sid)
+	if err != nil || g.AssetID != rec || g.Stream.Base != "/stream/130000/"+sid+"/"+rec+"/stream-1/" {
+		t.Fatalf("Renew = %+v, %v", g, err)
+	}
+	if grace != 6*time.Hour {
+		t.Fatalf("SessionStream asked with grace %v, want the service's 6h", grace)
+	}
+}
+
+func TestRenew_PastGraceGone(t *testing.T) {
+	now := t0.Add(time.Hour)
+	for name, a := range map[string]app.StreamAccess{
+		"recording past grace": {DirOK: true},
+		"directory past grace": {AssetOK: true},
+		"both":                 {},
+	} {
+		ss := &fakeSessions{}
+		addSessions(ss, 1, t0)
+		r := fakeRecordings{access: map[string]app.StreamAccess{"stream": a}}
+		if _, err := newSvc(ss, r, &now).Renew(context.Background(), acc, domain.KindPreview, ss.all[0].ID); !errors.Is(err, app.ErrGone) {
+			t.Errorf("%s: %v, want ErrGone", name, err)
+		}
 	}
 }

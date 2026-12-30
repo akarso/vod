@@ -35,10 +35,13 @@ type Service struct {
 	recordings Recordings
 	signer     MediaURLSigner
 	now        func() time.Time
+	grace      time.Duration
 }
 
-func NewService(s Sessions, r Recordings, signer MediaURLSigner, now func() time.Time) *Service {
-	return &Service{sessions: s, recordings: r, signer: signer, now: now}
+// NewService builds the service; grace is how long a session renews after
+// its recording is replaced or its directory retired.
+func NewService(s Sessions, r Recordings, signer MediaURLSigner, now func() time.Time, grace time.Duration) *Service {
+	return &Service{sessions: s, recordings: r, signer: signer, now: now, grace: grace}
 }
 
 // StartPreview opens a preview session of the title's ready recording for an
@@ -71,7 +74,7 @@ func (s *Service) StartPreview(ctx context.Context, accountID, titleID string) (
 
 // Renew signs a fresh link for the account's session, for the same
 // recording and directory, while the session is young enough and its
-// recording is still the playing one.
+// recording and directory are given out or within the grace period.
 func (s *Service) Renew(ctx context.Context, accountID string, kind domain.Kind, sid string) (Grant, error) {
 	if !domain.ValidSessionID(sid) {
 		return Grant{}, ErrForbidden
@@ -87,13 +90,13 @@ func (s *Service) Renew(ctx context.Context, accountID string, kind domain.Kind,
 	if now.Sub(sess.CreatedAt) > domain.SessionMaxAge {
 		return Grant{}, ErrGone
 	}
-	state, dirState, err := s.recordings.SessionStream(ctx, sess.AssetID, sess.StreamDir)
+	// A replaced recording and a retired directory are kept for the grace
+	// period (the sweep deletes them later), so the session plays on.
+	acc, err := s.recordings.SessionStream(ctx, sess.AssetID, sess.StreamDir, s.grace)
 	if err != nil {
 		return Grant{}, err
 	}
-	// A replaced recording's files are deleted. A repack retires the
-	// session's directory but keeps it, so the session plays on.
-	if state != "ready" || (dirState != "current" && dirState != "retired") {
+	if !acc.AssetOK || !acc.DirOK {
 		return Grant{}, ErrGone
 	}
 	return s.grant(*sess, now)

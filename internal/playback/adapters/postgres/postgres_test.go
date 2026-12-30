@@ -107,24 +107,53 @@ func TestPlaying_ReturnsCurrentDir(t *testing.T) {
 	}
 }
 
-func TestSessionStream(t *testing.T) {
+// A session renews within the grace period after its recording is
+// replaced or its directory retired, by the database's clock; a missing
+// date means the grace period is over.
+func TestSessionStream_GraceInSQL(t *testing.T) {
 	pool := testdb.New(t)
 	ctx := context.Background()
 	_, title := fixture(t, pool)
 	rec := postgres.NewRecordings(pool)
+	const grace = 6 * time.Hour
 	a := addAsset(t, pool, title, "ready")
-	addDir(t, pool, a, "stream", "retired")
 	addDir(t, pool, a, "stream-1", "current")
-	for _, c := range []struct{ asset, dir, st, ds string }{
-		{a, "stream", "ready", "retired"},
-		{a, "stream-1", "ready", "current"},
-		{a, "stream-9", "ready", ""},
-		{uuid.NewString(), "stream", "", ""},
-		{"not-a-uuid", "stream", "", ""},
+	exec(t, pool, `INSERT INTO asset_stream_dirs (asset_id, dir, state, retired_at) VALUES
+		($1, 'stream', 'retired', clock_timestamp() - interval '5 hours'),
+		($1, 'stream-2', 'retired', clock_timestamp() - interval '7 hours'),
+		($1, 'stream-3', 'retired', NULL)`, a)
+	addDir(t, pool, a, "stream-4", "pending")
+	in := addAsset(t, pool, title, "superseded")
+	exec(t, pool, `UPDATE assets SET superseded_at = clock_timestamp() - interval '5 hours' WHERE id = $1`, in)
+	addDir(t, pool, in, "stream-1", "current")
+	past := addAsset(t, pool, title, "superseded")
+	exec(t, pool, `UPDATE assets SET superseded_at = clock_timestamp() - interval '7 hours' WHERE id = $1`, past)
+	addDir(t, pool, past, "stream-1", "current")
+	undated := addAsset(t, pool, title, "superseded") // superseded before PR 2b
+	addDir(t, pool, undated, "stream", "current")
+	enc := addAsset(t, pool, title, "encoded")
+	addDir(t, pool, enc, "stream-1", "current")
+	ok, dirOnly, assetOnly, none := app.StreamAccess{AssetOK: true, DirOK: true}, app.StreamAccess{DirOK: true}, app.StreamAccess{AssetOK: true}, app.StreamAccess{}
+	for _, c := range []struct {
+		asset, dir string
+		want       app.StreamAccess
+	}{
+		{a, "stream-1", ok},
+		{a, "stream", ok},
+		{a, "stream-2", assetOnly},
+		{a, "stream-3", assetOnly},
+		{a, "stream-4", assetOnly},
+		{a, "stream-9", assetOnly},
+		{in, "stream-1", ok},
+		{past, "stream-1", dirOnly},
+		{undated, "stream", dirOnly},
+		{enc, "stream-1", dirOnly},
+		{uuid.NewString(), "stream", none},
+		{"not-a-uuid", "stream", none},
 	} {
-		st, ds, err := rec.SessionStream(ctx, c.asset, c.dir)
-		if err != nil || st != c.st || ds != c.ds {
-			t.Errorf("SessionStream(%s, %s) = %q, %q, %v; want %q, %q", c.asset, c.dir, st, ds, err, c.st, c.ds)
+		got, err := rec.SessionStream(ctx, c.asset, c.dir, grace)
+		if err != nil || got != c.want {
+			t.Errorf("SessionStream(%s, %s) = %+v, %v; want %+v", c.asset, c.dir, got, err, c.want)
 		}
 	}
 }

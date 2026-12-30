@@ -651,7 +651,6 @@ func TestPreview(t *testing.T) {
 	// recording and directory through renewals, its files stay on disk, and
 	// nginx never answers it 403, 404 or 5xx. A new opening plays the new one.
 	t.Run("KeepsPlayingThroughReplacement", func(t *testing.T) {
-		t.Skip("PR 2b: B6 lifts this (grace period)")
 		old, oldDir := playingAsset(t, p.a, p.title), currentDir(t, p.a, p.asset)
 		ctx := p.openTitle(t)
 		renewals := countRenewals(ctx, nil)
