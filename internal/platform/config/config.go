@@ -70,6 +70,11 @@ var DefaultTrustedProxies = []netip.Prefix{
 }
 
 // IsHTTPS reports whether base_url is an https origin (the scheme is case-insensitive).
+
+// MaxStreamTTL is the longest stream_ttl accepted. The media sweep's
+// RestartHold must outlast it (a test in cmd/vod checks).
+const MaxStreamTTL = time.Hour
+
 func (c Config) IsHTTPS() bool {
 	u, err := url.Parse(c.BaseURL)
 	return err == nil && strings.EqualFold(u.Scheme, "https")
@@ -212,7 +217,7 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		}
 		cfg.StreamTTL = d
 	}
-	if cfg.StreamTTL < 5*time.Second || cfg.StreamTTL > time.Hour {
+	if cfg.StreamTTL < 5*time.Second || cfg.StreamTTL > MaxStreamTTL {
 		return Config{}, fmt.Errorf("config: stream_ttl %v is out of range (5s to 1h)", cfg.StreamTTL)
 	}
 	if v := getenv("VOD_STREAM_GRACE"); v != "" {

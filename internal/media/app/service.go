@@ -164,9 +164,10 @@ type Service struct {
 }
 
 // RestartHold is how long after WithGrace the sweep leaves stream
-// directories alone: the longest stream_ttl, so every link signed by the
-// previous serve, with its own settings, has expired.
-const RestartHold = time.Hour
+// directories alone: the longest stream_ttl plus a minute of clock skew,
+// so every link signed by the previous serve, with its own settings, has
+// expired.
+const RestartHold = time.Hour + time.Minute
 
 // WithGrace sets how long a replaced stream is kept for running sessions
 // (grace) and how long a signed stream address lasts (ttl). Without it
@@ -537,7 +538,9 @@ func (s *Service) sweepStreams(ctx context.Context, id string, row AssetSweep, d
 			}
 		case !hasRow && !hasCurrent:
 			if row.State != domain.StateReady {
-				continue // a replaced recording goes whole when its grace ends
+				// Kept silently: a replaced recording goes whole when its
+				// grace ends; one not yet ready has no doctor fix to name.
+				continue
 			}
 			s.log.Error("media.stream_without_row", "asset_id", id,
 				"hint", "no current stream directory; vod doctor names the fix")

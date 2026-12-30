@@ -10,6 +10,7 @@ import (
 
 	mediapg "github.com/akarso/vod/internal/media/adapters/postgres"
 	mediaapp "github.com/akarso/vod/internal/media/app"
+	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/db/testdb"
 	playbackpg "github.com/akarso/vod/internal/playback/adapters/postgres"
 )
@@ -73,5 +74,14 @@ func TestGrace_RenewalEndsBeforeSweepDeletes(t *testing.T) {
 				t.Errorf("%s, %s: renews %v (%+v), want %v", c.name, name, ok, acc, c.renews)
 			}
 		}
+	}
+}
+
+// After a restart the sweep waits until every link the previous serve
+// signed has expired: at least the longest stream_ttl config accepts, plus
+// the minute for clock skew that DeleteAfter also allows.
+func TestRestartHold_OutlastsLongestTTL(t *testing.T) {
+	if mediaapp.RestartHold < config.MaxStreamTTL+time.Minute {
+		t.Fatalf("RestartHold %v < MaxStreamTTL %v + 1 min", mediaapp.RestartHold, config.MaxStreamTTL)
 	}
 }
