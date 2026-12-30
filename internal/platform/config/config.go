@@ -45,6 +45,7 @@ type Config struct {
 	// needs it when storage_dir is set. Prefer VOD_STREAM_SECRET.
 	StreamSecret    string        `yaml:"stream_secret"`
 	StreamTTL       time.Duration `yaml:"stream_ttl"`        // how long a signed link works (5s to 1h)
+	StreamGrace     time.Duration `yaml:"stream_grace"`      // a replaced stream plays on this long (10m to 168h, at least stream_ttl)
 	NginxURL        string        `yaml:"nginx_url"`         // nginx as vod doctor reaches it; empty = base_url
 	UploadMaxGB     int           `yaml:"upload_max_gb"`     // largest accepted recording
 	UploadReserveGB int           `yaml:"upload_reserve_gb"` // free space an upload must leave in storage_dir
@@ -99,6 +100,7 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 		UploadReserveGB: 20,
 		UploadChunkMB:   32,
 		StreamTTL:       10 * time.Minute,
+		StreamGrace:     6 * time.Hour,
 
 		EncodePreset:       "medium",
 		EncoderConcurrency: 1,
@@ -212,6 +214,19 @@ func LoadBase(path string, getenv func(string) string) (Config, error) {
 	}
 	if cfg.StreamTTL < 5*time.Second || cfg.StreamTTL > time.Hour {
 		return Config{}, fmt.Errorf("config: stream_ttl %v is out of range (5s to 1h)", cfg.StreamTTL)
+	}
+	if v := getenv("VOD_STREAM_GRACE"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: VOD_STREAM_GRACE: %w", err)
+		}
+		cfg.StreamGrace = d
+	}
+	if cfg.StreamGrace < 10*time.Minute || cfg.StreamGrace > 168*time.Hour {
+		return Config{}, fmt.Errorf("config: stream_grace %v is out of range (10m to 168h)", cfg.StreamGrace)
+	}
+	if cfg.StreamGrace < cfg.StreamTTL {
+		return Config{}, fmt.Errorf("config: stream_grace %v is shorter than stream_ttl %v", cfg.StreamGrace, cfg.StreamTTL)
 	}
 	if cfg.StreamSecret != "" && !streamSecretRe.MatchString(cfg.StreamSecret) {
 		return Config{}, errors.New("config: stream_secret must be at least 43 characters of A-Z, a-z, 0-9, _ and - (e.g. openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')")

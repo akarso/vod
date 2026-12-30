@@ -5,9 +5,9 @@ ON CONFLICT (upload_id) DO NOTHING
 RETURNING id;
 
 -- name: SupersedeOthers :many
-UPDATE assets SET state = 'superseded'
+UPDATE assets SET state = 'superseded', superseded_at = clock_timestamp()
 WHERE title_id = $1 AND id <> $2 AND state NOT IN ('superseded', 'ready')
-RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq;
+RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq, superseded_at;
 
 -- name: LockTitle :exec
 -- Title-wide changes of assets (a new upload, a recording becoming ready)
@@ -17,11 +17,11 @@ RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_i
 SELECT id FROM titles WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: PlayingAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq, superseded_at
 FROM assets WHERE title_id = $1 AND state = 'ready';
 
 -- name: CurrentAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq, superseded_at
 FROM assets
 WHERE title_id = $1 AND state <> 'superseded'
 ORDER BY created_at DESC, id DESC
@@ -37,11 +37,11 @@ SELECT EXISTS (SELECT 1 FROM titles WHERE id = $1);
 SELECT size_bytes FROM assets WHERE upload_id = $1;
 
 -- name: GetAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq, superseded_at
 FROM assets WHERE id = $1;
 
 -- name: LockAsset :many
-SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq
+SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq, superseded_at
 FROM assets WHERE id = $1 FOR UPDATE;
 
 -- name: MarkAssetEncoded :exec
@@ -52,9 +52,9 @@ WHERE id = $1;
 UPDATE assets SET state = 'ready' WHERE id = $1;
 
 -- name: SupersedeOthersForReady :many
-UPDATE assets SET state = 'superseded'
+UPDATE assets SET state = 'superseded', superseded_at = clock_timestamp()
 WHERE title_id = $1 AND id <> $2 AND state <> 'superseded'
-RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq;
+RETURNING id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq, superseded_at;
 
 -- name: InsertRendition :exec
 INSERT INTO asset_renditions (asset_id, name, width, height, bitrate_kbps)

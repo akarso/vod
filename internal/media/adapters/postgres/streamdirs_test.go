@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -289,5 +290,41 @@ func TestReady_EmptyDirRefused(t *testing.T) {
 	}
 	if got := dirsOf(t, pool, a.ID); len(got) != 0 {
 		t.Fatalf("dirs = %+v", got)
+	}
+}
+
+func supersededAt(t *testing.T, pool *pgxpool.Pool, id string) *time.Time {
+	t.Helper()
+	var at *time.Time
+	if err := pool.QueryRow(context.Background(), `SELECT superseded_at FROM assets WHERE id = $1`, id).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+// Both ways a recording is superseded record when: the grace period runs
+// from then.
+func TestSupersede_SetsSupersededAt(t *testing.T) {
+	r, js, pool := newJobs(t)
+	ctx := context.Background()
+	a := uploaded(t, r, pool, "wesele")
+	toReady(t, js)
+	b := asset(a.TitleID, "up-2", t0.Add(time.Minute))
+	if _, _, err := r.Insert(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	c := asset(a.TitleID, "up-3", t0.Add(2*time.Minute)) // supersedes b at upload
+	if _, _, err := r.Insert(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if at := supersededAt(t, pool, b.ID); at == nil || time.Since(*at) > time.Minute {
+		t.Fatalf("superseded at upload: %v", at)
+	}
+	if at := supersededAt(t, pool, a.ID); at != nil {
+		t.Fatalf("ready recording superseded at upload: %v", at)
+	}
+	toReady(t, js) // c becomes ready: a goes
+	if at := supersededAt(t, pool, a.ID); at == nil || time.Since(*at) > time.Minute {
+		t.Fatalf("superseded at Ready: %v", at)
 	}
 }

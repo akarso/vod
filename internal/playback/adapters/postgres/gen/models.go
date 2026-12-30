@@ -27,6 +27,7 @@ type Asset struct {
 	HasAudio     pgtype.Bool
 	SubtitlesRev int32
 	StreamSeq    int32
+	SupersededAt pgtype.Timestamptz
 }
 
 type AssetRendition struct {
