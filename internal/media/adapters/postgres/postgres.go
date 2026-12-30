@@ -229,3 +229,16 @@ func (r *Repo) PlayingTitles(ctx context.Context) ([]app.TitleRef, error) {
 	}
 	return out, nil
 }
+
+// HeldStreamDirs implements app.Repository: the dates are the database's.
+func (r *Repo) HeldStreamDirs(ctx context.Context, deleteAfter time.Duration) ([]app.HeldDir, error) {
+	rows, err := gen.New(r.pool).HeldStreamDirs(ctx, deleteAfter.Microseconds())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]app.HeldDir, len(rows))
+	for i, x := range rows {
+		out[i] = app.HeldDir{AssetID: x.AssetID.String(), Dir: x.Dir, From: x.FreeFrom}
+	}
+	return out, nil
+}

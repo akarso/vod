@@ -129,6 +129,44 @@ func (q *Queries) GetAsset(ctx context.Context, id uuid.UUID) ([]Asset, error) {
 	return items, nil
 }
 
+const heldStreamDirs = `-- name: HeldStreamDirs :many
+SELECT d.asset_id, d.dir,
+  COALESCE(CASE WHEN a.state = 'superseded' THEN a.superseded_at ELSE d.retired_at END
+    + $1::bigint * interval '1 microsecond', clock_timestamp())::timestamptz AS free_from
+FROM asset_stream_dirs d JOIN assets a ON a.id = d.asset_id
+WHERE d.state = 'retired' OR a.state = 'superseded'
+ORDER BY d.asset_id, d.dir
+`
+
+type HeldStreamDirsRow struct {
+	AssetID  uuid.UUID
+	Dir      string
+	FreeFrom time.Time
+}
+
+// Directories kept for running sessions: retired ones, and every one of a
+// superseded recording (it goes whole, from its superseded_at). free_from
+// is the date + delete_after; an empty date is now.
+func (q *Queries) HeldStreamDirs(ctx context.Context, deleteAfterUs int64) ([]HeldStreamDirsRow, error) {
+	rows, err := q.db.Query(ctx, heldStreamDirs, deleteAfterUs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HeldStreamDirsRow
+	for rows.Next() {
+		var i HeldStreamDirsRow
+		if err := rows.Scan(&i.AssetID, &i.Dir, &i.FreeFrom); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertAsset = `-- name: InsertAsset :many
 INSERT INTO assets (id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)

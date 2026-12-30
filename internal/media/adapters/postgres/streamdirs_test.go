@@ -355,3 +355,58 @@ func TestReady_PrevReady(t *testing.T) {
 		t.Fatalf("replacing: %+v, %v", res, err)
 	}
 }
+
+func near(a, b time.Time) bool { d := a.Sub(b); return d < 5*time.Second && d > -5*time.Second }
+
+// The directories kept for running sessions, freed from date + deleteAfter.
+func TestHeldStreamDirs(t *testing.T) {
+	r, _, pool := newJobs(t)
+	ctx := context.Background()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := uploaded(t, r, pool, "wesele")
+	exec(`UPDATE assets SET state = 'ready' WHERE id = $1`, a.ID)
+	exec(`INSERT INTO asset_stream_dirs (asset_id, dir, state, retired_at) VALUES
+		($1, 'stream-1', 'retired', clock_timestamp() - interval '7 hours'),
+		($1, 'stream-2', 'retired', clock_timestamp() - interval '1 hour'),
+		($1, 'stream-3', 'current', NULL)`, a.ID)
+	s := uploaded(t, r, pool, "dziady")
+	exec(`UPDATE assets SET state = 'superseded', superseded_at = clock_timestamp() - interval '2 hours' WHERE id = $1`, s.ID)
+	exec(`INSERT INTO asset_stream_dirs (asset_id, dir, state, retired_at) VALUES
+		($1, 'stream-1', 'retired', clock_timestamp() - interval '5 hours'),
+		($1, 'stream-2', 'current', NULL)`, s.ID)
+	e := uploaded(t, r, pool, "balladyna")
+	exec(`UPDATE assets SET state = 'superseded' WHERE id = $1`, e.ID) // superseded before PR 2b: no date
+	exec(`INSERT INTO asset_stream_dirs (asset_id, dir, state) VALUES ($1, 'stream', 'current')`, e.ID)
+
+	const after = 6*time.Hour + 11*time.Minute
+	got, err := r.HeldStreamDirs(ctx, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	want := map[string]time.Time{
+		a.ID + "/stream-1": now.Add(-7*time.Hour + after),
+		a.ID + "/stream-2": now.Add(-time.Hour + after),
+		s.ID + "/stream-1": now.Add(-2*time.Hour + after), // the recording's date, not the directory's
+		s.ID + "/stream-2": now.Add(-2*time.Hour + after),
+		e.ID + "/stream":   now,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("HeldStreamDirs = %+v", got)
+	}
+	for _, h := range got {
+		w, ok := want[h.AssetID+"/"+h.Dir]
+		if !ok || !near(h.From, w) {
+			t.Errorf("%s/%s from %v, want %v", h.AssetID, h.Dir, h.From, w)
+		}
+	}
+	exec(`DELETE FROM asset_stream_dirs WHERE asset_id = $1 AND dir = 'stream-1'`, a.ID)
+	if got, _ := r.HeldStreamDirs(ctx, after); len(got) != len(want)-1 {
+		t.Fatalf("after the row went: %+v", got)
+	}
+}

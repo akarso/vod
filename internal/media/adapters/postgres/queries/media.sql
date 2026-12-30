@@ -75,3 +75,14 @@ SELECT id FROM titles WHERE slug = $1;
 SELECT t.id, t.slug FROM titles t
 WHERE EXISTS (SELECT 1 FROM assets a WHERE a.title_id = t.id AND a.state = 'ready')
 ORDER BY t.slug;
+
+-- name: HeldStreamDirs :many
+-- Directories kept for running sessions: retired ones, and every one of a
+-- superseded recording (it goes whole, from its superseded_at). free_from
+-- is the date + delete_after; an empty date is now.
+SELECT d.asset_id, d.dir,
+  COALESCE(CASE WHEN a.state = 'superseded' THEN a.superseded_at ELSE d.retired_at END
+    + sqlc.arg(delete_after_us)::bigint * interval '1 microsecond', clock_timestamp())::timestamptz AS free_from
+FROM asset_stream_dirs d JOIN assets a ON a.id = d.asset_id
+WHERE d.state = 'retired' OR a.state = 'superseded'
+ORDER BY d.asset_id, d.dir;

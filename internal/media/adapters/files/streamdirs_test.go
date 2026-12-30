@@ -316,3 +316,38 @@ func TestDeleteRenditions(t *testing.T) {
 		t.Error("bad id accepted")
 	}
 }
+
+// After a subtitle repack the retired version shares its segments with
+// the current one: deleting it frees only what nothing else links.
+func TestHeldBytes_SharedWithCurrentNotCounted(t *testing.T) {
+	dir := t.TempDir()
+	cur, old := filepath.Join(dir, "stream-2"), filepath.Join(dir, "stream-1")
+	write(t, filepath.Join(old, "1.m4s"), "segment")
+	write(t, filepath.Join(old, "master.m3u8"), "abc")
+	if err := os.MkdirAll(cur, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(old, "1.m4s"), filepath.Join(cur, "1.m4s")); err != nil {
+		t.Fatal(err)
+	}
+	n, err := files.HeldBytes([]string{old})
+	if err != nil || n != 3 {
+		t.Fatalf("HeldBytes = %d, %v; want 3 (master only)", n, err)
+	}
+}
+
+func TestHeldBytes_FullyHeldCountedOnce(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a", "stream-1"), filepath.Join(dir, "a", "stream-2")
+	write(t, filepath.Join(a, "1.m4s"), "12345")
+	if err := os.MkdirAll(b, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(a, "1.m4s"), filepath.Join(b, "1.m4s")); err != nil {
+		t.Fatal(err)
+	}
+	n, err := files.HeldBytes([]string{a, b, filepath.Join(dir, "missing")})
+	if err != nil || n != 5 {
+		t.Fatalf("HeldBytes = %d, %v; want 5", n, err)
+	}
+}

@@ -16,6 +16,13 @@ import (
 )
 
 // Repository stores assets.
+// HeldDir is a stream directory kept for running sessions; the sweep may
+// delete it from From on.
+type HeldDir struct {
+	AssetID, Dir string
+	From         time.Time
+}
+
 type Repository interface {
 	// Insert stores a in one transaction with the AssetUploaded event and
 	// supersedes the title's earlier assets, returning them. When an
@@ -70,6 +77,10 @@ type Repository interface {
 	Subtitles(ctx context.Context, assetID string) ([]domain.SubtitleInfo, error)
 	// HasOlderSubtitles: an older asset of the title has subtitles to copy.
 	HasOlderSubtitles(ctx context.Context, assetID string) (bool, error)
+	// HeldStreamDirs lists the stream directories kept for running
+	// sessions (retired ones, and those of superseded recordings) with
+	// when the sweep may delete them: their date + deleteAfter.
+	HeldStreamDirs(ctx context.Context, deleteAfter time.Duration) ([]HeldDir, error)
 }
 
 // TitleRef names a title.

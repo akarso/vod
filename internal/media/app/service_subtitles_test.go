@@ -182,3 +182,7 @@ func TestService_SubtitleChangesReportLive(t *testing.T) {
 		t.Errorf("upload to the processing one = %v, %v", live, err)
 	}
 }
+
+func (r *fakeRepo) HeldStreamDirs(context.Context, time.Duration) ([]app.HeldDir, error) {
+	return r.held, nil
+}
