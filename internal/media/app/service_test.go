@@ -24,7 +24,6 @@ type fakeRepo struct {
 	superseded []domain.Asset
 	known      map[string]bool
 
-	states     map[string]domain.AssetState
 	jobs       map[string]*domain.Job // latest job per asset
 	seen       time.Time
 	renditions []domain.Rendition
@@ -36,6 +35,10 @@ type fakeRepo struct {
 	stored []string                         // "asset/lang" per SetSubtitle
 	live   bool                             // what subtitle changes report
 	held   []app.HeldDir                    // what HeldStreamDirs returns
+
+	sweep       map[string]app.AssetSweep // what SweepInfo returns
+	sweepArgs   [2]time.Duration          // SweepInfo's deleteAfter, orphanAge
+	deletedRows []string                  // "asset/dir", "asset/*" for all
 
 	copiedFrom string // InsertCopy's subtitlesFrom
 }
@@ -52,16 +55,6 @@ func (r *fakeRepo) RequestCancel(_ context.Context, assetID string) error {
 func (r *fakeRepo) Retry(_ context.Context, assetID, _ string) error {
 	r.retried = append(r.retried, assetID)
 	return nil
-}
-
-func (r *fakeRepo) AssetStates(_ context.Context, ids []string) (map[string]domain.AssetState, error) {
-	out := map[string]domain.AssetState{}
-	for _, id := range ids {
-		if st, ok := r.states[id]; ok {
-			out[id] = st
-		}
-	}
-	return out, nil
 }
 
 func (r *fakeRepo) EncoderSeen(context.Context) (time.Time, error) { return r.seen, nil }
@@ -136,6 +129,10 @@ func (s *fakeStorage) DeleteEncoded(assetID string) error {
 	delete(s.encoded, assetID)
 	return nil
 }
+
+func (s *fakeStorage) StreamDirs(string) ([]app.StoredFile, error) { return nil, nil }
+
+func (s *fakeStorage) DeleteStreamDir(string, string) error { return nil }
 
 func (s *fakeStorage) EncodedDirs(context.Context) ([]app.StoredFile, error) {
 	var out []app.StoredFile
@@ -287,21 +284,6 @@ func TestService_FinishDeletesSupersededEncoded(t *testing.T) {
 	}
 	if !slices.Equal(st.deletedEncoded, []string{"old"}) {
 		t.Fatalf("deleted encoded = %v", st.deletedEncoded)
-	}
-}
-
-func TestService_SweepEncoded(t *testing.T) {
-	old := t0.Add(-25 * time.Hour)
-	repo := &fakeRepo{states: map[string]domain.AssetState{"live": domain.StateEncoded, "sup": domain.StateSuperseded, "fresh-sup": domain.StateSuperseded}}
-	st := newStorage()
-	st.encoded = map[string]time.Time{"live": old, "sup": old, "gone": old, "fresh-sup": t0.Add(-time.Hour)}
-	n, err := newService(repo, st).SweepEncoded(context.Background())
-	if err != nil || n != 2 {
-		t.Fatalf("SweepEncoded = %d, %v", n, err)
-	}
-	slices.Sort(st.deletedEncoded)
-	if !slices.Equal(st.deletedEncoded, []string{"gone", "sup"}) {
-		t.Fatalf("deleted = %v", st.deletedEncoded)
 	}
 }
 

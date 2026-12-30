@@ -89,7 +89,8 @@ func newMedia(cfg config.Config, pool *pgxpool.Pool, bus *eventbus.Bus, sameOrig
 		st, files = s, s
 	}
 	free := freeForUploads(cfg.StorageDir)
-	svc := mediaapp.NewService(mediapg.NewRepo(pool, bus, time.Now), st, mediapg.NewTitles(pool), free, limits, time.Now).WithSubtitleLangs(langs)
+	svc := mediaapp.NewService(mediapg.NewRepo(pool, bus, time.Now), st, mediapg.NewTitles(pool), free, limits, time.Now).
+		WithSubtitleLangs(langs).WithGrace(cfg.StreamGrace, cfg.StreamTTL).WithLog(log)
 	if no := unsupportedSubtitleLangs(langs); len(no) > 0 {
 		log.Warn("media.subtitle_langs_unsupported", "langs", no, "supported", svc.SubtitleLangs())
 	}

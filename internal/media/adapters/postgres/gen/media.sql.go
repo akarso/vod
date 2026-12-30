@@ -13,35 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const assetStates = `-- name: AssetStates :many
-SELECT id, state FROM assets WHERE id = ANY($1::uuid[])
-`
-
-type AssetStatesRow struct {
-	ID    uuid.UUID
-	State string
-}
-
-func (q *Queries) AssetStates(ctx context.Context, ids []uuid.UUID) ([]AssetStatesRow, error) {
-	rows, err := q.db.Query(ctx, assetStates, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []AssetStatesRow
-	for rows.Next() {
-		var i AssetStatesRow
-		if err := rows.Scan(&i.ID, &i.State); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const currentAsset = `-- name: CurrentAsset :many
 SELECT id, title_id, state, original_key, original_name, size_bytes, upload_id, uploaded_by, created_at, duration_ms, width, height, has_audio, subtitles_rev, stream_seq, superseded_at
 FROM assets
@@ -85,6 +56,30 @@ func (q *Queries) CurrentAsset(ctx context.Context, titleID uuid.UUID) ([]Asset,
 		return nil, err
 	}
 	return items, nil
+}
+
+const deleteStreamDirRow = `-- name: DeleteStreamDirRow :exec
+DELETE FROM asset_stream_dirs WHERE asset_id = $1 AND dir = $2 AND state <> 'current'
+`
+
+type DeleteStreamDirRowParams struct {
+	AssetID uuid.UUID
+	Dir     string
+}
+
+func (q *Queries) DeleteStreamDirRow(ctx context.Context, arg DeleteStreamDirRowParams) error {
+	_, err := q.db.Exec(ctx, deleteStreamDirRow, arg.AssetID, arg.Dir)
+	return err
+}
+
+const deleteStreamDirRows = `-- name: DeleteStreamDirRows :exec
+DELETE FROM asset_stream_dirs d USING assets a
+WHERE a.id = d.asset_id AND d.asset_id = $1 AND a.state = 'superseded'
+`
+
+func (q *Queries) DeleteStreamDirRows(ctx context.Context, assetID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteStreamDirRows, assetID)
+	return err
 }
 
 const getAsset = `-- name: GetAsset :many
@@ -572,6 +567,91 @@ func (q *Queries) SupersedeOthersForReady(ctx context.Context, arg SupersedeOthe
 			&i.SubtitlesRev,
 			&i.StreamSeq,
 			&i.SupersededAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sweepAssets = `-- name: SweepAssets :many
+SELECT id, state,
+       (state = 'superseded' AND COALESCE(superseded_at + $1::bigint * interval '1 microsecond' < clock_timestamp(), true))::bool AS expired
+FROM assets WHERE id = ANY($2::uuid[])
+`
+
+type SweepAssetsParams struct {
+	DeleteAfterUs int64
+	Ids           []uuid.UUID
+}
+
+type SweepAssetsRow struct {
+	ID      uuid.UUID
+	State   string
+	Expired bool
+}
+
+func (q *Queries) SweepAssets(ctx context.Context, arg SweepAssetsParams) ([]SweepAssetsRow, error) {
+	rows, err := q.db.Query(ctx, sweepAssets, arg.DeleteAfterUs, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SweepAssetsRow
+	for rows.Next() {
+		var i SweepAssetsRow
+		if err := rows.Scan(&i.ID, &i.State, &i.Expired); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sweepDirs = `-- name: SweepDirs :many
+SELECT asset_id, dir, state,
+       (CASE state
+          WHEN 'retired' THEN COALESCE(retired_at + $1::bigint * interval '1 microsecond' < clock_timestamp(), true)
+          WHEN 'pending' THEN created_at + $2::bigint * interval '1 microsecond' < clock_timestamp()
+          ELSE false
+        END)::bool AS expired
+FROM asset_stream_dirs WHERE asset_id = ANY($3::uuid[])
+`
+
+type SweepDirsParams struct {
+	DeleteAfterUs int64
+	OrphanUs      int64
+	Ids           []uuid.UUID
+}
+
+type SweepDirsRow struct {
+	AssetID uuid.UUID
+	Dir     string
+	State   string
+	Expired bool
+}
+
+func (q *Queries) SweepDirs(ctx context.Context, arg SweepDirsParams) ([]SweepDirsRow, error) {
+	rows, err := q.db.Query(ctx, sweepDirs, arg.DeleteAfterUs, arg.OrphanUs, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SweepDirsRow
+	for rows.Next() {
+		var i SweepDirsRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.Dir,
+			&i.State,
+			&i.Expired,
 		); err != nil {
 			return nil, err
 		}

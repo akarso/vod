@@ -65,9 +65,6 @@ ON CONFLICT (asset_id, name) DO UPDATE SET width = EXCLUDED.width, height = EXCL
 SELECT name, width, height, bitrate_kbps FROM asset_renditions
 WHERE asset_id = $1 ORDER BY height DESC, name;
 
--- name: AssetStates :many
-SELECT id, state FROM assets WHERE id = ANY(sqlc.arg(ids)::uuid[]);
-
 -- name: TitleIDBySlug :many
 SELECT id FROM titles WHERE slug = $1;
 
@@ -86,3 +83,24 @@ SELECT d.asset_id, d.dir,
 FROM asset_stream_dirs d JOIN assets a ON a.id = d.asset_id
 WHERE d.state = 'retired' OR a.state = 'superseded'
 ORDER BY d.asset_id, d.dir;
+
+-- name: SweepAssets :many
+SELECT id, state,
+       (state = 'superseded' AND COALESCE(superseded_at + sqlc.arg(delete_after_us)::bigint * interval '1 microsecond' < clock_timestamp(), true))::bool AS expired
+FROM assets WHERE id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: SweepDirs :many
+SELECT asset_id, dir, state,
+       (CASE state
+          WHEN 'retired' THEN COALESCE(retired_at + sqlc.arg(delete_after_us)::bigint * interval '1 microsecond' < clock_timestamp(), true)
+          WHEN 'pending' THEN created_at + sqlc.arg(orphan_us)::bigint * interval '1 microsecond' < clock_timestamp()
+          ELSE false
+        END)::bool AS expired
+FROM asset_stream_dirs WHERE asset_id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: DeleteStreamDirRow :exec
+DELETE FROM asset_stream_dirs WHERE asset_id = $1 AND dir = $2 AND state <> 'current';
+
+-- name: DeleteStreamDirRows :exec
+DELETE FROM asset_stream_dirs d USING assets a
+WHERE a.id = d.asset_id AND d.asset_id = $1 AND a.state = 'superseded';

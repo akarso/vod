@@ -24,6 +24,8 @@ import (
 	identitypg "github.com/akarso/vod/internal/identity/adapters/postgres"
 	identityweb "github.com/akarso/vod/internal/identity/adapters/web"
 	identityapp "github.com/akarso/vod/internal/identity/app"
+	mediapg "github.com/akarso/vod/internal/media/adapters/postgres"
+	mediaapp "github.com/akarso/vod/internal/media/app"
 	"github.com/akarso/vod/internal/platform/admin"
 	"github.com/akarso/vod/internal/platform/config"
 	"github.com/akarso/vod/internal/platform/db"
@@ -286,14 +288,21 @@ func runDoctor(e env) error {
 	// A connection failure is reported as a failed check, not an abort.
 	var p doctor.Pinger = failPinger{err}
 	ready := func(context.Context) ([]playbackapp.ReadyAsset, error) { return nil, errors.New("no database") }
+	held := func(context.Context, time.Duration) ([]mediaapp.HeldDir, error) {
+		return nil, errors.New("no database")
+	}
 	if err == nil {
 		ready = playbackpg.NewRecordings(pool).ReadyAssets
+		held = mediapg.NewRepo(pool, nil, time.Now).HeldStreamDirs // reads only: no events
 		defer pool.Close()
 		p = pool
 	}
 	checks := doctor.Run(e.ctx, e.cfg, p)
 	checks = append(checks, themeCheck(e.cfg), smtpCheck(e.cfg), encoderCheck(e.ctx, e.cfg))
 	checks = append(checks, streamChecks(e.ctx, e.cfg, ready, http.DefaultClient)...)
+	if e.cfg.StorageDir != "" {
+		checks = append(checks, heldCheck(e.ctx, e.cfg, held))
+	}
 	// Informational: compare with docker stop_grace_period / systemd TimeoutStopSec.
 	if e.cfg.LiveAssets {
 		checks = append(checks, doctor.Check{Name: "live_assets", OK: true, Detail: "info: enabled (development only; costs a file read and hash per asset per page view)"})

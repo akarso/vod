@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/akarso/vod/internal/media/adapters/files"
 )
@@ -349,5 +350,40 @@ func TestHeldBytes_FullyHeldCountedOnce(t *testing.T) {
 	n, err := files.HeldBytes([]string{a, b, filepath.Join(dir, "missing")})
 	if err != nil || n != 5 {
 		t.Fatalf("HeldBytes = %d, %v; want 5", n, err)
+	}
+}
+
+// The sweep sees an asset's stream directories, stale ones included, with
+// their dates; rungs and stray names are not stream directories.
+func TestStreamDirs(t *testing.T) {
+	dir := t.TempDir()
+	st, err := files.NewStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := filepath.Join(dir, "encoded", asset)
+	for _, f := range []string{"v1080.mp4", "stream/master.m3u8", "stream-1/1.m4s", "stream.old-3/1.m4s", "stream-x/1.m4s", "work/1"} {
+		write(t, filepath.Join(enc, f), "x")
+	}
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(enc, "stream-1"), at, at); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.StreamDirs(asset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]time.Time{}
+	for _, f := range got {
+		names[f.Key] = f.ModTime
+	}
+	if len(names) != 3 || !names["stream-1"].Equal(at) || names["stream"].IsZero() || names["stream.old-3"].IsZero() {
+		t.Fatalf("StreamDirs = %v", got)
+	}
+	if got, err := st.StreamDirs("00000000-0000-0000-0000-00000000dead"); err != nil || len(got) != 0 {
+		t.Fatalf("missing asset: %v, %v", got, err)
+	}
+	if _, err := st.StreamDirs("../x"); err == nil {
+		t.Fatal("bad id accepted")
 	}
 }

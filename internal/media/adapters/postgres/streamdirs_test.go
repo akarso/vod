@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -408,5 +409,98 @@ func TestHeldStreamDirs(t *testing.T) {
 	exec(`DELETE FROM asset_stream_dirs WHERE asset_id = $1 AND dir = 'stream-1'`, a.ID)
 	if got, _ := r.HeldStreamDirs(ctx, after); len(got) != len(want)-1 {
 		t.Fatalf("after the row went: %+v", got)
+	}
+}
+
+// What the sweep may delete is decided by the database's clock.
+func TestSweepInfo_ExpiredInSQL(t *testing.T) {
+	r, _, pool := newJobs(t)
+	ctx := context.Background()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := uploaded(t, r, pool, "wesele")
+	exec(`UPDATE assets SET state = 'ready' WHERE id = $1`, a.ID)
+	exec(`INSERT INTO asset_stream_dirs (asset_id, dir, state, created_at, retired_at) VALUES
+		($1, 'stream',   'retired', clock_timestamp(), clock_timestamp() - interval '7 hours'),
+		($1, 'stream-1', 'retired', clock_timestamp(), clock_timestamp() - interval '1 hour'),
+		($1, 'stream-2', 'retired', clock_timestamp(), NULL),
+		($1, 'stream-3', 'pending', clock_timestamp() - interval '25 hours', NULL),
+		($1, 'stream-4', 'pending', clock_timestamp() - interval '1 hour', NULL),
+		($1, 'stream-5', 'current', clock_timestamp() - interval '90 days', NULL)`, a.ID)
+	s := uploaded(t, r, pool, "dziady")
+	exec(`UPDATE assets SET state = 'superseded', superseded_at = clock_timestamp() - interval '7 hours' WHERE id = $1`, s.ID)
+	f := uploaded(t, r, pool, "balladyna")
+	exec(`UPDATE assets SET state = 'superseded', superseded_at = clock_timestamp() - interval '1 hour' WHERE id = $1`, f.ID)
+	e := uploaded(t, r, pool, "kordian")
+	exec(`UPDATE assets SET state = 'superseded' WHERE id = $1`, e.ID) // no date
+	const gone = "00000000-0000-0000-0000-000000000009"
+
+	got, err := r.SweepInfo(ctx, []string{a.ID, s.ID, f.ID, e.ID, gone, "not-a-uuid"}, 6*time.Hour+11*time.Minute, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]app.AssetSweep{
+		a.ID: {State: domain.StateReady, Dirs: map[string]app.DirSweep{
+			"stream":   {State: "retired", Expired: true},
+			"stream-1": {State: "retired"},
+			"stream-2": {State: "retired", Expired: true}, // no date: expired
+			"stream-3": {State: "pending", Expired: true},
+			"stream-4": {State: "pending"},
+			"stream-5": {State: "current"},
+		}},
+		s.ID: {State: domain.StateSuperseded, Expired: true, Dirs: map[string]app.DirSweep{}},
+		f.ID: {State: domain.StateSuperseded, Dirs: map[string]app.DirSweep{}},
+		e.ID: {State: domain.StateSuperseded, Expired: true, Dirs: map[string]app.DirSweep{}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("SweepInfo =\n%v\nwant\n%v", got, want)
+	}
+}
+
+// The row deletes never take what a session may still be given.
+func TestDeleteStreamDirRows_Guarded(t *testing.T) {
+	r, _, pool := newJobs(t)
+	ctx := context.Background()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(id string) (n int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM asset_stream_dirs WHERE asset_id = $1`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	a := uploaded(t, r, pool, "wesele")
+	exec(`UPDATE assets SET state = 'ready' WHERE id = $1`, a.ID)
+	exec(`INSERT INTO asset_stream_dirs (asset_id, dir, state) VALUES ($1, 'stream-1', 'retired'), ($1, 'stream-2', 'current')`, a.ID)
+	if err := r.DeleteStreamDirRow(ctx, a.ID, "stream-2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DeleteStreamDirRows(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(a.ID); n != 2 {
+		t.Fatalf("rows of a ready recording = %d, want 2 (current and all-rows deletes refused)", n)
+	}
+	if err := r.DeleteStreamDirRow(ctx, a.ID, "stream-1"); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(a.ID); n != 1 {
+		t.Fatalf("rows = %d, want 1 (retired row deleted)", n)
+	}
+	exec(`UPDATE assets SET state = 'superseded' WHERE id = $1`, a.ID)
+	if err := r.DeleteStreamDirRows(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(a.ID); n != 0 {
+		t.Fatalf("rows of a superseded recording = %d, want 0", n)
 	}
 }

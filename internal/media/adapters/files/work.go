@@ -413,6 +413,34 @@ func (s *Storage) EncodedDirs(context.Context) ([]app.StoredFile, error) {
 	return out, nil
 }
 
+// StreamDirs lists encoded/<assetID>'s stream directories, stale ones
+// included; a missing asset directory lists none.
+func (s *Storage) StreamDirs(assetID string) ([]app.StoredFile, error) {
+	name, err := encodedName(assetID)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := fs.ReadDir(s.root.FS(), name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("storage: %w", err)
+	}
+	var out []app.StoredFile
+	for _, e := range entries {
+		if !e.IsDir() || !domain.ValidStreamDir(e.Name()) && !domain.IsStaleStreamDir(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, app.StoredFile{Key: e.Name(), ModTime: info.ModTime()})
+	}
+	return out, nil
+}
+
 // ThumbPath is the absolute path of an asset's thumbnail (it may not exist).
 func (s *Storage) ThumbPath(assetID string) (string, error) {
 	name, err := encodedName(assetID)

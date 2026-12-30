@@ -673,21 +673,50 @@ func cancelJobsOf(ctx context.Context, tx pgx.Tx, pub Publisher, at time.Time, t
 	return err
 }
 
-// AssetStates reports the state of each existing asset of ids.
-func (r *Repo) AssetStates(ctx context.Context, ids []string) (map[string]domain.AssetState, error) {
+// SweepInfo implements app.Repository: which rows may go is decided by the
+// database's clock.
+func (r *Repo) SweepInfo(ctx context.Context, ids []string, deleteAfter, orphanAge time.Duration) (map[string]app.AssetSweep, error) {
 	us := make([]uuid.UUID, 0, len(ids))
 	for _, id := range ids {
 		if u, err := uuid.Parse(id); err == nil {
 			us = append(us, u)
 		}
 	}
-	rows, err := gen.New(r.pool).AssetStates(ctx, us)
+	q := gen.New(r.pool)
+	assets, err := q.SweepAssets(ctx, gen.SweepAssetsParams{DeleteAfterUs: deleteAfter.Microseconds(), Ids: us})
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]domain.AssetState, len(rows))
-	for _, x := range rows {
-		out[x.ID.String()] = domain.AssetState(x.State)
+	dirs, err := q.SweepDirs(ctx, gen.SweepDirsParams{DeleteAfterUs: deleteAfter.Microseconds(), OrphanUs: orphanAge.Microseconds(), Ids: us})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]app.AssetSweep, len(assets))
+	for _, a := range assets {
+		out[a.ID.String()] = app.AssetSweep{State: domain.AssetState(a.State), Expired: a.Expired, Dirs: map[string]app.DirSweep{}}
+	}
+	for _, d := range dirs {
+		if a, ok := out[d.AssetID.String()]; ok {
+			a.Dirs[d.Dir] = app.DirSweep{State: d.State, Expired: d.Expired}
+		}
 	}
 	return out, nil
+}
+
+// DeleteStreamDirRow implements app.Repository.
+func (r *Repo) DeleteStreamDirRow(ctx context.Context, assetID, dir string) error {
+	id, err := uuid.Parse(assetID)
+	if err != nil {
+		return err
+	}
+	return gen.New(r.pool).DeleteStreamDirRow(ctx, gen.DeleteStreamDirRowParams{AssetID: id, Dir: dir})
+}
+
+// DeleteStreamDirRows implements app.Repository.
+func (r *Repo) DeleteStreamDirRows(ctx context.Context, assetID string) error {
+	id, err := uuid.Parse(assetID)
+	if err != nil {
+		return err
+	}
+	return gen.New(r.pool).DeleteStreamDirRows(ctx, id)
 }
