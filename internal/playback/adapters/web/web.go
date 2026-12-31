@@ -67,14 +67,34 @@ var NotFoundJSON http.Handler = http.HandlerFunc(func(rw http.ResponseWriter, _ 
 	_, _ = io.WriteString(rw, `{"error":"not_found"}`+"\n")
 })
 
+// noViewer answers 401 {"error":"auth"} when no guard put a viewer in the
+// context: the routes never run for an anonymous request.
+func noViewer(rw http.ResponseWriter, r *http.Request) (viewer.Principal, bool) {
+	p, ok := viewer.From(r.Context())
+	if !ok || p.ID == "" {
+		rw.Header().Set("Cache-Control", "no-store")
+		rw.Header().Set("Content-Type", "application/json")
+		rw.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(rw, `{"error":"auth"}`+"\n")
+		return p, false
+	}
+	return p, true
+}
+
 func (w *Web) watch(rw http.ResponseWriter, r *http.Request) {
-	p, _ := viewer.From(r.Context())
+	p, ok := noViewer(rw, r)
+	if !ok {
+		return
+	}
 	g, err := w.d.Service.StartViewer(r.Context(), p.ID, chi.URLParam(r, "title_id"))
 	w.answer(rw, r, g, err)
 }
 
 func (w *Web) renewViewer(rw http.ResponseWriter, r *http.Request) {
-	p, _ := viewer.From(r.Context())
+	p, ok := noViewer(rw, r)
+	if !ok {
+		return
+	}
 	g, err := w.d.Service.Renew(r.Context(), p.ID, domain.KindViewer, chi.URLParam(r, "sid"))
 	w.answer(rw, r, g, err)
 }

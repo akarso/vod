@@ -3,11 +3,13 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/akarso/vod/internal/playback/adapters/postgres/gen"
@@ -36,8 +38,17 @@ func (s *Sessions) CreateLimited(ctx context.Context, x domain.Session, since ti
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// A start waiting for the account's lock holds a pool connection:
+		// bounded, and answered as the limit (the account is starting many
+		// sessions at once).
+		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '2s'`); err != nil {
+			return fmt.Errorf("playback: lock timeout: %w", err)
+		}
 		q := s.q.WithTx(tx)
-		if err := q.LockAccountSessions(ctx, x.AccountID); err != nil {
+		if err := q.LockAccountSessions(ctx, ids[0].String()); err != nil {
+			if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" { // lock_not_available
+				return app.ErrLimit
+			}
 			return fmt.Errorf("playback: lock sessions: %w", err)
 		}
 		n, err := q.CountSessionsSince(ctx, gen.CountSessionsSinceParams{AccountID: ids[0], CreatedAt: since})
@@ -49,6 +60,18 @@ func (s *Sessions) CreateLimited(ctx context.Context, x domain.Session, since ti
 		}
 		return create(ctx, q, x)
 	})
+}
+
+func (s *Sessions) CountSince(ctx context.Context, accountID string, since time.Time) (int, error) {
+	ids, err := parseIDs(accountID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := s.q.CountSessionsSince(ctx, gen.CountSessionsSinceParams{AccountID: ids[0], CreatedAt: since})
+	if err != nil {
+		return 0, fmt.Errorf("playback: count sessions: %w", err)
+	}
+	return int(n), nil
 }
 
 // Create stores a session without the limit (test fixtures and tools).

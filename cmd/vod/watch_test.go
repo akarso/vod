@@ -170,6 +170,18 @@ func TestWatch_WiredEndToEnd(t *testing.T) {
 	if resp, body := post(renew, nil, cookie); resp.StatusCode != 200 {
 		t.Fatalf("renew with free on again: %d %s", resp.StatusCode, body)
 	}
+	exec(`UPDATE titles SET published = false WHERE id = $1`, title)
+	if resp, body := post(renew, nil, cookie); resp.StatusCode != 403 || !strings.Contains(body, `"forbidden"`) {
+		t.Fatalf("renew after unpublishing: %d %s", resp.StatusCode, body)
+	}
+	exec(`UPDATE titles SET published = true WHERE id = $1`, title)
+	// At the hourly limit a start is refused: 30 sessions in the last hour.
+	exec(`INSERT INTO playback_sessions (id, kind, account_id, title_id, asset_id, stream_dir, created_at)
+		SELECT substr(md5(random()::text || g), 1, 22), 'viewer', u.id, $1, $2, 'stream-1', now()
+		FROM users u, generate_series(1, 29) g WHERE u.email = 'widz@example.pl'`, title, asset)
+	if resp, body := post("/watch/"+title+"/stream", nil, cookie); resp.StatusCode != 429 || !strings.Contains(body, `"limit"`) {
+		t.Fatalf("31st start: %d %s", resp.StatusCode, body)
+	}
 }
 
 // syncWriter lets the test read serve's stderr while serve writes it.

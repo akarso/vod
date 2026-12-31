@@ -4,6 +4,8 @@ package app
 import (
 	"context"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Repository stores rights. An id that is not a UUID is no right:
@@ -38,8 +40,12 @@ func (s *Service) CanWatch(ctx context.Context, accountID, titleID string) (bool
 }
 
 // MayWatch reports whether the viewer holds a right or could take one
-// (the title is free). It never writes: pages may ask it freely.
+// (the title is free). It never writes: pages may ask it freely. No
+// account (empty or not a UUID) may not watch, free title or not.
 func (s *Service) MayWatch(ctx context.Context, accountID, titleID string) (bool, error) {
+	if _, err := uuid.Parse(accountID); err != nil {
+		return false, nil
+	}
 	ok, err := s.CanWatch(ctx, accountID, titleID)
 	if err != nil || ok {
 		return ok, err

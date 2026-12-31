@@ -77,6 +77,12 @@ func (s *Service) gate(ctx context.Context, accountID, titleID string) (gateResu
 // taken (a no-op for a held right) and checked, then the session is
 // stored under the hourly limit.
 func (s *Service) StartViewer(ctx context.Context, accountID, titleID string) (Grant, error) {
+	if !s.viewers() {
+		return Grant{}, ErrForbidden
+	}
+	if err := s.underLimit(ctx, accountID, s.now()); err != nil {
+		return Grant{}, err
+	}
 	g, err := s.gate(ctx, accountID, titleID)
 	if err != nil {
 		return Grant{}, err

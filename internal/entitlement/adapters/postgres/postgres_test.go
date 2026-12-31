@@ -136,8 +136,10 @@ func TestMayWatch_NoRowNoWrite(t *testing.T) {
 	if ok, err := svc.MayWatch(ctx, user, paid); err != nil || ok {
 		t.Fatalf("not free: %v, %v", ok, err)
 	}
-	if ok, err := svc.MayWatch(ctx, user, "not-a-uuid"); err != nil || ok {
-		t.Fatalf("bad id: %v, %v", ok, err)
+	for _, bad := range [][2]string{{user, "not-a-uuid"}, {"", free}, {"not-a-uuid", free}} {
+		if ok, err := svc.MayWatch(ctx, bad[0], bad[1]); err != nil || ok {
+			t.Fatalf("bad ids %q: %v, %v", bad, ok, err)
+		}
 	}
 }
 

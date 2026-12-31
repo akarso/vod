@@ -186,6 +186,7 @@ func TestViewerStartAndRenew(t *testing.T) {
 type sessions struct{ all []domain.Session }
 
 func (s *sessions) CreateLimited(context.Context, domain.Session, time.Time, int) error { return nil }
+func (s *sessions) CountSince(context.Context, string, time.Time) (int, error)          { return 0, nil }
 func (s *sessions) Get(_ context.Context, id string) (*domain.Session, error) {
 	for _, x := range s.all {
 		if x.ID == id {
@@ -233,6 +234,22 @@ func TestRenew_KindsDoNotCross(t *testing.T) {
 		if rec := post(h, path); rec.Code != want {
 			t.Errorf("%s: %d, want %d", path, rec.Code, want)
 		}
+	}
+}
+
+// Mounted without the viewer guard, the routes still refuse: no viewer, 401.
+func TestViewerRoutes_NoViewerIs401(t *testing.T) {
+	svc := &fakeSvc{}
+	w := playbackweb.New(playbackweb.Deps{Service: svc, SameOrigin: sameOrigin, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	r := chi.NewRouter()
+	r.Route("/watch", w.ViewerRoutes)
+	for _, path := range []string{"/watch/t1/stream", "/watch/sessions/x/renew"} {
+		if rec := post(r, path); rec.Code != 401 || strings.TrimSpace(rec.Body.String()) != `{"error":"auth"}` {
+			t.Errorf("%s: %d %q", path, rec.Code, rec.Body.String())
+		}
+	}
+	if len(svc.calls) != 0 {
+		t.Fatalf("service reached without a viewer: %+v", svc.calls)
 	}
 }
 

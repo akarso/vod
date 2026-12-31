@@ -50,6 +50,9 @@ func NewService(s Sessions, r Recordings, signer MediaURLSigner, now func() time
 // editor (the caller checks the role).
 func (s *Service) StartPreview(ctx context.Context, accountID, titleID string) (Grant, error) {
 	now := s.now()
+	if err := s.underLimit(ctx, accountID, now); err != nil {
+		return Grant{}, err
+	}
 	asset, dir, err := s.recordings.Playing(ctx, titleID)
 	if err != nil {
 		return Grant{}, err
@@ -100,6 +103,19 @@ func (s *Service) Renew(ctx context.Context, accountID string, kind domain.Kind,
 		return Grant{}, ErrGone
 	}
 	return s.grant(*sess, now)
+}
+
+// underLimit refuses early, without the lock, an account already at the
+// hourly limit; CreateLimited stays the real check.
+func (s *Service) underLimit(ctx context.Context, accountID string, now time.Time) error {
+	n, err := s.sessions.CountSince(ctx, accountID, now.Add(-time.Hour))
+	if err != nil {
+		return err
+	}
+	if n >= domain.NewSessionsPerHour {
+		return ErrLimit
+	}
+	return nil
 }
 
 func (s *Service) grant(sess domain.Session, now time.Time) (Grant, error) {

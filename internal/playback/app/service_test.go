@@ -33,6 +33,16 @@ func (f *fakeSessions) CreateLimited(_ context.Context, s domain.Session, since 
 	return nil
 }
 
+func (f *fakeSessions) CountSince(_ context.Context, account string, since time.Time) (int, error) {
+	n := 0
+	for _, x := range f.all {
+		if x.AccountID == account && !x.CreatedAt.Before(since) {
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (f *fakeSessions) Get(_ context.Context, id string) (*domain.Session, error) {
 	for _, s := range f.all {
 		if s.ID == id {

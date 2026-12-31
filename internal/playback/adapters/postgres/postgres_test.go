@@ -120,7 +120,11 @@ func TestCreateLimited_Parallel(t *testing.T) {
 		}
 		wg.Go(func() { errs <- ss.CreateLimited(ctx, session(k, now), now.Add(-time.Hour), 30) })
 	}
+	deadline := time.Now().Add(10 * time.Second)
 	for waiting := 0; waiting < 6; {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d starts waiting after 10 s", waiting)
+		}
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
@@ -267,4 +271,43 @@ func TestTitles_Published(t *testing.T) {
 	check(title, true)
 	check(uuid.NewString(), false)
 	check("not-a-uuid", false)
+}
+
+// A start waiting on the account's lock gives up after a short time and
+// answers limit, instead of holding a pool connection indefinitely.
+func TestCreateLimited_LockWaitIsBounded(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	user, title := fixture(t, pool)
+	a := addAsset(t, pool, title, "ready")
+	hold, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(ctx) //nolint:errcheck // only releases the lock
+	if _, err := hold.Exec(ctx, `SELECT pg_advisory_xact_lock(3, hashtext($1::text))`, user); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	err = postgres.NewSessions(pool).CreateLimited(ctx, domain.Session{ID: domain.NewSessionID(), Kind: domain.KindViewer, AccountID: user, TitleID: title, AssetID: a, StreamDir: "stream", CreatedAt: start}, start.Add(-time.Hour), 30)
+	if !errors.Is(err, app.ErrLimit) || time.Since(start) > 5*time.Second {
+		t.Fatalf("waited %v: %v", time.Since(start), err)
+	}
+}
+
+func TestSessions_CountSince(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	user, title := fixture(t, pool)
+	a := addAsset(t, pool, title, "ready")
+	ss := postgres.NewSessions(pool)
+	now := time.Now()
+	for _, at := range []time.Time{now.Add(-2 * time.Hour), now.Add(-time.Minute), now} {
+		if err := ss.Create(ctx, domain.Session{ID: domain.NewSessionID(), Kind: domain.KindViewer, AccountID: user, TitleID: title, AssetID: a, StreamDir: "stream", CreatedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := ss.CountSince(ctx, user, now.Add(-time.Hour)); err != nil || n != 2 {
+		t.Fatalf("CountSince = %d, %v", n, err)
+	}
 }

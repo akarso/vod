@@ -78,6 +78,17 @@ func TestStartViewer_GrantsThenChecks(t *testing.T) {
 	}
 }
 
+// Over the limit, a start is refused before the gate: no reads of the
+// catalog or of rights, no grant.
+func TestStartViewer_LimitBeforeGate(t *testing.T) {
+	busy := &fakeSessions{}
+	addSessions(busy, 30, t0.Add(-time.Minute))
+	a := &fakeAccess{may: true, can: true}
+	if _, err := viewerSvc(busy, playing, true, a).StartViewer(context.Background(), acc, title); !errors.Is(err, app.ErrLimit) || len(a.calls) != 0 {
+		t.Fatalf("%v, access calls %v", err, a.calls)
+	}
+}
+
 func TestStartViewer_Errors(t *testing.T) {
 	busy := &fakeSessions{}
 	addSessions(busy, 30, t0.Add(-time.Minute))

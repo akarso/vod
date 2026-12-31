@@ -27,13 +27,13 @@ func TestMayWatch_RightOrFree(t *testing.T) {
 		valid, free, want bool
 	}{{false, false, false}, {true, false, true}, {false, true, true}} {
 		f := &fakeRepo{valid: c.valid, free: c.free}
-		ok, err := app.NewService(f, time.Now).MayWatch(context.Background(), "a", "t")
+		ok, err := app.NewService(f, time.Now).MayWatch(context.Background(), "aaaaaaaa-0000-0000-0000-000000000001", "t")
 		if err != nil || ok != c.want || f.granted != 0 {
 			t.Fatalf("%+v: %v, %v, granted %d", c, ok, err, f.granted)
 		}
 	}
 	f := &fakeRepo{err: errors.New("db")}
-	if _, err := app.NewService(f, time.Now).MayWatch(context.Background(), "a", "t"); err == nil {
+	if _, err := app.NewService(f, time.Now).MayWatch(context.Background(), "aaaaaaaa-0000-0000-0000-000000000001", "t"); err == nil {
 		t.Fatal("error swallowed")
 	}
 }
