@@ -173,6 +173,7 @@ func TestViewerStartAndRenew(t *testing.T) {
 		{app.ErrForbidden, 403, "forbidden"},
 		{app.ErrGone, 404, "gone"},
 		{app.ErrLimit, 429, "limit"},
+		{app.ErrBusy, 429, "limit"},
 		{errors.New("db down"), 500, "server"},
 	} {
 		rec := post(setup(&fakeSvc{err: c.err}), "/watch/t1/stream")

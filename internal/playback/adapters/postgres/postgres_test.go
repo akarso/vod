@@ -82,7 +82,7 @@ func TestCreateLimited_Parallel(t *testing.T) {
 	ctx := context.Background()
 	user, title := fixture(t, pool)
 	a := addAsset(t, pool, title, "ready")
-	ss := postgres.NewSessions(pool)
+	ss := postgres.NewSessions(pool).WithLockWait(time.Minute) // the test holds everyone back on purpose
 	now := time.Now()
 	session := func(k domain.Kind, at time.Time) domain.Session {
 		return domain.Session{ID: domain.NewSessionID(), Kind: k, AccountID: user, TitleID: title, AssetID: a, StreamDir: "stream", CreatedAt: at}
@@ -289,8 +289,8 @@ func TestCreateLimited_LockWaitIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	err = postgres.NewSessions(pool).CreateLimited(ctx, domain.Session{ID: domain.NewSessionID(), Kind: domain.KindViewer, AccountID: user, TitleID: title, AssetID: a, StreamDir: "stream", CreatedAt: start}, start.Add(-time.Hour), 30)
-	if !errors.Is(err, app.ErrLimit) || time.Since(start) > 5*time.Second {
+	err = postgres.NewSessions(pool).WithLockWait(100*time.Millisecond).CreateLimited(ctx, domain.Session{ID: domain.NewSessionID(), Kind: domain.KindViewer, AccountID: user, TitleID: title, AssetID: a, StreamDir: "stream", CreatedAt: start}, start.Add(-time.Hour), 30)
+	if !errors.Is(err, app.ErrBusy) || !errors.Is(err, app.ErrLimit) || time.Since(start) > 2*time.Second {
 		t.Fatalf("waited %v: %v", time.Since(start), err)
 	}
 }
@@ -309,5 +309,62 @@ func TestSessions_CountSince(t *testing.T) {
 	}
 	if n, err := ss.CountSince(ctx, user, now.Add(-time.Hour)); err != nil || n != 2 {
 		t.Fatalf("CountSince = %d, %v", n, err)
+	}
+}
+
+// The lock key is the canonical id: another spelling of the same account
+// waits on the same lock.
+func TestCreateLimited_LockKeyIsCanonical(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	user, title := fixture(t, pool)
+	a := addAsset(t, pool, title, "ready")
+	hold, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(ctx) //nolint:errcheck // only releases the lock
+	if _, err := hold.Exec(ctx, `SELECT pg_advisory_xact_lock(3, hashtext($1::text))`, user); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	err = postgres.NewSessions(pool).WithLockWait(100*time.Millisecond).CreateLimited(ctx, domain.Session{ID: domain.NewSessionID(), Kind: domain.KindViewer, AccountID: strings.ToUpper(user), TitleID: title, AssetID: a, StreamDir: "stream", CreatedAt: now}, now.Add(-time.Hour), 30)
+	if !errors.Is(err, app.ErrBusy) {
+		t.Fatalf("upper-case id took another lock: %v", err)
+	}
+}
+
+// The short wait is for the account lock only: the insert still waits for
+// a panel edit holding the title row.
+func TestCreateLimited_InsertWaitsForTitleRow(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	user, title := fixture(t, pool)
+	a := addAsset(t, pool, title, "ready")
+	edit, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := edit.Exec(ctx, `SELECT 1 FROM titles WHERE id = $1 FOR UPDATE`, title); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	now := time.Now()
+	go func() {
+		done <- postgres.NewSessions(pool).WithLockWait(100*time.Millisecond).CreateLimited(ctx, domain.Session{ID: domain.NewSessionID(), Kind: domain.KindViewer, AccountID: user, TitleID: title, AssetID: a, StreamDir: "stream", CreatedAt: now}, now.Add(-time.Hour), 30)
+	}()
+	time.Sleep(500 * time.Millisecond)
+	if err := edit.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("start failed behind a panel edit: %v", err)
+	}
+}
+
+func TestSessions_CountSinceMalformedID(t *testing.T) {
+	pool := testdb.New(t)
+	if n, err := postgres.NewSessions(pool).CountSince(context.Background(), "not-a-uuid", time.Now()); n != 0 || err != nil {
+		t.Fatalf("%d, %v", n, err)
 	}
 }

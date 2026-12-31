@@ -128,6 +128,9 @@ func (w *Web) answer(rw http.ResponseWriter, r *http.Request, g app.Grant, err e
 		if code == http.StatusInternalServerError {
 			w.d.Log.Error("playback", "request_id", middleware.GetReqID(r.Context()), "path", r.URL.Path, "error", err)
 		}
+		if errors.Is(err, app.ErrBusy) { // a 429 the client cannot tell from the limit
+			w.d.Log.Warn("playback: account lock busy; answering limit", "request_id", middleware.GetReqID(r.Context()), "path", r.URL.Path, "account", account(r))
+		}
 		rw.WriteHeader(code)
 		_ = json.NewEncoder(rw).Encode(map[string]string{"error": name})
 		return
@@ -136,6 +139,15 @@ func (w *Web) answer(rw http.ResponseWriter, r *http.Request, g app.Grant, err e
 		SID: g.SID, Asset: g.AssetID, Base: g.Stream.Base, TTL: int(g.Stream.TTL.Seconds()),
 		HLS: "master.m3u8", DASH: "manifest.mpd",
 	})
+}
+
+// account is the signed-in viewer or admin, for logs.
+func account(r *http.Request) string {
+	if p, ok := viewer.From(r.Context()); ok {
+		return p.ID
+	}
+	p, _ := admin.PrincipalFrom(r.Context())
+	return p.ID
 }
 
 func errorCode(err error) (int, string) {

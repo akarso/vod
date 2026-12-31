@@ -20,6 +20,10 @@ var (
 	ErrGone = errors.New("playback: session gone")
 	// ErrLimit: too many new sessions for the account in the last hour.
 	ErrLimit = errors.New("playback: too many sessions")
+	// ErrBusy: the account's lock was not free in time (many starts at
+	// once, or a stalled holder). It is ErrLimit to the client; the server
+	// logs it.
+	ErrBusy = fmt.Errorf("%w: account lock busy", ErrLimit)
 )
 
 // Grant is what a player needs to fetch one recording's stream.

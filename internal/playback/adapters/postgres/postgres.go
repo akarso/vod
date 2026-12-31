@@ -25,11 +25,24 @@ var (
 
 // Sessions implements app.Sessions.
 type Sessions struct {
-	pool *pgxpool.Pool
-	q    *gen.Queries
+	pool     *pgxpool.Pool
+	q        *gen.Queries
+	lockWait time.Duration
 }
 
-func NewSessions(pool *pgxpool.Pool) *Sessions { return &Sessions{pool: pool, q: gen.New(pool)} }
+// DefaultLockWait bounds how long a start waits for the account's lock,
+// holding a pool connection.
+const DefaultLockWait = 2 * time.Second
+
+func NewSessions(pool *pgxpool.Pool) *Sessions {
+	return &Sessions{pool: pool, q: gen.New(pool), lockWait: DefaultLockWait}
+}
+
+// WithLockWait sets the account-lock wait (tests).
+func (s *Sessions) WithLockWait(d time.Duration) *Sessions {
+	s.lockWait = d
+	return s
+}
 
 // CreateLimited counts and inserts under the account's advisory lock.
 func (s *Sessions) CreateLimited(ctx context.Context, x domain.Session, since time.Time, max int) error {
@@ -41,15 +54,20 @@ func (s *Sessions) CreateLimited(ctx context.Context, x domain.Session, since ti
 		// A start waiting for the account's lock holds a pool connection:
 		// bounded, and answered as the limit (the account is starting many
 		// sessions at once).
-		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '2s'`); err != nil {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = %d`, s.lockWait.Milliseconds())); err != nil {
 			return fmt.Errorf("playback: lock timeout: %w", err)
 		}
 		q := s.q.WithTx(tx)
 		if err := q.LockAccountSessions(ctx, ids[0].String()); err != nil {
 			if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" { // lock_not_available
-				return app.ErrLimit
+				return app.ErrBusy
 			}
 			return fmt.Errorf("playback: lock sessions: %w", err)
+		}
+		// The short wait is for the account lock only: the insert's key
+		// check may wait for a panel edit of the title, as before.
+		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = 0`); err != nil {
+			return fmt.Errorf("playback: lock timeout: %w", err)
 		}
 		n, err := q.CountSessionsSince(ctx, gen.CountSessionsSinceParams{AccountID: ids[0], CreatedAt: since})
 		if err != nil {
@@ -62,10 +80,12 @@ func (s *Sessions) CreateLimited(ctx context.Context, x domain.Session, since ti
 	})
 }
 
+// CountSince is 0 for a malformed id: the gate then refuses it, so a start
+// and the gate agree.
 func (s *Sessions) CountSince(ctx context.Context, accountID string, since time.Time) (int, error) {
 	ids, err := parseIDs(accountID)
 	if err != nil {
-		return 0, err
+		return 0, nil
 	}
 	n, err := s.q.CountSessionsSince(ctx, gen.CountSessionsSinceParams{AccountID: ids[0], CreatedAt: since})
 	if err != nil {
