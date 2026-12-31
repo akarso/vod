@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/akarso/vod/internal/playback/adapters/postgres/gen"
@@ -20,16 +21,44 @@ var (
 )
 
 // Sessions implements app.Sessions.
-type Sessions struct{ q *gen.Queries }
+type Sessions struct {
+	pool *pgxpool.Pool
+	q    *gen.Queries
+}
 
-func NewSessions(pool *pgxpool.Pool) *Sessions { return &Sessions{q: gen.New(pool)} }
+func NewSessions(pool *pgxpool.Pool) *Sessions { return &Sessions{pool: pool, q: gen.New(pool)} }
 
-func (s *Sessions) Create(ctx context.Context, x domain.Session) error {
+// CreateLimited counts and inserts under the account's advisory lock.
+func (s *Sessions) CreateLimited(ctx context.Context, x domain.Session, since time.Time, max int) error {
+	ids, err := parseIDs(x.AccountID)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		if err := q.LockAccountSessions(ctx, x.AccountID); err != nil {
+			return fmt.Errorf("playback: lock sessions: %w", err)
+		}
+		n, err := q.CountSessionsSince(ctx, gen.CountSessionsSinceParams{AccountID: ids[0], CreatedAt: since})
+		if err != nil {
+			return fmt.Errorf("playback: count sessions: %w", err)
+		}
+		if n >= int64(max) {
+			return app.ErrLimit
+		}
+		return create(ctx, q, x)
+	})
+}
+
+// Create stores a session without the limit (test fixtures and tools).
+func (s *Sessions) Create(ctx context.Context, x domain.Session) error { return create(ctx, s.q, x) }
+
+func create(ctx context.Context, q *gen.Queries, x domain.Session) error {
 	ids, err := parseIDs(x.AccountID, x.TitleID, x.AssetID)
 	if err != nil {
 		return err
 	}
-	if err := s.q.CreateSession(ctx, gen.CreateSessionParams{
+	if err := q.CreateSession(ctx, gen.CreateSessionParams{
 		ID: x.ID, Kind: string(x.Kind), AccountID: ids[0], TitleID: ids[1], AssetID: ids[2],
 		StreamDir: x.StreamDir, CreatedAt: x.CreatedAt,
 	}); err != nil {
@@ -51,18 +80,6 @@ func (s *Sessions) Get(ctx context.Context, id string) (*domain.Session, error) 
 		ID: r.ID, Kind: domain.Kind(r.Kind), AccountID: r.AccountID.String(), TitleID: r.TitleID.String(),
 		AssetID: r.AssetID.String(), StreamDir: r.StreamDir, CreatedAt: r.CreatedAt,
 	}, nil
-}
-
-func (s *Sessions) CountSince(ctx context.Context, accountID string, since time.Time) (int, error) {
-	ids, err := parseIDs(accountID)
-	if err != nil {
-		return 0, err
-	}
-	n, err := s.q.CountSessionsSince(ctx, gen.CountSessionsSinceParams{AccountID: ids[0], CreatedAt: since})
-	if err != nil {
-		return 0, fmt.Errorf("playback: count sessions: %w", err)
-	}
-	return int(n), nil
 }
 
 // Recordings implements app.Recordings, reading the media module's assets table.

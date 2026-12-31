@@ -48,13 +48,6 @@ func NewService(s Sessions, r Recordings, signer MediaURLSigner, now func() time
 // editor (the caller checks the role).
 func (s *Service) StartPreview(ctx context.Context, accountID, titleID string) (Grant, error) {
 	now := s.now()
-	n, err := s.sessions.CountSince(ctx, accountID, now.Add(-time.Hour))
-	if err != nil {
-		return Grant{}, err
-	}
-	if n >= domain.NewSessionsPerHour {
-		return Grant{}, ErrLimit
-	}
 	asset, dir, err := s.recordings.Playing(ctx, titleID)
 	if err != nil {
 		return Grant{}, err
@@ -66,7 +59,7 @@ func (s *Service) StartPreview(ctx context.Context, accountID, titleID string) (
 		ID: domain.NewSessionID(), Kind: domain.KindPreview, AccountID: accountID, TitleID: titleID,
 		AssetID: asset, StreamDir: dir, CreatedAt: now,
 	}
-	if err := s.sessions.Create(ctx, sess); err != nil {
+	if err := s.sessions.CreateLimited(ctx, sess, now.Add(-time.Hour), domain.NewSessionsPerHour); err != nil {
 		return Grant{}, err
 	}
 	return s.grant(sess, now)

@@ -2,8 +2,10 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,8 +73,77 @@ func TestSessions_CreateGetCount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n, err := ss.CountSince(ctx, user, at.Add(-time.Hour)); err != nil || n != 2 {
-		t.Fatalf("CountSince = %d, %v, want 2", n, err)
+}
+
+// The limit holds when parallel starts of both kinds race: the count and
+// the insert are one step per account.
+func TestCreateLimited_Parallel(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	user, title := fixture(t, pool)
+	a := addAsset(t, pool, title, "ready")
+	ss := postgres.NewSessions(pool)
+	now := time.Now()
+	session := func(k domain.Kind, at time.Time) domain.Session {
+		return domain.Session{ID: domain.NewSessionID(), Kind: k, AccountID: user, TitleID: title, AssetID: a, StreamDir: "stream", CreatedAt: at}
+	}
+	for i := range 29 {
+		k := domain.KindPreview
+		if i%2 == 1 {
+			k = domain.KindViewer
+		}
+		if err := ss.Create(ctx, session(k, now.Add(-30*time.Minute))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 5 { // older than the window: not counted
+		if err := ss.Create(ctx, session(domain.KindViewer, now.Add(-2*time.Hour))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Hold back inserts (not counts) until all six starts are waiting, so
+	// without the per-account lock each would count 29 and insert.
+	hold, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(ctx) //nolint:errcheck // committed below
+	if _, err := hold.Exec(ctx, `LOCK TABLE playback_sessions IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 6)
+	var wg sync.WaitGroup
+	for i := range 6 {
+		k := domain.KindPreview
+		if i%2 == 1 {
+			k = domain.KindViewer
+		}
+		wg.Go(func() { errs <- ss.CreateLimited(ctx, session(k, now), now.Add(-time.Hour), 30) })
+	}
+	for waiting := 0; waiting < 6; {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := hold.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	close(errs)
+	ok, limited := 0, 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case errors.Is(err, app.ErrLimit):
+			limited++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if ok != 1 || limited != 5 {
+		t.Fatalf("ok %d, limited %d; want 1 and 5", ok, limited)
 	}
 }
 

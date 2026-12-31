@@ -19,7 +19,16 @@ const (
 
 type fakeSessions struct{ all []domain.Session }
 
-func (f *fakeSessions) Create(_ context.Context, s domain.Session) error {
+func (f *fakeSessions) CreateLimited(_ context.Context, s domain.Session, since time.Time, max int) error {
+	n := 0
+	for _, x := range f.all {
+		if x.AccountID == s.AccountID && !x.CreatedAt.Before(since) {
+			n++
+		}
+	}
+	if n >= max {
+		return app.ErrLimit
+	}
 	f.all = append(f.all, s)
 	return nil
 }
@@ -31,16 +40,6 @@ func (f *fakeSessions) Get(_ context.Context, id string) (*domain.Session, error
 		}
 	}
 	return nil, nil
-}
-
-func (f *fakeSessions) CountSince(_ context.Context, account string, since time.Time) (int, error) {
-	n := 0
-	for _, s := range f.all {
-		if s.AccountID == account && !s.CreatedAt.Before(since) {
-			n++
-		}
-	}
-	return n, nil
 }
 
 // fakeRecordings: playing/dir is the title's ready recording; access is
