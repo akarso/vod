@@ -45,6 +45,7 @@ type AdminRepository interface {
 	Create(ctx context.Context, in domain.TitleInput) (id string, err error)
 	Update(ctx context.Context, id string, version int, in domain.TitleInput) error
 	SetPublished(ctx context.Context, id string, version int, published bool, byUserID string) error
+	SetFree(ctx context.Context, id string, version int, free bool) error
 	AddImage(ctx context.Context, id string, version int, path string) error
 	MoveImageFirst(ctx context.Context, id string, version int, path string) error
 	RemoveImage(ctx context.Context, id string, version int, path string) error
@@ -151,6 +152,11 @@ func (e *Editor) Publish(ctx context.Context, id string, version int, byUserID s
 
 func (e *Editor) Unpublish(ctx context.Context, id string, version int, byUserID string) error {
 	return e.repo.SetPublished(ctx, id, version, false, byUserID)
+}
+
+// SetFree marks a title free (or not) for signed-in viewers.
+func (e *Editor) SetFree(ctx context.Context, id string, version int, free bool) error {
+	return e.repo.SetFree(ctx, id, version, free)
 }
 
 // AddImage stores an uploaded JPEG or PNG (≤ 10 MB, ≤ MaxImageSide px a side)

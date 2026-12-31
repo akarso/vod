@@ -92,6 +92,15 @@ func (f *fakeAdmin) SetPublished(_ context.Context, id string, version int, publ
 	return nil
 }
 
+func (f *fakeAdmin) SetFree(_ context.Context, id string, version int, free bool) error {
+	t, err := f.bump(id, version)
+	if err != nil {
+		return err
+	}
+	t.FreeForViewers = free
+	return nil
+}
+
 func (f *fakeAdmin) AddImage(_ context.Context, id string, version int, path string) error {
 	f.calls = append(f.calls, "add:"+path)
 	if f.addErr != nil {
@@ -227,6 +236,20 @@ func TestEditor_UpdateUnknownID(t *testing.T) {
 	ed, _, _ := newEditor(t)
 	if _, err := ed.Update(context.Background(), "nope", 1, input("x")); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEditor_SetFree(t *testing.T) {
+	ed, repo, _ := newEditor(t)
+	repo.put(domain.AdminTitle{ID: "a", Slug: "wesele", Version: 1})
+	if err := ed.SetFree(context.Background(), "a", 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := repo.Get(context.Background(), "a"); !got.FreeForViewers || got.Version != 2 {
+		t.Fatalf("after SetFree %+v", got)
+	}
+	if err := ed.SetFree(context.Background(), "a", 1, false); !errors.Is(err, domain.ErrVersionConflict) {
+		t.Fatalf("stale: %v", err)
 	}
 }
 

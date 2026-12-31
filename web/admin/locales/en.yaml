@@ -36,6 +36,8 @@ titles:
   status:
     draft: Draft
     published: Published
+    free: Free for signed-in viewers
+    not_free: No free access
   errors_title: "Fix the marked fields:"
   slug: Page address (slug)
   slug_hint_new: Lowercase letters, digits and hyphens. Leave empty to make it from the name.
@@ -57,6 +59,11 @@ titles:
   unpublish: Move back to draft
   confirm_publish: Publish this title? It will be visible on the site.
   confirm_unpublish: Move this title back to draft? It will disappear from the site.
+  free: Free access
+  free_hint: Any signed-in viewer may watch a free title while it is published and has a recording.
+  free_needs_accounts: Viewer accounts are off (viewer_accounts), so no viewer can watch this title yet.
+  make_free: Make free for signed-in viewers
+  not_free: Turn off free access
   view_public: View on the site
   images: Images
   images_empty: No images.
@@ -179,6 +186,8 @@ titles:
     created: Title created (draft).
     published: The title is published.
     unpublished: The title is back to draft.
+    free: The title is free for signed-in viewers.
+    not_free: Free access is off.
     image_added: Image added.
     image_first: First image changed.
     image_deleted: Image deleted.

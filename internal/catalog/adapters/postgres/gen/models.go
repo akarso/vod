@@ -169,6 +169,7 @@ type Title struct {
 	Version          int32
 	FirstPublishedAt pgtype.Timestamptz
 	PanelEditedAt    pgtype.Timestamptz
+	FreeForViewers   bool
 }
 
 type TitleContributor struct {

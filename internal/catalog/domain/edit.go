@@ -122,6 +122,7 @@ type AdminTitle struct {
 	DurationMin      int
 	Published        bool
 	FirstPublishedAt *time.Time
+	FreeForViewers   bool // any signed-in viewer may watch (S5 PR 3a)
 	Version          int
 	UpdatedAt        time.Time
 	Texts            map[string]Translation

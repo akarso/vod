@@ -228,7 +228,7 @@ func runServe(e env) error {
 		idWeb.AdminJSONRoutes = play.Routes
 	}
 	catalogRoutes := catalogadmin.Routes(catalogadmin.Deps{Editor: editor, Admin: adminR, SameOrigin: idWeb.SameOrigin, Engine: get, SiteName: e.cfg.SiteName, Log: log,
-		Recording: med.recording(e.cfg, adminR.Locale())})
+		Recording: med.recording(e.cfg, adminR.Locale()), ViewerAccounts: e.cfg.ViewerAccounts})
 	idWeb.AdminRoutes = func(r chi.Router) {
 		catalogRoutes(r)
 		if med.uploads != nil {

@@ -35,6 +35,7 @@ titles:
   - slug: lalka
     year: 2021
     published: true
+    free_for_viewers: true
     translations: {pl: {name: Lalka}}
     collections: [dramat, komedia]
   - slug: szkic
@@ -166,6 +167,40 @@ func TestImport_KeepsPublishedOfExistingTitle(t *testing.T) {
 	after, _ := admin.Get(ctx, w.ID)
 	if after.Published || after.Version <= before.Version {
 		t.Fatalf("after re-import: published=%v version %d -> %d", after.Published, before.Version, after.Version)
+	}
+}
+
+// The file sets the free switch of a new title only: the panel owns it after.
+func TestImport_FreeOnInsertOnly(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	if err := postgres.Import(ctx, pool, parse(t, doc)); err != nil {
+		t.Fatal(err)
+	}
+	admin := postgres.NewAdminRepo(pool, nopPublisher{}, time.Now)
+	byslug := func() map[string]domain.AdminTitle {
+		list, err := admin.ListAll(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]domain.AdminTitle{}
+		for _, x := range list {
+			m[x.Slug] = x
+		}
+		return m
+	}
+	m := byslug()
+	if !m["lalka"].FreeForViewers || m["wesele"].FreeForViewers {
+		t.Fatalf("from file: lalka %v, wesele %v", m["lalka"].FreeForViewers, m["wesele"].FreeForViewers)
+	}
+	if err := admin.SetFree(ctx, m["lalka"].ID, m["lalka"].Version, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := postgres.ImportWith(ctx, pool, parse(t, doc), postgres.ImportOptions{Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	if byslug()["lalka"].FreeForViewers {
+		t.Fatal("re-import overwrote the switch set in the panel")
 	}
 }
 
