@@ -23,6 +23,7 @@ import (
 	"github.com/akarso/vod/internal/platform/db/testdb"
 	"github.com/akarso/vod/internal/platform/i18n"
 	"github.com/akarso/vod/internal/platform/theme"
+	"github.com/akarso/vod/internal/platform/viewer"
 	adminfs "github.com/akarso/vod/web/admin"
 	defaulttheme "github.com/akarso/vod/web/themes/default"
 	"github.com/akarso/vod/web/vendor"
@@ -53,6 +54,7 @@ func (m *mailbox) last(t *testing.T) string {
 type env struct {
 	pool *pgxpool.Pool
 	h    http.Handler
+	w    *web.Web
 	svc  *app.Service
 	mail *mailbox
 }
@@ -86,7 +88,7 @@ func setup(t *testing.T, viewerAccounts bool, opts ...func(*web.Deps)) env {
 	if err := w.Mount(r); err != nil {
 		t.Fatal(err)
 	}
-	return env{pool: pool, h: r, svc: svc, mail: mb}
+	return env{pool: pool, h: r, w: w, svc: svc, mail: mb}
 }
 
 func (e env) do(method, path string, form url.Values, cookies ...*http.Cookie) *httptest.ResponseRecorder {
@@ -433,4 +435,56 @@ func TestAdminJSONRoutes_401AndRoleRecheck(t *testing.T) {
 	if reached != 2 {
 		t.Fatalf("reached = %d after the role was revoked", reached)
 	}
+}
+
+func (e env) viewerSession(t *testing.T, email string) *http.Cookie {
+	t.Helper()
+	if rec := e.do("POST", "/account/login", url.Values{"email": {email}}); rec.Code != 200 {
+		t.Fatalf("login request: %d", rec.Code)
+	}
+	e.svc.Wait()
+	c := cookieOf(e.do("POST", "/account/login/verify", url.Values{"token": {tokenIn(t, e.mail.last(t))}}), "vod_session")
+	if c == nil {
+		t.Fatal("no viewer cookie")
+	}
+	return c
+}
+
+func TestRequireViewerJSON(t *testing.T) {
+	e := setup(t, true)
+	var got viewer.Principal
+	h := e.w.RequireViewerJSON(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		got, _ = viewer.From(r.Context())
+		rw.WriteHeader(204)
+	}))
+	call := func(cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/watch/x/stream", nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	check401 := func(name string, rec *httptest.ResponseRecorder, cleared bool) {
+		t.Helper()
+		if rec.Code != 401 || rec.Header().Get("Content-Type") != "application/json" || strings.TrimSpace(rec.Body.String()) != `{"error":"auth"}` ||
+			rec.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: %d %q %q cache %q", name, rec.Code, rec.Header().Get("Content-Type"), rec.Body.String(), rec.Header().Get("Cache-Control"))
+		}
+		if c := cookieOf(rec, "vod_session"); cleared != (c != nil && c.MaxAge < 0) {
+			t.Errorf("%s: cookie cleared = %v, want %v", name, c != nil, cleared)
+		}
+	}
+	check401("anonymous", call(), false)
+	check401("bad cookie", call(&http.Cookie{Name: "vod_session", Value: "nope"}), true)
+	check401("admin cookie only", call(e.adminSession(t)), false)
+	c := e.viewerSession(t, "Widz@Example.pl")
+	if rec := call(c); rec.Code != 204 || got.Email != "widz@example.pl" || got.ID == "" {
+		t.Fatalf("viewer: %d %+v", rec.Code, got)
+	}
+	if _, err := e.pool.Exec(context.Background(), `UPDATE users SET disabled = true WHERE email = 'widz@example.pl'`); err != nil {
+		t.Fatal(err)
+	}
+	check401("disabled account", call(c), true)
 }

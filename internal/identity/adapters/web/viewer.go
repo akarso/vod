@@ -3,11 +3,13 @@ package web
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/akarso/vod/internal/identity/app"
 	"github.com/akarso/vod/internal/identity/domain"
 	"github.com/akarso/vod/internal/platform/theme"
+	"github.com/akarso/vod/internal/platform/viewer"
 )
 
 func (w *Web) renderTheme(rw http.ResponseWriter, r *http.Request, status int, loc, page string, vm any) {
@@ -180,4 +182,34 @@ func (w *Web) viewerLogout(loc string) http.HandlerFunc {
 		login, _ := e.Path(loc, "login")
 		http.Redirect(rw, r, login, http.StatusSeeOther)
 	}
+}
+
+// RequireViewerJSON lets a request through only with a viewer session and
+// puts the viewer in the context; otherwise 401 {"error":"auth"}, never a
+// redirect (the caller is a script). An invalid viewer cookie is cleared.
+func (w *Web) RequireViewerJSON(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		unauth := func() {
+			rw.Header().Set("Content-Type", "application/json")
+			rw.Header().Set("Cache-Control", "no-store")
+			rw.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(rw, `{"error":"auth"}`+"\n")
+		}
+		c, err := r.Cookie(viewerCookie)
+		if err != nil {
+			unauth()
+			return
+		}
+		u, err := w.Svc.Authenticate(r.Context(), c.Value, domain.ScopeViewer)
+		if err != nil {
+			if !errors.Is(err, domain.ErrNoSession) {
+				w.fail(rw, r, "authenticate", err)
+				return
+			}
+			w.clearCookie(rw, viewerCookie, "/")
+			unauth()
+			return
+		}
+		next.ServeHTTP(rw, r.WithContext(viewer.With(r.Context(), viewer.Principal{ID: u.ID, Email: u.Email})))
+	})
 }
