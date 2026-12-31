@@ -19,8 +19,9 @@ type Repository interface {
 	UserByID(ctx context.Context, id string) (domain.User, error)
 	EnsureUser(ctx context.Context, email string, kind domain.Kind) (domain.User, error)
 	UpsertAdmin(ctx context.Context, email string, role domain.Role) (domain.User, bool, error)
-	InsertLink(ctx context.Context, email string, hash []byte, scope domain.Scope, now, expires time.Time) error
-	ConsumeLink(ctx context.Context, hash []byte, scope domain.Scope, now time.Time) (email string, err error)
+	// InsertLink stores a link; next ("" for none) is where a viewer returns.
+	InsertLink(ctx context.Context, email string, hash []byte, scope domain.Scope, now, expires time.Time, next string) error
+	ConsumeLink(ctx context.Context, hash []byte, scope domain.Scope, now time.Time) (email, next string, err error)
 	PromoteToRegistered(ctx context.Context, userID string) error
 	TouchLastLogin(ctx context.Context, userID string, now time.Time) error
 	InsertSession(ctx context.Context, hash []byte, userID string, scope domain.Scope, now, expires time.Time) error
@@ -244,6 +245,15 @@ func VerifyPath(scope domain.Scope) string {
 // or not a mail was sent: the caller must show the same answer in every case (no account
 // enumeration). Over the rate limits nothing is sent.
 func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain.Scope, ip string, loc Locale) error {
+	return s.RequestLinkTo(ctx, rawEmail, scope, ip, loc, "")
+}
+
+// RequestLinkTo is RequestLink with where to return after sign-in. The
+// caller checks next (a player page); an admin link never carries one.
+func (s *Service) RequestLinkTo(ctx context.Context, rawEmail string, scope domain.Scope, ip string, loc Locale, next string) error {
+	if scope == domain.ScopeAdmin {
+		next = ""
+	}
 	email, err := domain.NormalizeEmail(rawEmail)
 	if err != nil {
 		return err
@@ -255,7 +265,7 @@ func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain
 		s.warn(scope, "login link requests over the per-IP budget; answering 503")
 		return ErrUnavailable
 	}
-	token, hash, err := s.check(ctx, email, scope, ip)
+	token, hash, err := s.check(ctx, email, scope, ip, next)
 	if err != nil || token == "" {
 		return err
 	}
@@ -281,13 +291,13 @@ func (s *Service) RequestLink(ctx context.Context, rawEmail string, scope domain
 }
 
 // check runs issue inside a limit-check place of the scope, given back however issue ends.
-func (s *Service) check(ctx context.Context, email string, scope domain.Scope, ip string) (token string, hash []byte, err error) {
+func (s *Service) check(ctx context.Context, email string, scope domain.Scope, ip, next string) (token string, hash []byte, err error) {
 	leave, err := s.enterGate(ctx, scope)
 	if err != nil {
 		return "", nil, err
 	}
 	defer leave()
-	return s.issue(ctx, email, scope, ip, s.o.Clock())
+	return s.issue(ctx, email, scope, ip, next, s.o.Clock())
 }
 
 // enterGate waits up to GateWait for a limit-check place of the scope. A full gate is
@@ -318,7 +328,7 @@ func (s *Service) enterGate(ctx context.Context, scope domain.Scope) (leave func
 // requests see each other (limits and the admin cooldown hold under concurrency). It
 // returns an empty token when nothing is to be sent. Requests over a limit are not
 // recorded, so hammering neither extends a lock-out nor grows the table.
-func (s *Service) issue(ctx context.Context, email string, scope domain.Scope, ip string, now time.Time) (token string, hash []byte, err error) {
+func (s *Service) issue(ctx context.Context, email string, scope domain.Scope, ip, next string, now time.Time) (token string, hash []byte, err error) {
 	err = s.repo.InTx(ctx, func(tx Repository) error {
 		if err := tx.LockRequests(ctx, email, ip, s.o.LockWait); err != nil {
 			return err
@@ -348,7 +358,7 @@ func (s *Service) issue(ctx context.Context, email string, scope domain.Scope, i
 			}
 		}
 		t, h := domain.NewToken()
-		if err := tx.InsertLink(ctx, email, h, scope, now, now.Add(s.o.LinkTTL)); err != nil {
+		if err := tx.InsertLink(ctx, email, h, scope, now, now.Add(s.o.LinkTTL), next); err != nil {
 			return err
 		}
 		token, hash = t, h
@@ -399,6 +409,13 @@ func eligible(ctx context.Context, repo Repository, email string, scope domain.S
 // rights all give domain.ErrInvalidLink. Everything happens in one transaction: a failure
 // midway leaves the link unspent and the account untouched.
 func (s *Service) ConsumeLink(ctx context.Context, token string, scope domain.Scope) (sessionToken string, user domain.User, err error) {
+	sessionToken, user, _, err = s.ConsumeLinkNext(ctx, token, scope)
+	return sessionToken, user, err
+}
+
+// ConsumeLinkNext is ConsumeLink that also returns where the link was asked
+// to return ("" for none; the caller checks it again before redirecting).
+func (s *Service) ConsumeLinkNext(ctx context.Context, token string, scope domain.Scope) (sessionToken string, user domain.User, next string, err error) {
 	now := s.o.Clock()
 	ttl := s.o.ViewerSessTTL
 	if scope == domain.ScopeAdmin {
@@ -406,10 +423,11 @@ func (s *Service) ConsumeLink(ctx context.Context, token string, scope domain.Sc
 	}
 	sessionToken, shash := domain.NewToken()
 	err = s.repo.InTx(ctx, func(tx Repository) error {
-		email, err := tx.ConsumeLink(ctx, domain.HashToken(token), scope, now)
+		email, n, err := tx.ConsumeLink(ctx, domain.HashToken(token), scope, now)
 		if err != nil {
 			return err
 		}
+		next = n
 		if scope == domain.ScopeViewer {
 			// Using the link proves the address: create the account (or find the shell).
 			if user, err = tx.EnsureUser(ctx, email, domain.KindRegistered); err != nil {
@@ -430,15 +448,15 @@ func (s *Service) ConsumeLink(ctx context.Context, token string, scope domain.Sc
 		return tx.InsertSession(ctx, shash, user.ID, scope, now, now.Add(ttl))
 	})
 	if errors.Is(err, ErrBusy) { // a deadlock with a parallel use of the same link: retry
-		return "", domain.User{}, ErrUnavailable
+		return "", domain.User{}, "", ErrUnavailable
 	}
 	if err != nil {
-		return "", domain.User{}, err
+		return "", domain.User{}, "", err
 	}
 	if err := s.repo.TouchLastLogin(ctx, user.ID, now); err != nil { // bookkeeping: never fails a sign-in
 		s.o.Log.Warn("touch last login", "error", err)
 	}
-	return sessionToken, user, nil
+	return sessionToken, user, next, nil
 }
 
 // SessionTTL is how long a new session of the scope lives (for the cookie).

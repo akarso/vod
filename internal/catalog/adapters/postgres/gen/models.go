@@ -114,6 +114,15 @@ type EncodingJob struct {
 	Kind            string
 }
 
+type Entitlement struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+	TitleID   uuid.UUID
+	Source    string
+	CreatedAt time.Time
+	ExpiresAt pgtype.Timestamptz
+}
+
 type LinkRequest struct {
 	ID        int64
 	Email     string
@@ -130,6 +139,7 @@ type LoginLink struct {
 	UsedAt       pgtype.Timestamptz
 	SendFailedAt pgtype.Timestamptz
 	CreatedAt    time.Time
+	Next         pgtype.Text
 }
 
 type PlaybackSession struct {
@@ -169,6 +179,7 @@ type Title struct {
 	Version          int32
 	FirstPublishedAt pgtype.Timestamptz
 	PanelEditedAt    pgtype.Timestamptz
+	FreeForViewers   bool
 }
 
 type TitleContributor struct {

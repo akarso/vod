@@ -52,6 +52,11 @@ func setupWith(t *testing.T, withImages bool) env { t.Helper(); return setupFull
 
 func setupFull(t *testing.T, withImages bool, recording func(context.Context, string) (adminweb.RecordingVM, error)) env {
 	t.Helper()
+	return setupAll(t, withImages, recording, true)
+}
+
+func setupAll(t *testing.T, withImages bool, recording func(context.Context, string) (adminweb.RecordingVM, error), viewerAccounts bool) env {
+	t.Helper()
 	pool := testdb.New(t)
 	media := t.TempDir()
 	bus, err := eventbus.New(pool, time.Now)
@@ -94,7 +99,7 @@ func setupFull(t *testing.T, withImages bool, recording func(context.Context, st
 				next.ServeHTTP(w, r.WithContext(admin.WithPrincipal(r.Context(), p)))
 			})
 		})
-		adminweb.Routes(adminweb.Deps{Editor: ed, Admin: rend, SameOrigin: so, Engine: get, SiteName: "VOD", Log: log, Recording: recording})(r)
+		adminweb.Routes(adminweb.Deps{Editor: ed, Admin: rend, SameOrigin: so, Engine: get, SiteName: "VOD", Log: log, Recording: recording, ViewerAccounts: viewerAccounts})(r)
 	})
 	if err := catalogweb.Mount(r, catalogweb.Deps{Svc: app.NewService(postgres.NewRepo(pool)), Engine: get, SiteName: "VOD", MediaDir: media, Log: log,
 		NotFound: theme.NotFoundHandler(get, "VOD", log, false)}); err != nil {
@@ -525,6 +530,41 @@ func TestTitles_NoComingSoonPromise(t *testing.T) {
 	id := e.create(t, "wesele", "Wesele")
 	if body := e.get(t, "/admin/titles/"+id).Body.String(); strings.Contains(body, "zapowied") || strings.Contains(body, "wkrótce") {
 		t.Fatal("panel promises a coming-soon state the site does not show")
+	}
+}
+
+func TestTitleEdit_FreeToggle(t *testing.T) {
+	e := setup(t)
+	id := e.create(t, "wesele", "Wesele")
+	if body := e.get(t, "/admin/titles/"+id).Body.String(); !strings.Contains(body, `action="/admin/titles/`+id+`/free"`) {
+		t.Fatal("no free button on a title that is not free")
+	}
+	rec := e.post(t, "/admin/titles/"+id+"/free", url.Values{"version": {"1"}})
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/titles/"+id+"?ok=free" {
+		t.Fatalf("free: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	body := e.get(t, "/admin/titles/"+id).Body.String()
+	if !strings.Contains(body, `action="/admin/titles/`+id+`/not-free"`) || strings.Contains(body, "viewer_accounts") {
+		t.Fatal("free title: no not-free button, or the accounts note with accounts on")
+	}
+	stale := e.post(t, "/admin/titles/"+id+"/not-free", url.Values{"version": {"1"}})
+	if stale.Code != http.StatusConflict || !strings.Contains(stale.Body.String(), `name="version" value="2"`) {
+		t.Fatalf("stale not-free: %d", stale.Code)
+	}
+	rec = e.post(t, "/admin/titles/"+id+"/not-free", url.Values{"version": {"2"}})
+	if rec.Header().Get("Location") != "/admin/titles/"+id+"?ok=not_free" {
+		t.Fatalf("not-free: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+// With viewer accounts off the switch still works, and the form says
+// viewers need accounts to watch.
+func TestTitleEdit_FreeNeedsAccountsNote(t *testing.T) {
+	e := setupAll(t, true, nil, false)
+	id := e.create(t, "wesele", "Wesele")
+	body := e.get(t, "/admin/titles/"+id).Body.String()
+	if !strings.Contains(body, "viewer_accounts") || !strings.Contains(body, `action="/admin/titles/`+id+`/free"`) {
+		t.Fatal("accounts off: no note or no switch")
 	}
 }
 

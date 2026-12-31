@@ -250,7 +250,7 @@ func ImportWith(ctx context.Context, pool *pgxpool.Pool, d seed.Doc, opts Import
 					}
 				}
 			}
-			id, err := q.UpsertTitle(ctx, gen.UpsertTitleParams{ID: uuid.New(), Slug: t.Slug, Kind: kind, Year: int32(t.Year), DurationMin: int32(t.DurationMin), Published: t.Published})
+			id, err := q.UpsertTitle(ctx, gen.UpsertTitleParams{ID: uuid.New(), Slug: t.Slug, Kind: kind, Year: int32(t.Year), DurationMin: int32(t.DurationMin), Published: t.Published, FreeForViewers: t.FreeForViewers})
 			if err != nil {
 				return fmt.Errorf("import title %s: %w", t.Slug, err)
 			}

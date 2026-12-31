@@ -30,6 +30,9 @@ type Deps struct {
 	// Recording describes the title's uploaded recording (media module,
 	// wired in main). Nil hides the section.
 	Recording func(ctx context.Context, titleID string) (RecordingVM, error)
+	// ViewerAccounts is the viewer_accounts setting: off, a free title
+	// cannot be watched yet, and the form says so.
+	ViewerAccounts bool
 }
 
 // RecordingVM is the "Recording" section of the title form.
@@ -113,6 +116,8 @@ func Routes(d Deps) func(r chi.Router) {
 			r.Post("/titles/{id}", h.update)
 			r.Post("/titles/{id}/publish", h.setPublished(true))
 			r.Post("/titles/{id}/unpublish", h.setPublished(false))
+			r.Post("/titles/{id}/free", h.setFree(true))
+			r.Post("/titles/{id}/not-free", h.setFree(false))
 			r.Post("/titles/{id}/images", h.addImage)
 			r.Post("/titles/{id}/images/first", h.imageAction("image_first", (*app.Editor).MakeImageFirst))
 			r.Post("/titles/{id}/images/delete", h.imageAction("image_deleted", (*app.Editor).DeleteImage))
@@ -149,6 +154,8 @@ type editVM struct {
 	FieldErr      map[string]string // slug, year, duration_min → message
 	Locales       []localeVM
 	Published     bool
+	Free          bool // free for signed-in viewers
+	NoAccounts    bool // viewer accounts are off: the switch has no effect yet
 	PublicURL     string
 	ImagesEnabled bool
 	ImageError    string
@@ -216,7 +223,7 @@ func redirectOK(w http.ResponseWriter, r *http.Request, id, ok string) {
 	http.Redirect(w, r, "/admin/titles/"+id+"?ok="+ok, http.StatusSeeOther)
 }
 
-var flashKeys = map[string]bool{"saved": true, "created": true, "published": true, "unpublished": true, "image_added": true, "image_first": true, "image_deleted": true,
+var flashKeys = map[string]bool{"saved": true, "created": true, "published": true, "unpublished": true, "free": true, "not_free": true, "image_added": true, "image_first": true, "image_deleted": true,
 	"subtitles_saved": true, "subtitles_deleted": true, "subtitles_copied": true,
 	"subtitles_saved_live": true, "subtitles_deleted_live": true, "subtitles_copied_live": true}
 
@@ -273,6 +280,7 @@ func (h handlers) list(w http.ResponseWriter, r *http.Request) {
 func (h handlers) formFrom(r *http.Request, t domain.AdminTitle) editVM {
 	vm := h.emptyForm(r, h.Admin.T("titles.edit_title"))
 	vm.ID, vm.Version, vm.Slug, vm.SlugLocked, vm.Published = t.ID, t.Version, t.Slug, t.SlugLocked(), t.Published
+	vm.Free, vm.NoAccounts = t.FreeForViewers, !h.ViewerAccounts
 	vm.Year, vm.DurationMin = numberField(t.Year), numberField(t.DurationMin)
 	for i := range vm.Locales {
 		tr := t.Texts[vm.Locales[i].Code]
@@ -552,6 +560,17 @@ func (h handlers) setPublished(published bool) http.HandlerFunc {
 			err = h.Editor.Unpublish(r.Context(), t.ID, formVersion(r), p.ID)
 		}
 		h.actionResult(w, r, t, ok, err)
+	}
+}
+
+func (h handlers) setFree(free bool) http.HandlerFunc {
+	ok := map[bool]string{true: "free", false: "not_free"}[free]
+	return func(w http.ResponseWriter, r *http.Request) {
+		t, found := h.load(w, r)
+		if !found {
+			return
+		}
+		h.actionResult(w, r, t, ok, h.Editor.SetFree(r.Context(), t.ID, formVersion(r), free))
 	}
 }
 

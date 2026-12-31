@@ -156,7 +156,7 @@ func TestNewPlayback_WritesStreamCheck(t *testing.T) {
 	storage := t.TempDir()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := config.Config{StorageDir: storage, StreamSecret: strings.Repeat("s", 43), StreamTTL: 10 * time.Minute}
-	if _, err := newPlayback(cfg, nil, func(h http.Handler) http.Handler { return h }, log); err != nil {
+	if _, err := newPlayback(cfg, nil, func(h http.Handler) http.Handler { return h }, nil, log); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(storage, "encoded", "_check", "stream", "check.m3u8")); err != nil {
@@ -180,7 +180,7 @@ func TestNewPlayback_CheckFileFailureIsNotFatal(t *testing.T) {
 	var logs strings.Builder
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	cfg := config.Config{StorageDir: storage, StreamSecret: strings.Repeat("s", 43), StreamTTL: 10 * time.Minute}
-	w, err := newPlayback(cfg, nil, func(h http.Handler) http.Handler { return h }, log)
+	w, err := newPlayback(cfg, nil, func(h http.Handler) http.Handler { return h }, nil, log)
 	if err != nil || w == nil {
 		t.Fatalf("newPlayback = %v, %v", w, err)
 	}

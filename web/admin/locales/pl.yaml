@@ -36,6 +36,8 @@ titles:
   status:
     draft: Szkic
     published: Opublikowany
+    free: Darmowy dla zalogowanych
+    not_free: Bez darmowego dostępu
   errors_title: "Popraw zaznaczone pola:"
   slug: Adres strony (slug)
   slug_hint_new: Małe litery, cyfry i myślniki. Zostaw puste, aby utworzyć z nazwy.
@@ -57,6 +59,11 @@ titles:
   unpublish: Wycofaj do szkicu
   confirm_publish: Opublikować tytuł? Będzie widoczny na stronie.
   confirm_unpublish: Wycofać tytuł do szkicu? Zniknie ze strony.
+  free: Darmowy dostęp
+  free_hint: Darmowy tytuł może obejrzeć każdy zalogowany widz, gdy tytuł jest opublikowany i ma nagranie.
+  free_needs_accounts: Konta widzów są wyłączone (viewer_accounts), więc nikt jeszcze nie obejrzy tego tytułu jako widz.
+  make_free: Udostępnij za darmo zalogowanym
+  not_free: Wyłącz darmowy dostęp
   view_public: Zobacz na stronie
   images: Zdjęcia
   images_empty: Brak zdjęć.
@@ -179,6 +186,8 @@ titles:
     created: Utworzono tytuł (szkic).
     published: Tytuł jest opublikowany.
     unpublished: Tytuł wycofano do szkicu.
+    free: Tytuł jest darmowy dla zalogowanych widzów.
+    not_free: Darmowy dostęp wyłączony.
     image_added: Dodano zdjęcie.
     image_first: Zmieniono pierwsze zdjęcie.
     image_deleted: Usunięto zdjęcie.

@@ -101,18 +101,22 @@ func (r *Repo) UpsertAdmin(ctx context.Context, email string, role domain.Role) 
 	return user(x.ID, x.Email, x.Kind, x.Role, x.Disabled), x.Created, nil
 }
 
-func (r *Repo) InsertLink(ctx context.Context, email string, hash []byte, scope domain.Scope, now, expires time.Time) error {
-	return r.q.InsertLoginLink(ctx, gen.InsertLoginLinkParams{ID: uuid.New(), Email: email, TokenHash: hash, Scope: string(scope), ExpiresAt: expires, CreatedAt: now})
+func (r *Repo) InsertLink(ctx context.Context, email string, hash []byte, scope domain.Scope, now, expires time.Time, next string) error {
+	return r.q.InsertLoginLink(ctx, gen.InsertLoginLinkParams{ID: uuid.New(), Email: email, TokenHash: hash, Scope: string(scope), ExpiresAt: expires, CreatedAt: now, Next: next})
 }
 
 // ConsumeLink marks a matching, unused, unexpired link as used and returns the e-mail it
-// was issued to. A link of another scope is not touched.
-func (r *Repo) ConsumeLink(ctx context.Context, hash []byte, scope domain.Scope, now time.Time) (string, error) {
-	email, err := r.q.ConsumeLoginLink(ctx, gen.ConsumeLoginLinkParams{TokenHash: hash, Scope: string(scope), UsedAt: pgtype.Timestamptz{Time: now, Valid: true}})
+// was issued to, and where to return after sign-in ("" for none). A link of
+// another scope is not touched.
+func (r *Repo) ConsumeLink(ctx context.Context, hash []byte, scope domain.Scope, now time.Time) (email, next string, err error) {
+	row, err := r.q.ConsumeLoginLink(ctx, gen.ConsumeLoginLinkParams{TokenHash: hash, Scope: string(scope), UsedAt: pgtype.Timestamptz{Time: now, Valid: true}})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", domain.ErrInvalidLink
+		return "", "", domain.ErrInvalidLink
 	}
-	return email, err
+	if err != nil {
+		return "", "", err
+	}
+	return row.Email, row.Next, nil
 }
 
 // PromoteToRegistered turns a shell account into a registered one (no-op otherwise).

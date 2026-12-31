@@ -84,6 +84,24 @@
   {{ end }}
 </section>
 
+<section class="panel" aria-labelledby="free-h">
+  <h2 id="free-h">{{ t "titles.free" }}</h2>
+  <p>{{ if .Free }}<span class="badge live">{{ t "titles.status.free" }}</span>{{ else }}<span class="badge">{{ t "titles.status.not_free" }}</span>{{ end }}</p>
+  <p class="hint">{{ t "titles.free_hint" }}</p>
+  {{ if .NoAccounts }}<p class="hint">{{ t "titles.free_needs_accounts" }}</p>{{ end }}
+  {{ if .Free }}
+  <form method="post" action="/admin/titles/{{ .ID }}/not-free">
+    <input type="hidden" name="version" value="{{ .Version }}">
+    <button type="submit">{{ t "titles.not_free" }}</button>
+  </form>
+  {{ else }}
+  <form method="post" action="/admin/titles/{{ .ID }}/free">
+    <input type="hidden" name="version" value="{{ .Version }}">
+    <button type="submit">{{ t "titles.make_free" }}</button>
+  </form>
+  {{ end }}
+</section>
+
 {{ with .Recording }}
 <section class="panel" aria-labelledby="rec-h">
   <h2 id="rec-h">{{ t "titles.recording" }}</h2>

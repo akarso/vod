@@ -39,10 +39,11 @@ ORDER BY c.position, c.slug;
 SELECT id, slug FROM collections WHERE slug = $1;
 
 -- name: UpsertTitle :one
--- A new title takes published from the file; an existing one keeps its own
--- (the admin panel owns publication), and its version is bumped.
-INSERT INTO titles (id, slug, kind, year, duration_min, published, first_published_at)
-VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6::boolean THEN now() END)
+-- A new title takes published and free_for_viewers from the file; an
+-- existing one keeps its own (the admin panel owns both), and its version
+-- is bumped.
+INSERT INTO titles (id, slug, kind, year, duration_min, published, first_published_at, free_for_viewers)
+VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6::boolean THEN now() END, $7)
 ON CONFLICT (slug) DO UPDATE SET kind = EXCLUDED.kind, year = EXCLUDED.year,
   duration_min = EXCLUDED.duration_min, version = titles.version + 1, updated_at = now(),
   panel_edited_at = NULL

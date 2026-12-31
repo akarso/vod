@@ -158,6 +158,28 @@ func TestRepo_PublishWritesEventInSameTx(t *testing.T) {
 	}
 }
 
+// The free switch is an edit like publication: it bumps the version and
+// refuses a stale one.
+func TestAdminRepo_SetFree(t *testing.T) {
+	r, _ := newAdmin(t)
+	id := mustCreate(t, r, "wesele")
+	if got := mustGet(t, r, id); got.FreeForViewers {
+		t.Fatal("new title is free")
+	}
+	if err := r.SetFree(context.Background(), id, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, r, id); !got.FreeForViewers || got.Version != 2 {
+		t.Fatalf("after SetFree %+v", got)
+	}
+	if err := r.SetFree(context.Background(), id, 1, false); !errors.Is(err, domain.ErrVersionConflict) {
+		t.Fatalf("stale version: %v", err)
+	}
+	if err := r.SetFree(context.Background(), id, 2, false); err != nil || mustGet(t, r, id).FreeForViewers {
+		t.Fatalf("SetFree false: %v", err)
+	}
+}
+
 func mapsEqual(a, b map[string]string) bool {
 	if len(a) != len(b) {
 		return false

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -191,7 +192,7 @@ func (e *Engine) prefix(locale string) string {
 // Path is the URL path of a named route in a locale. Routes: home, catalog,
 // collection <slug>, title <slug>, login, account. Unknown route or missing argument is an error.
 func (e *Engine) Path(locale, route string, args ...string) (string, error) {
-	need := map[string]int{"home": 0, "catalog": 0, "collection": 1, "title": 1, "login": 0, "account": 0}
+	need := map[string]int{"home": 0, "catalog": 0, "collection": 1, "title": 1, "watch": 1, "login": 0, "account": 0}
 	n, ok := need[route]
 	if !ok {
 		return "", fmt.Errorf("url: unknown route %q", route)
@@ -211,8 +212,45 @@ func (e *Engine) Path(locale, route string, args ...string) (string, error) {
 		return p + "/account", nil
 	case "collection":
 		return p + "/collections/" + url.PathEscape(args[0]), nil
+	case "watch":
+		return p + "/catalog/" + url.PathEscape(args[0]) + "/watch", nil
 	}
 	return p + "/catalog/" + url.PathEscape(args[0]), nil
+}
+
+// watchSlug is the catalog's slug rule (catalog/domain.ValidSlug), copied:
+// platform does not import modules. TestWatchSlugMatchesCatalog pins the two.
+var watchSlug = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// MaxNext is the longest return address accepted after sign-in.
+const MaxNext = 512
+
+// MatchWatch reports whether raw is exactly the player page of a title on
+// this site, as Path(locale, "watch", slug) builds it: the only place a
+// viewer may be sent back to after sign-in. Anything else (another host,
+// a query, a fragment, an escape, a backslash, a control byte, a trailing
+// slash, the default locale's prefix) is refused.
+func (e *Engine) MatchWatch(raw string) (locale, slug string, ok bool) {
+	if len(raw) > MaxNext || !strings.HasPrefix(raw, "/") || strings.ContainsRune(raw, '\\') {
+		return "", "", false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return "", "", false
+		}
+	}
+	if u, err := url.Parse(raw); err != nil || u.Host != "" || u.Path != raw {
+		return "", "", false
+	}
+	seg := strings.Split(raw[1:], "/")
+	locale = e.defaultLoc
+	if len(seg) == 4 && seg[0] != e.defaultLoc && e.supports(seg[0]) {
+		locale, seg = seg[0], seg[1:]
+	}
+	if len(seg) != 3 || seg[0] != "catalog" || seg[2] != "watch" || !watchSlug.MatchString(seg[1]) {
+		return "", "", false
+	}
+	return locale, seg[1], true
 }
 
 // HomePath is the URL path of the home page: "/" for the default locale, "/<locale>/" otherwise.
@@ -326,7 +364,7 @@ func (e *Engine) fixture(page, locale, site string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return LoginVM{Base: b, Mode: "form", Action: "/account/login"}, nil
+		return LoginVM{Base: b, Mode: "form", Action: "/account/login", Next: "/catalog/wesele/watch"}, nil
 	case "account":
 		b, err := e.Base(locale, site, PageMeta{Title: e.bundle.T(locale, "account.title"), Route: "account"})
 		if err != nil {

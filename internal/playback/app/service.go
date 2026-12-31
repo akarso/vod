@@ -20,6 +20,10 @@ var (
 	ErrGone = errors.New("playback: session gone")
 	// ErrLimit: too many new sessions for the account in the last hour.
 	ErrLimit = errors.New("playback: too many sessions")
+	// ErrBusy: the account's lock was not free in time (many starts at
+	// once, or a stalled holder). It is ErrLimit to the client; the server
+	// logs it.
+	ErrBusy = fmt.Errorf("%w: account lock busy", ErrLimit)
 )
 
 // Grant is what a player needs to fetch one recording's stream.
@@ -36,6 +40,8 @@ type Service struct {
 	signer     MediaURLSigner
 	now        func() time.Time
 	grace      time.Duration
+	titles     Titles // nil: no viewer sessions (WithViewers)
+	access     Access
 }
 
 // NewService builds the service; grace is how long a session renews after
@@ -48,12 +54,8 @@ func NewService(s Sessions, r Recordings, signer MediaURLSigner, now func() time
 // editor (the caller checks the role).
 func (s *Service) StartPreview(ctx context.Context, accountID, titleID string) (Grant, error) {
 	now := s.now()
-	n, err := s.sessions.CountSince(ctx, accountID, now.Add(-time.Hour))
-	if err != nil {
+	if err := s.underLimit(ctx, accountID, now); err != nil {
 		return Grant{}, err
-	}
-	if n >= domain.NewSessionsPerHour {
-		return Grant{}, ErrLimit
 	}
 	asset, dir, err := s.recordings.Playing(ctx, titleID)
 	if err != nil {
@@ -66,7 +68,7 @@ func (s *Service) StartPreview(ctx context.Context, accountID, titleID string) (
 		ID: domain.NewSessionID(), Kind: domain.KindPreview, AccountID: accountID, TitleID: titleID,
 		AssetID: asset, StreamDir: dir, CreatedAt: now,
 	}
-	if err := s.sessions.Create(ctx, sess); err != nil {
+	if err := s.sessions.CreateLimited(ctx, sess, now.Add(-time.Hour), domain.NewSessionsPerHour); err != nil {
 		return Grant{}, err
 	}
 	return s.grant(sess, now)
@@ -90,6 +92,11 @@ func (s *Service) Renew(ctx context.Context, accountID string, kind domain.Kind,
 	if now.Sub(sess.CreatedAt) > domain.SessionMaxAge {
 		return Grant{}, ErrGone
 	}
+	if sess.Kind == domain.KindViewer {
+		if err := s.renewViewer(ctx, *sess); err != nil {
+			return Grant{}, err
+		}
+	}
 	// A replaced recording and a retired directory are kept for the grace
 	// period (the sweep deletes them later), so the session plays on.
 	acc, err := s.recordings.SessionStream(ctx, sess.AssetID, sess.StreamDir, s.grace)
@@ -100,6 +107,19 @@ func (s *Service) Renew(ctx context.Context, accountID string, kind domain.Kind,
 		return Grant{}, ErrGone
 	}
 	return s.grant(*sess, now)
+}
+
+// underLimit refuses early, without the lock, an account already at the
+// hourly limit; CreateLimited stays the real check.
+func (s *Service) underLimit(ctx context.Context, accountID string, now time.Time) error {
+	n, err := s.sessions.CountSince(ctx, accountID, now.Add(-time.Hour))
+	if err != nil {
+		return err
+	}
+	if n >= domain.NewSessionsPerHour {
+		return ErrLimit
+	}
+	return nil
 }
 
 func (s *Service) grant(sess domain.Session, now time.Time) (Grant, error) {

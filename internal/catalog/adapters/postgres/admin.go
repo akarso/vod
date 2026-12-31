@@ -50,6 +50,7 @@ type adminRow struct {
 	firstPublished    pgtype.Timestamptz
 	version           int32
 	updatedAt         time.Time
+	free              bool
 }
 
 func (r *AdminRepo) ListAll(ctx context.Context) ([]domain.AdminTitle, error) {
@@ -59,7 +60,7 @@ func (r *AdminRepo) ListAll(ctx context.Context) ([]domain.AdminTitle, error) {
 	}
 	rows := make([]adminRow, len(res))
 	for i, x := range res {
-		rows[i] = adminRow{x.ID, x.Slug, x.Year, x.DurationMin, x.Published, x.FirstPublishedAt, x.Version, x.UpdatedAt}
+		rows[i] = adminRow{x.ID, x.Slug, x.Year, x.DurationMin, x.Published, x.FirstPublishedAt, x.Version, x.UpdatedAt, x.FreeForViewers}
 	}
 	return r.hydrate(ctx, rows)
 }
@@ -76,7 +77,7 @@ func (r *AdminRepo) Get(ctx context.Context, id string) (domain.AdminTitle, erro
 	if err != nil {
 		return domain.AdminTitle{}, err
 	}
-	ts, err := r.hydrate(ctx, []adminRow{{x.ID, x.Slug, x.Year, x.DurationMin, x.Published, x.FirstPublishedAt, x.Version, x.UpdatedAt}})
+	ts, err := r.hydrate(ctx, []adminRow{{x.ID, x.Slug, x.Year, x.DurationMin, x.Published, x.FirstPublishedAt, x.Version, x.UpdatedAt, x.FreeForViewers}})
 	if err != nil {
 		return domain.AdminTitle{}, err
 	}
@@ -92,7 +93,7 @@ func (r *AdminRepo) hydrate(ctx context.Context, rows []adminRow) ([]domain.Admi
 		ids[i] = x.id
 		out[i] = domain.AdminTitle{
 			ID: x.id.String(), Slug: x.slug, Year: int(x.year), DurationMin: int(x.durationMin),
-			Published: x.published, Version: int(x.version), UpdatedAt: x.updatedAt,
+			Published: x.published, FreeForViewers: x.free, Version: int(x.version), UpdatedAt: x.updatedAt,
 			Texts: map[string]domain.Translation{},
 		}
 		if x.firstPublished.Valid {
@@ -192,6 +193,13 @@ func (r *AdminRepo) Update(ctx context.Context, id string, version int, in domai
 		return domain.ErrSlugTaken
 	}
 	return err
+}
+
+// SetFree sets the free-for-viewers switch. No event: nothing reacts to it.
+func (r *AdminRepo) SetFree(ctx context.Context, id string, version int, free bool) error {
+	return r.change(ctx, id, version, func(_ pgx.Tx, q *gen.Queries, uid uuid.UUID, _ gen.AdminLockTitleRow) error {
+		return q.AdminSetFree(ctx, gen.AdminSetFreeParams{ID: uid, Free: free})
+	})
 }
 
 // SetPublished changes publication; an event is stored only when the state changes.

@@ -89,6 +89,16 @@ func (q *Queries) GetSession(ctx context.Context, id string) ([]PlaybackSession,
 	return items, nil
 }
 
+const lockAccountSessions = `-- name: LockAccountSessions :exec
+SELECT pg_advisory_xact_lock(3, hashtext($1::text))
+`
+
+// Class 3 (identity uses 1 and 2): one new session per account at a time.
+func (q *Queries) LockAccountSessions(ctx context.Context, accountID string) error {
+	_, err := q.db.Exec(ctx, lockAccountSessions, accountID)
+	return err
+}
+
 const playingRecording = `-- name: PlayingRecording :many
 SELECT a.id, d.dir FROM assets a
 JOIN asset_stream_dirs d ON d.asset_id = a.id AND d.state = 'current'
@@ -190,4 +200,15 @@ func (q *Queries) SessionStream(ctx context.Context, arg SessionStreamParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const titlePublished = `-- name: TitlePublished :one
+SELECT EXISTS (SELECT 1 FROM titles WHERE id = $1 AND published)::boolean
+`
+
+func (q *Queries) TitlePublished(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, titlePublished, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }

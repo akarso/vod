@@ -14,6 +14,7 @@
 <form method="post" action="{{ .Action }}" class="stack">
   <label for="email">{{ t "login.email" }}</label>
   <input id="email" name="email" type="email" autocomplete="email" required value="{{ .Email }}">
+  {{ with .Next }}<input type="hidden" name="next" value="{{ . }}">{{ end }}
   <button class="button" type="submit">{{ t "login.submit" }}</button>
 </form>
 {{ end }}

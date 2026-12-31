@@ -21,11 +21,17 @@ type MediaURLSigner interface {
 
 // Sessions stores playback sessions.
 type Sessions interface {
-	Create(ctx context.Context, s domain.Session) error
+	// CreateLimited stores s unless the account already has max sessions
+	// (of any kind) created at or after since: then ErrLimit. The count
+	// and the insert are one step per account, so parallel starts cannot
+	// pass the limit together.
+	CreateLimited(ctx context.Context, s domain.Session, since time.Time, max int) error
+	// CountSince counts the account's sessions created at or after since,
+	// without the lock: a cheap early refusal before the real check. A
+	// malformed id counts 0 (the gate then refuses it).
+	CountSince(ctx context.Context, accountID string, since time.Time) (int, error)
 	// Get returns nil, nil for an unknown id.
 	Get(ctx context.Context, id string) (*domain.Session, error)
-	// CountSince counts the account's sessions created at or after since.
-	CountSince(ctx context.Context, accountID string, since time.Time) (int, error)
 }
 
 // ReadyAsset is a ready recording and its current stream directory, ""
@@ -46,3 +52,19 @@ type Recordings interface {
 
 // StreamAccess is SessionStream's answer for the recording and the directory.
 type StreamAccess struct{ AssetOK, DirOK bool }
+
+// Titles reads the catalog: a viewer only watches published titles.
+type Titles interface {
+	// Published is false for an unknown or malformed id.
+	Published(ctx context.Context, titleID string) (bool, error)
+}
+
+// Access is the entitlement module: who may watch which title.
+type Access interface {
+	// MayWatch: the viewer holds a right or could take one. No write.
+	MayWatch(ctx context.Context, accountID, titleID string) (bool, error)
+	// GrantFree takes the free right if the title is free; else no-op.
+	GrantFree(ctx context.Context, accountID, titleID string) error
+	// CanWatch: the viewer holds a valid right now.
+	CanWatch(ctx context.Context, accountID, titleID string) (bool, error)
+}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime/quotedprintable"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -193,6 +194,46 @@ func TestViewerSignsInWhenEnabled(t *testing.T) {
 		t.Fatalf("account shows %q", who)
 	}
 	axe(t, ctx, "viewer account")
+}
+
+// A viewer sent to sign in from a player page comes back to it, even when
+// the e-mailed link is opened in another browser (the address travels with
+// the link, not with the cookie). Polonia's form carries next.
+func TestViewerSignsInAndReturns(t *testing.T) {
+	dir, err := filepath.Abs("../themes/polonia")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, []string{"VOD_VIEWER_ACCOUNTS=true", "VOD_THEME_DIR=" + dir, "VOD_SITE_NAME=Teatr Polonia"})
+	if err := chromedp.Run(browser(t),
+		chromedp.Navigate(a.base+"/account/login?next=/catalog/wesele/watch"),
+		chromedp.WaitVisible("#email"),
+		chromedp.SendKeys("#email", "viewer@example.pl"),
+		chromedp.Click(`button[type=submit]`),
+		chromedp.WaitVisible(`[role=status]`),
+	); err != nil {
+		t.Fatal(err)
+	}
+	link := waitLink(t, a, 1)
+	ctx := browser(t)
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(link),
+		chromedp.WaitVisible(`button.button`),
+		chromedp.Click(`button.button`),
+	); err != nil {
+		t.Fatal(err)
+	}
+	var at string
+	for i := 0; i < 100; i++ { // the confirm page is left by a redirect
+		if err := chromedp.Run(ctx, chromedp.Location(&at)); err == nil && !strings.Contains(at, "/account/login") {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	// The player page comes in S5 PR 3c: the address is checked, not the page.
+	if at != a.base+"/catalog/wesele/watch" {
+		t.Fatalf("after sign-in at %q", at)
+	}
 }
 
 func readAll(r io.Reader) ([]byte, error) { return io.ReadAll(r) }

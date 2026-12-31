@@ -23,7 +23,7 @@ func (q *Queries) AdminBumpVersion(ctx context.Context, id uuid.UUID) error {
 }
 
 const adminGetTitle = `-- name: AdminGetTitle :one
-SELECT id, slug, year, duration_min, published, first_published_at, version, updated_at
+SELECT id, slug, year, duration_min, published, first_published_at, version, updated_at, free_for_viewers
 FROM titles WHERE id = $1
 `
 
@@ -36,6 +36,7 @@ type AdminGetTitleRow struct {
 	FirstPublishedAt pgtype.Timestamptz
 	Version          int32
 	UpdatedAt        time.Time
+	FreeForViewers   bool
 }
 
 func (q *Queries) AdminGetTitle(ctx context.Context, id uuid.UUID) (AdminGetTitleRow, error) {
@@ -50,6 +51,7 @@ func (q *Queries) AdminGetTitle(ctx context.Context, id uuid.UUID) (AdminGetTitl
 		&i.FirstPublishedAt,
 		&i.Version,
 		&i.UpdatedAt,
+		&i.FreeForViewers,
 	)
 	return i, err
 }
@@ -76,7 +78,7 @@ func (q *Queries) AdminInsertTitle(ctx context.Context, arg AdminInsertTitlePara
 }
 
 const adminListTitles = `-- name: AdminListTitles :many
-SELECT id, slug, year, duration_min, published, first_published_at, version, updated_at
+SELECT id, slug, year, duration_min, published, first_published_at, version, updated_at, free_for_viewers
 FROM titles ORDER BY updated_at DESC, slug
 `
 
@@ -89,6 +91,7 @@ type AdminListTitlesRow struct {
 	FirstPublishedAt pgtype.Timestamptz
 	Version          int32
 	UpdatedAt        time.Time
+	FreeForViewers   bool
 }
 
 func (q *Queries) AdminListTitles(ctx context.Context) ([]AdminListTitlesRow, error) {
@@ -109,6 +112,7 @@ func (q *Queries) AdminListTitles(ctx context.Context) ([]AdminListTitlesRow, er
 			&i.FirstPublishedAt,
 			&i.Version,
 			&i.UpdatedAt,
+			&i.FreeForViewers,
 		); err != nil {
 			return nil, err
 		}
@@ -141,6 +145,20 @@ func (q *Queries) AdminLockTitle(ctx context.Context, id uuid.UUID) (AdminLockTi
 		&i.SlugLocked,
 	)
 	return i, err
+}
+
+const adminSetFree = `-- name: AdminSetFree :exec
+UPDATE titles SET free_for_viewers = $1::boolean WHERE id = $2
+`
+
+type AdminSetFreeParams struct {
+	Free bool
+	ID   uuid.UUID
+}
+
+func (q *Queries) AdminSetFree(ctx context.Context, arg AdminSetFreeParams) error {
+	_, err := q.db.Exec(ctx, adminSetFree, arg.Free, arg.ID)
+	return err
 }
 
 const adminSetPublished = `-- name: AdminSetPublished :exec

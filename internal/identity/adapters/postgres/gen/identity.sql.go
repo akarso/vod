@@ -16,7 +16,7 @@ import (
 const consumeLoginLink = `-- name: ConsumeLoginLink :one
 UPDATE login_links SET used_at = $3
 WHERE token_hash = $1 AND scope = $2 AND used_at IS NULL AND expires_at > $3
-RETURNING email
+RETURNING email, COALESCE(next, '')::text AS next
 `
 
 type ConsumeLoginLinkParams struct {
@@ -25,11 +25,16 @@ type ConsumeLoginLinkParams struct {
 	UsedAt    pgtype.Timestamptz
 }
 
-func (q *Queries) ConsumeLoginLink(ctx context.Context, arg ConsumeLoginLinkParams) (string, error) {
+type ConsumeLoginLinkRow struct {
+	Email string
+	Next  string
+}
+
+func (q *Queries) ConsumeLoginLink(ctx context.Context, arg ConsumeLoginLinkParams) (ConsumeLoginLinkRow, error) {
 	row := q.db.QueryRow(ctx, consumeLoginLink, arg.TokenHash, arg.Scope, arg.UsedAt)
-	var email string
-	err := row.Scan(&email)
-	return email, err
+	var i ConsumeLoginLinkRow
+	err := row.Scan(&i.Email, &i.Next)
+	return i, err
 }
 
 const countLinkRequests = `-- name: CountLinkRequests :one
@@ -83,7 +88,7 @@ func (q *Queries) InsertLinkRequest(ctx context.Context, arg InsertLinkRequestPa
 }
 
 const insertLoginLink = `-- name: InsertLoginLink :exec
-INSERT INTO login_links (id, email, token_hash, scope, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO login_links (id, email, token_hash, scope, expires_at, created_at, next) VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7::text, ''))
 `
 
 type InsertLoginLinkParams struct {
@@ -93,6 +98,7 @@ type InsertLoginLinkParams struct {
 	Scope     string
 	ExpiresAt time.Time
 	CreatedAt time.Time
+	Next      string
 }
 
 func (q *Queries) InsertLoginLink(ctx context.Context, arg InsertLoginLinkParams) error {
@@ -103,6 +109,7 @@ func (q *Queries) InsertLoginLink(ctx context.Context, arg InsertLoginLinkParams
 		arg.Scope,
 		arg.ExpiresAt,
 		arg.CreatedAt,
+		arg.Next,
 	)
 	return err
 }

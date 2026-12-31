@@ -37,15 +37,16 @@ type Credit struct {
 }
 
 type Title struct {
-	Slug         string                 `yaml:"slug"`
-	Kind         string                 `yaml:"kind"`
-	Year         int                    `yaml:"year"`
-	DurationMin  int                    `yaml:"duration_min"`
-	Published    bool                   `yaml:"published"`
-	Translations map[string]Translation `yaml:"translations"`
-	Images       []string               `yaml:"images"`
-	Credits      []Credit               `yaml:"credits"`
-	Collections  []string               `yaml:"collections"`
+	Slug           string                 `yaml:"slug"`
+	Kind           string                 `yaml:"kind"`
+	Year           int                    `yaml:"year"`
+	DurationMin    int                    `yaml:"duration_min"`
+	Published      bool                   `yaml:"published"`
+	FreeForViewers bool                   `yaml:"free_for_viewers"`
+	Translations   map[string]Translation `yaml:"translations"`
+	Images         []string               `yaml:"images"`
+	Credits        []Credit               `yaml:"credits"`
+	Collections    []string               `yaml:"collections"`
 }
 
 // Doc is a whole seed file.

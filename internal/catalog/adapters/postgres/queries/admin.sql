@@ -1,9 +1,9 @@
 -- name: AdminListTitles :many
-SELECT id, slug, year, duration_min, published, first_published_at, version, updated_at
+SELECT id, slug, year, duration_min, published, first_published_at, version, updated_at, free_for_viewers
 FROM titles ORDER BY updated_at DESC, slug;
 
 -- name: AdminGetTitle :one
-SELECT id, slug, year, duration_min, published, first_published_at, version, updated_at
+SELECT id, slug, year, duration_min, published, first_published_at, version, updated_at, free_for_viewers
 FROM titles WHERE id = $1;
 
 -- name: AdminLockTitle :one
@@ -19,6 +19,9 @@ UPDATE titles SET slug = $2, year = $3, duration_min = $4 WHERE id = $1;
 UPDATE titles SET published = @published::boolean,
   first_published_at = CASE WHEN @published::boolean THEN COALESCE(first_published_at, now()) ELSE first_published_at END
 WHERE id = @id;
+
+-- name: AdminSetFree :exec
+UPDATE titles SET free_for_viewers = @free::boolean WHERE id = @id;
 
 -- name: AdminBumpVersion :exec
 UPDATE titles SET version = version + 1, updated_at = now(), panel_edited_at = now() WHERE id = $1;

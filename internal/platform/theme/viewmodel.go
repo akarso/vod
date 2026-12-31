@@ -108,6 +108,7 @@ type LoginVM struct {
 	Action    string // form/confirm: URL to POST to
 	Token     string // confirm: the one-time token to send back
 	LoginName string // the page is "viewer" login; reserved for themes
+	Next      string // form: where to return after sign-in (a player page); the theme sends it back as a hidden "next" field
 }
 
 // AccountVM is the view-model of pages/account.html (the viewer's account skeleton).
