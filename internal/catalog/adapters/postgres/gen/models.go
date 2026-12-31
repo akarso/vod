@@ -114,6 +114,15 @@ type EncodingJob struct {
 	Kind            string
 }
 
+type Entitlement struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+	TitleID   uuid.UUID
+	Source    string
+	CreatedAt time.Time
+	ExpiresAt pgtype.Timestamptz
+}
+
 type LinkRequest struct {
 	ID        int64
 	Email     string
