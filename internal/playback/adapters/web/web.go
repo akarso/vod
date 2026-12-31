@@ -1,11 +1,13 @@
-// Package web serves the admin panel's playback endpoints: the player
-// fetches a signed stream link and renews it while it plays.
+// Package web serves the playback endpoints of the admin panel (preview)
+// and of viewers (/watch): the player fetches a signed stream link and
+// renews it while it plays.
 package web
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/akarso/vod/internal/platform/admin"
+	"github.com/akarso/vod/internal/platform/viewer"
 	"github.com/akarso/vod/internal/playback/app"
 	"github.com/akarso/vod/internal/playback/domain"
 )
@@ -20,6 +23,7 @@ import (
 // Service is what the routes use of app.Service.
 type Service interface {
 	StartPreview(ctx context.Context, accountID, titleID string) (app.Grant, error)
+	StartViewer(ctx context.Context, accountID, titleID string) (app.Grant, error)
 	Renew(ctx context.Context, accountID string, kind domain.Kind, sid string) (app.Grant, error)
 }
 
@@ -41,6 +45,38 @@ func (w *Web) Routes(r chi.Router) {
 		r.Post("/titles/{id}/recording/stream", w.start)
 		r.Post("/stream-sessions/{sid}/renew", w.renew)
 	})
+}
+
+// ViewerRoutes registers the viewer endpoints, relative to /watch, for a
+// router that already requires a viewer session (identity's
+// RequireViewerJSON).
+func (w *Web) ViewerRoutes(r chi.Router) {
+	r.Group(func(r chi.Router) {
+		r.Use(w.d.SameOrigin)
+		r.Post("/{title_id}/stream", w.watch)
+		r.Post("/sessions/{sid}/renew", w.renewViewer)
+	})
+}
+
+// NotFoundJSON answers 404 {"error":"not_found"}: under /watch for an
+// unknown path, a wrong method, or when viewer sessions are off.
+var NotFoundJSON http.Handler = http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+	rw.Header().Set("Cache-Control", "no-store")
+	rw.Header().Set("Content-Type", "application/json")
+	rw.WriteHeader(http.StatusNotFound)
+	_, _ = io.WriteString(rw, `{"error":"not_found"}`+"\n")
+})
+
+func (w *Web) watch(rw http.ResponseWriter, r *http.Request) {
+	p, _ := viewer.From(r.Context())
+	g, err := w.d.Service.StartViewer(r.Context(), p.ID, chi.URLParam(r, "title_id"))
+	w.answer(rw, r, g, err)
+}
+
+func (w *Web) renewViewer(rw http.ResponseWriter, r *http.Request) {
+	p, _ := viewer.From(r.Context())
+	g, err := w.d.Service.Renew(r.Context(), p.ID, domain.KindViewer, chi.URLParam(r, "sid"))
+	w.answer(rw, r, g, err)
 }
 
 func (w *Web) start(rw http.ResponseWriter, r *http.Request) {
@@ -84,6 +120,8 @@ func (w *Web) answer(rw http.ResponseWriter, r *http.Request, g app.Grant, err e
 
 func errorCode(err error) (int, string) {
 	switch {
+	case errors.Is(err, app.ErrNotFound):
+		return http.StatusNotFound, "not_found"
 	case errors.Is(err, app.ErrNoRecording):
 		return http.StatusNotFound, "no_recording"
 	case errors.Is(err, app.ErrForbidden):

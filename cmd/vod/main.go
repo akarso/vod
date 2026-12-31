@@ -21,6 +21,8 @@ import (
 	catalogpg "github.com/akarso/vod/internal/catalog/adapters/postgres"
 	catalogweb "github.com/akarso/vod/internal/catalog/adapters/web"
 	catalogapp "github.com/akarso/vod/internal/catalog/app"
+	entitlementpg "github.com/akarso/vod/internal/entitlement/adapters/postgres"
+	entitlementapp "github.com/akarso/vod/internal/entitlement/app"
 	identitypg "github.com/akarso/vod/internal/identity/adapters/postgres"
 	identityweb "github.com/akarso/vod/internal/identity/adapters/web"
 	identityapp "github.com/akarso/vod/internal/identity/app"
@@ -220,7 +222,8 @@ func runServe(e env) error {
 	if err != nil {
 		return err
 	}
-	play, err := newPlayback(e.cfg, pool, idWeb.SameOrigin, log)
+	access := entitlementapp.NewService(entitlementpg.New(pool), time.Now)
+	play, err := newPlayback(e.cfg, pool, idWeb.SameOrigin, access, log)
 	if err != nil {
 		return err
 	}
@@ -256,6 +259,7 @@ func runServe(e env) error {
 		}
 		mountErr = catalogweb.Mount(r, catalogweb.Deps{Svc: catalogSvc, Engine: get, SiteName: e.cfg.SiteName, MediaDir: e.cfg.MediaDir, Log: log,
 			NotFound: theme.NotFoundHandler(get, e.cfg.SiteName, log, false)})
+		mountWatch(r, e.cfg.ViewerAccounts, play, idWeb.RequireViewerJSON)
 		r.Handle("/*", storefront)
 	}})
 	if mountErr != nil {
