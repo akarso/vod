@@ -29,10 +29,12 @@ Zera (`Year`, `DurationMin` = 0) znaczą „nieznane”. Teksty tytułu bez tłu
 
 - `t "klucz"` — tekst w bieżącym języku (fallback: język domyślny, potem sam klucz).
 - `asset "css/x.css"` — `/static/css/x.css?v=<hash zawartości pliku>`; brak pliku → błąd; ścieżka z `..` lub `/` → błąd.
-- `url "trasa" [argument]` — adres w bieżącym języku: `home`, `catalog`, `collection <slug>`, `title <slug>`; zła trasa lub liczba argumentów → błąd.
+- `url "trasa" [argument]` — adres w bieżącym języku: `home`, `catalog`, `collection <slug>`, `title <slug>`, `watch <slug>` (strona odtwarzacza, `/catalog/<slug>/watch`; strona przyjdzie w S5 PR 3c), `login`, `account`; zła trasa lub liczba argumentów → błąd.
 - `media "plik.jpg"` — `/media/plik.jpg` (pliki z `VOD_MEDIA_DIR`).
 
 Adresy: język domyślny bez prefiksu, pozostałe z `/<język>/`: `/catalog/`, `/catalog/<slug>`, `/collections/<slug>`. Aplikacja serwuje też `/sitemap.xml` (z alternatywami hreflang) i `/robots.txt`.
+
+`pages/login.html` (konta widza): w trybie `form` pole `.Next` to adres strony odtwarzacza, na którą widz wraca po zalogowaniu (puste: strona konta). Motyw odsyła je w formularzu jako ukryte pole `next`, np. `{{ with .Next }}<input type="hidden" name="next" value="{{ . }}">{{ end }}`; bez tego pola logowanie działa, tylko widz trafia na stronę konta. Aplikacja przyjmuje wyłącznie adres strony odtwarzacza tej witryny i sprawdza go ponownie przed przekierowaniem. Kolejność wdrożenia: najpierw binarka, potem motyw z tym polem (starsza binarka go nie zna); wycofanie odwrotnie.
 
 ## Zasady plików
 

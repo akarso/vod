@@ -139,6 +139,7 @@ type LoginLink struct {
 	UsedAt       pgtype.Timestamptz
 	SendFailedAt pgtype.Timestamptz
 	CreatedAt    time.Time
+	Next         pgtype.Text
 }
 
 type PlaybackSession struct {
