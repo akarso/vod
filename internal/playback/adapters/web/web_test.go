@@ -254,6 +254,32 @@ func TestViewerRoutes_NoViewerIs401(t *testing.T) {
 	}
 }
 
+// A busy account lock is a 429 to the client and a warning with the
+// account in the server log.
+func TestBusyIsLogged(t *testing.T) {
+	var buf strings.Builder
+	w := playbackweb.New(playbackweb.Deps{Service: &fakeSvc{err: app.ErrBusy}, SameOrigin: sameOrigin, Log: slog.New(slog.NewTextHandler(&buf, nil))})
+	r := chi.NewRouter()
+	r.Route("/watch", func(r chi.Router) {
+		r.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				next.ServeHTTP(rw, r.WithContext(viewer.With(r.Context(), viewer.Principal{ID: "u1"})))
+			})
+		})
+		w.ViewerRoutes(r)
+	})
+	if rec := post(r, "/watch/t1/stream"); rec.Code != 429 || !strings.Contains(buf.String(), "level=WARN") || !strings.Contains(buf.String(), "account=u1") {
+		t.Fatalf("%d, log %q", rec.Code, buf.String())
+	}
+	buf.Reset()
+	w2 := playbackweb.New(playbackweb.Deps{Service: &fakeSvc{err: app.ErrLimit}, SameOrigin: sameOrigin, Log: slog.New(slog.NewTextHandler(&buf, nil))})
+	r2 := chi.NewRouter()
+	r2.Route("/admin", func(r chi.Router) { w2.Routes(r) })
+	if rec := post(r2, "/admin/stream-sessions/x/renew"); rec.Code != 429 || buf.Len() != 0 {
+		t.Fatalf("plain limit logged: %d %q", rec.Code, buf.String())
+	}
+}
+
 func TestNotFoundJSON(t *testing.T) {
 	rec := httptest.NewRecorder()
 	playbackweb.NotFoundJSON.ServeHTTP(rec, httptest.NewRequest("GET", "/watch/x", nil))

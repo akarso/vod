@@ -345,6 +345,7 @@ func TestCreateLimited_InsertWaitsForTitleRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer edit.Rollback(ctx) //nolint:errcheck // committed below; frees the connection on a failure path
 	if _, err := edit.Exec(ctx, `SELECT 1 FROM titles WHERE id = $1 FOR UPDATE`, title); err != nil {
 		t.Fatal(err)
 	}
@@ -357,8 +358,13 @@ func TestCreateLimited_InsertWaitsForTitleRow(t *testing.T) {
 	if err := edit.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
-		t.Fatalf("start failed behind a panel edit: %v", err)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("start failed behind a panel edit: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("start still waiting 10 s after the panel edit ended")
 	}
 }
 

@@ -27,7 +27,8 @@ type Sessions interface {
 	// pass the limit together.
 	CreateLimited(ctx context.Context, s domain.Session, since time.Time, max int) error
 	// CountSince counts the account's sessions created at or after since,
-	// without the lock: a cheap early refusal before the real check.
+	// without the lock: a cheap early refusal before the real check. A
+	// malformed id counts 0 (the gate then refuses it).
 	CountSince(ctx context.Context, accountID string, since time.Time) (int, error)
 	// Get returns nil, nil for an unknown id.
 	Get(ctx context.Context, id string) (*domain.Session, error)
