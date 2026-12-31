@@ -18,6 +18,7 @@ import (
 var (
 	_ app.Sessions   = (*Sessions)(nil)
 	_ app.Recordings = (*Recordings)(nil)
+	_ app.Titles     = (*Titles)(nil)
 )
 
 // Sessions implements app.Sessions.
@@ -80,6 +81,23 @@ func (s *Sessions) Get(ctx context.Context, id string) (*domain.Session, error) 
 		ID: r.ID, Kind: domain.Kind(r.Kind), AccountID: r.AccountID.String(), TitleID: r.TitleID.String(),
 		AssetID: r.AssetID.String(), StreamDir: r.StreamDir, CreatedAt: r.CreatedAt,
 	}, nil
+}
+
+// Titles implements app.Titles, reading the catalog's titles table.
+type Titles struct{ q *gen.Queries }
+
+func NewTitles(pool *pgxpool.Pool) *Titles { return &Titles{q: gen.New(pool)} }
+
+func (t *Titles) Published(ctx context.Context, titleID string) (bool, error) {
+	id, err := uuid.Parse(titleID)
+	if err != nil {
+		return false, nil
+	}
+	ok, err := t.q.TitlePublished(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("playback: title published: %w", err)
+	}
+	return ok, nil
 }
 
 // Recordings implements app.Recordings, reading the media module's assets table.

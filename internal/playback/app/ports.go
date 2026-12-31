@@ -48,3 +48,19 @@ type Recordings interface {
 
 // StreamAccess is SessionStream's answer for the recording and the directory.
 type StreamAccess struct{ AssetOK, DirOK bool }
+
+// Titles reads the catalog: a viewer only watches published titles.
+type Titles interface {
+	// Published is false for an unknown or malformed id.
+	Published(ctx context.Context, titleID string) (bool, error)
+}
+
+// Access is the entitlement module: who may watch which title.
+type Access interface {
+	// MayWatch: the viewer holds a right or could take one. No write.
+	MayWatch(ctx context.Context, accountID, titleID string) (bool, error)
+	// GrantFree takes the free right if the title is free; else no-op.
+	GrantFree(ctx context.Context, accountID, titleID string) error
+	// CanWatch: the viewer holds a valid right now.
+	CanWatch(ctx context.Context, accountID, titleID string) (bool, error)
+}

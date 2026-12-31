@@ -250,3 +250,21 @@ func TestReadyAssets_WithDir(t *testing.T) {
 		t.Fatalf("ReadyAssets = %v, %v; want %v", got, err, want)
 	}
 }
+
+func TestTitles_Published(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	_, title := fixture(t, pool)
+	ts := postgres.NewTitles(pool)
+	check := func(id string, want bool) {
+		t.Helper()
+		if ok, err := ts.Published(ctx, id); err != nil || ok != want {
+			t.Fatalf("Published(%s) = %v, %v; want %v", id, ok, err, want)
+		}
+	}
+	check(title, false)
+	exec(t, pool, `UPDATE titles SET published = true WHERE id = $1`, title)
+	check(title, true)
+	check(uuid.NewString(), false)
+	check("not-a-uuid", false)
+}

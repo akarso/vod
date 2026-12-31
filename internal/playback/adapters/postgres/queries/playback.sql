@@ -13,6 +13,9 @@ SELECT pg_advisory_xact_lock(3, hashtext(@account_id::text));
 -- name: CountSessionsSince :one
 SELECT count(*) FROM playback_sessions WHERE account_id = $1 AND created_at >= $2;
 
+-- name: TitlePublished :one
+SELECT EXISTS (SELECT 1 FROM titles WHERE id = $1 AND published)::boolean;
+
 -- name: PlayingRecording :many
 SELECT a.id, d.dir FROM assets a
 JOIN asset_stream_dirs d ON d.asset_id = a.id AND d.state = 'current'

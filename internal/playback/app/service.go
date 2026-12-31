@@ -36,6 +36,8 @@ type Service struct {
 	signer     MediaURLSigner
 	now        func() time.Time
 	grace      time.Duration
+	titles     Titles // nil: no viewer sessions (WithViewers)
+	access     Access
 }
 
 // NewService builds the service; grace is how long a session renews after
@@ -82,6 +84,11 @@ func (s *Service) Renew(ctx context.Context, accountID string, kind domain.Kind,
 	now := s.now()
 	if now.Sub(sess.CreatedAt) > domain.SessionMaxAge {
 		return Grant{}, ErrGone
+	}
+	if sess.Kind == domain.KindViewer {
+		if err := s.renewViewer(ctx, *sess); err != nil {
+			return Grant{}, err
+		}
 	}
 	// A replaced recording and a retired directory are kept for the grace
 	// period (the sweep deletes them later), so the session plays on.

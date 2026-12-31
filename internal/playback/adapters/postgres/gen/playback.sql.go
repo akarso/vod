@@ -201,3 +201,14 @@ func (q *Queries) SessionStream(ctx context.Context, arg SessionStreamParams) ([
 	}
 	return items, nil
 }
+
+const titlePublished = `-- name: TitlePublished :one
+SELECT EXISTS (SELECT 1 FROM titles WHERE id = $1 AND published)::boolean
+`
+
+func (q *Queries) TitlePublished(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, titlePublished, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
